@@ -253,6 +253,7 @@ async fn chat_inner(app: Arc<App>, slot: Admission, body: Bytes) -> Result<Respo
         id: String,
         created: u64,
         model: String,
+        merge: usize,
         _guard: CancelOnDrop,
         _slot: Admission,
     }
@@ -275,7 +276,7 @@ async fn chat_inner(app: Arc<App>, slot: Admission, body: Bytes) -> Result<Respo
             let s = match self.head[i].take() {
                 Some(mut h) => {
                     h.push_str(s);
-                    if !flush && h.len() < MERGE {
+                    if !flush && h.len() < self.merge {
                         self.head[i] = Some(h);
                         return;
                     }
@@ -289,6 +290,11 @@ async fn chat_inner(app: Arc<App>, slot: Admission, body: Bytes) -> Result<Respo
         }
     }
     const MERGE: usize = 64;
+    let merge = if std::env::var("AMD_ENGINE_SSE_FIRST_FLUSH").as_deref() == Ok("1") {
+        0
+    } else {
+        MERGE
+    };
     let st = St {
         rx,
         first,
@@ -301,6 +307,7 @@ async fn chat_inner(app: Arc<App>, slot: Admission, body: Bytes) -> Result<Respo
         id,
         created,
         model: app.model_id.clone(),
+        merge,
         _guard: guard,
         _slot: slot,
     };
