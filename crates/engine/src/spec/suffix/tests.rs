@@ -204,3 +204,49 @@ fn rollback_two_marks() {
     assert_eq!((a.len(), a.done, a.marked()), (b.len(), b.done, None));
     assert!(a.maps == b.maps);
 }
+
+    #[test]
+    fn long_match_extends_past_kmax_and_hybrid_gating() {
+        let mut s = SuffixIndex::default();
+        // Prompt: 20-token file prefix + unique edit marker + tail
+        let file_a: Vec<u32> = (100..120).collect();
+        let mut seq = file_a.clone();
+        seq.extend([999, 998, 997]);
+        // Model starts rewriting the same file: first 12 tokens match
+        seq.extend(&file_a[..12]);
+        s.feed(&seq);
+        let p = s.propose_until(3, 12).expect("should match 12-token suffix");
+        assert_eq!(s.propose_until(3, 10).unwrap().k, 10);
+        assert_eq!(s.propose(3).unwrap().k, KMAX);
+        assert_eq!(p.k, 12, "match length must extend past KMAX=8");
+        assert_eq!(p.tokens, vec![112, 113, 114]);
+
+        let pol = SuffixPolicy::hybrid([10, 11, 12, 13], 10);
+        assert!(pol.accept_proposal(Region::Answer, &p, 3, 0));
+        assert!(!pol.accept_proposal(Region::Answer, &p, 3, 1), "cooldown blocks suffix");
+        assert!(!pol.accept_proposal(Region::Think, &p, 3, 0), "think never uses suffix");
+
+        // Short 8-token match rejected by hybrid(10), accepted by auto(8)
+        let short_p = Proposal { k: 8, tokens: vec![1, 2, 3] };
+        assert!(!pol.accept_proposal(Region::Answer, &short_p, 3, 0));
+        let auto_pol = SuffixPolicy::auto([10, 11, 12, 13]);
+        assert!(auto_pol.accept_proposal(Region::Answer, &short_p, 3, 0));
+
+        // 1-token tail rejected by hybrid(min_draft=3) when cap=3, accepted by stock auto
+        let tail_p = Proposal { k: 12, tokens: vec![42] };
+        assert!(!pol.accept_proposal(Region::Answer, &tail_p, 3, 0));
+        assert!(auto_pol.accept_proposal(Region::Answer, &tail_p, 3, 0));
+    }
+
+    #[test]
+    fn suffix_spec_parsing() {
+        assert_eq!(SuffixSpec::parse("off").unwrap(), SuffixSpec::Off);
+        assert_eq!(SuffixSpec::parse("0").unwrap(), SuffixSpec::Off);
+        assert_eq!(SuffixSpec::parse("auto").unwrap(), SuffixSpec::Auto);
+        assert_eq!(SuffixSpec::parse("12").unwrap(), SuffixSpec::Uniform(12));
+        assert_eq!(SuffixSpec::parse("hybrid").unwrap(), SuffixSpec::Hybrid(10));
+        assert_eq!(SuffixSpec::parse("hybrid:14").unwrap(), SuffixSpec::Hybrid(14));
+        assert!(SuffixSpec::parse("2").is_err());
+        assert!(SuffixSpec::parse("hybrid:2").is_err());
+        assert!(SuffixSpec::parse("bad").is_err());
+    }
