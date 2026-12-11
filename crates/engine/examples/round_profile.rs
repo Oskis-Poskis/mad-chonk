@@ -493,8 +493,8 @@ fn main() {
                     100.0 * (full - us) / wall[3]
                 );
             }
-            println!("per-dispatch timestamps (µs per round, dispatches), top 16:");
-            for (l, us, n) in labels.iter().take(16) {
+            println!("per-dispatch timestamps (µs per round, dispatches), top 48:");
+            for (l, us, n) in labels.iter().take(48) {
                 println!("  {l:<34} {us:7.0}  {n}");
             }
             jl.row(json!({
