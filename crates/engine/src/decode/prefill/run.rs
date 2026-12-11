@@ -171,6 +171,8 @@ impl<'g> Decoder<'g> {
                 self.gpu,
                 self.ctx,
                 self.kv_hot().unwrap_or(0),
+                self.ple.emb_ty,
+                self.ple.conv_ty,
             )?),
         };
         pf.img_on = !images.is_empty();
@@ -280,6 +282,8 @@ impl<'g> Decoder<'g> {
                 self.gpu,
                 self.ctx,
                 self.kv_hot().unwrap_or(0),
+                self.ple.emb_ty,
+                self.ple.conv_ty,
             )?));
         }
         Ok(())
