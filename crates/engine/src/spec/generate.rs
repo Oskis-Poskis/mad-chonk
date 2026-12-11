@@ -33,6 +33,12 @@ pub fn generate_in(
     let np = prompt.len();
     // TODO C2 / C3 / C7: request-local suffix index, built over the prompt beside the prompt's GPU work
     let index = cfg.suffix.map(|_| sess.index_for(prompt));
+    let pin_prefix = std::mem::take(&mut sess.next_pin_prefix);
+    let pin_prefix = if pin_prefix > 0 && pin_prefix < np - 1 && cfg.images.is_empty() {
+        pin_prefix
+    } else {
+        0
+    };
     let plan = images::Plan::new(prompt, cfg.images);
     let start = begin(dec, sess, &mut st, prompt, &plan, spec, &cfg)?;
     // TODO DC9 / TT1: checkpoints that eviction keeps, and where the system part ends (a chunk ends
@@ -73,12 +79,14 @@ pub fn generate_in(
         }
         // Prefill chunks first (TODO 7.1), of any size (7.7). A chunk with MTP cells needs the hidden
         // row of the position before it: after a window (a resumed sequence) one quiet step comes first.
-        let left = np - 1 - pos;
+        // K-291: when pinning a system+tools prefix, stop the chunk cleanly at `pin_prefix`.
+        let to_pin = if pin_prefix > 0 && pos < pin_prefix { pin_prefix - pos } else { usize::MAX };
+        let left = if to_pin < np - 1 - pos { to_pin } else { np - 1 - pos };
         let to_hdr = hdrs
             .iter()
             .find(|&&h| h > pos)
             .map_or(usize::MAX, |&h| h - pos);
-        let chunk = ch.at(pos).min(to_hdr);
+        let chunk = ch.at(pos).min(to_hdr).min(to_pin);
         let fits = cfg.prefill && dec.prefill_fits(pos as u32, chunk as u32);
         let (rows, want_chunk) = plan.chunk(pos, chunk, fits, ch.min(pos, chunk));
         if want_chunk && (!spec || dec.prefill_ready(pos as u32)) {
@@ -86,7 +94,13 @@ pub fn generate_in(
                 Some((p, n, v)) if p == pos && n == chunk => v,
                 _ => gather(pos, chunk),
             };
-            let next = (pos + chunk, ch.at(pos + chunk));
+            let next_pos = pos + chunk;
+            let next_chunk = if pin_prefix > 0 && next_pos < pin_prefix {
+                ch.at(next_pos).min(pin_prefix - next_pos)
+            } else {
+                ch.at(next_pos)
+            };
+            let next = (next_pos, next_chunk);
             let (r, v) = std::thread::scope(|s| {
                 let h = (next.1 >= chunk_min()).then(|| s.spawn(|| gather(next.0, next.1)));
                 let r =
@@ -96,8 +110,16 @@ pub fn generate_in(
             r?;
             ahead = v.map(|v| (next.0, next.1, v));
             pos += chunk;
-            if plan.due(cfg.ckpt_every, pos, last_ck, np) || (hdrs.contains(&pos) && pos < np - 1) {
-                checkpoint(dec, &mut st, pos, None, &keep)?;
+            if pin_prefix > 0 && pos == pin_prefix {
+                if dec.checkpoint_at(pos as u32) != Some(pos as u32) {
+                    checkpoint_pinned(dec, &mut st, pos, None, &keep, pin_prefix)?;
+                }
+                if sess.pin_prefix(dec, &prompt[..pin_prefix], spec) {
+                    st.pinned_saved = true;
+                }
+                last_ck = pos;
+            } else if plan.due(cfg.ckpt_every, pos, last_ck, np) || (hdrs.contains(&pos) && pos < np - 1) {
+                checkpoint_pinned(dec, &mut st, pos, None, &keep, pin_prefix)?;
                 last_ck = pos;
             }
             continue;
@@ -117,15 +139,23 @@ pub fn generate_in(
             dec.step_quiet(prompt[pos], pos as u32, &ple(&prompt[..pos], prompt[pos]))?;
             pos += 1;
         }
-        if plan.due(cfg.ckpt_every, pos, last_ck, np) {
-            checkpoint(dec, &mut st, pos, spec.then(|| prompt[pos]), &keep)?;
+        if pin_prefix > 0 && pos == pin_prefix {
+            if dec.checkpoint_at(pos as u32) != Some(pos as u32) {
+                checkpoint_pinned(dec, &mut st, pos, spec.then(|| prompt[pos]), &keep, pin_prefix)?;
+            }
+            if sess.pin_prefix(dec, &prompt[..pin_prefix], spec) {
+                st.pinned_saved = true;
+            }
+            last_ck = pos;
+        } else if plan.due(cfg.ckpt_every, pos, last_ck, np) {
+            checkpoint_pinned(dec, &mut st, pos, spec.then(|| prompt[pos]), &keep, pin_prefix)?;
             last_ck = pos;
         }
     }
     // The next request's history will differ from this sequence somewhere after the prompt: keep the
     // state of this point (unless the request resumed exactly here from a checkpoint).
     if dec.checkpoint_at(np as u32 - 1) != Some(np as u32 - 1) {
-        checkpoint(dec, &mut st, np - 1, spec.then(|| prompt[np - 1]), &keep)?;
+        checkpoint_pinned(dec, &mut st, np - 1, spec.then(|| prompt[np - 1]), &keep, pin_prefix)?;
     }
     // committed tokens are fed before each proposal; the region starts where the prompt ends
     let t_join = Instant::now();
@@ -163,7 +193,7 @@ pub fn generate_in(
         // ... and somewhere inside the answer: keep points there too
         if cfg.ckpt_gen > 0 && pos0 - last_ck >= cfg.ckpt_gen {
             let t = Instant::now();
-            checkpoint(dec, &mut st, pos0, spec.then_some(id_last), &keep)?;
+            checkpoint_pinned(dec, &mut st, pos0, spec.then_some(id_last), &keep, pin_prefix)?;
             tl.ckpt_s += t.elapsed().as_secs_f64();
             last_ck = pos0;
         }

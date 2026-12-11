@@ -18,6 +18,8 @@ pub struct Options {
     pub shortlist: usize,
     /// Opt-in draft shortlist source (K-285). `None` = stock `sc117` (`data/draft_vocab.u32`).
     pub draft_vocab: Option<DraftVocab>,
+    /// Opt-in K-291 two-level VRAM + Host RAM prefix cache budget in MiB (`0` = off = stock `sc117`).
+    pub prefix_cache_mb: u64,
     /// Free the card after this long without a request (`None` = keep the model loaded).
     pub idle: Option<Duration>,
     /// Load the model when the thread starts instead of with the first request (TODO TT5): that
@@ -49,6 +51,7 @@ impl Options {
             suffix: None,
             shortlist: 40960,
             draft_vocab: None,
+            prefix_cache_mb: 0,
             idle: None,
             preload: false,
             reserve: 1 << 30,

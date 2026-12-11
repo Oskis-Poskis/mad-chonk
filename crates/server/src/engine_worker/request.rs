@@ -14,19 +14,20 @@ pub(super) fn session_for<'a>(
     cold: &'a mut Session,
     cold_parked: &mut bool,
     cold_park_s: &mut f64,
+    park_slots: usize,
 ) -> (&'a mut Session, usize, usize, usize) {
     if cache_prompt {
         return (
             sess,
             spec::Config::CKPT_EVERY,
             spec::Config::CKPT_GEN,
-            spec::Config::PARK,
+            park_slots,
         );
     }
     // This request resets the decoder: park the live sequence first so a later
     // cache_prompt:true request resumes it instead of re-prefilling (SWAP_MIN gate inside).
     let t = Instant::now();
-    *cold_parked = sess.park_live(dec, spec::Config::PARK);
+    *cold_parked = sess.park_live(dec, park_slots);
     *cold_park_s = t.elapsed().as_secs_f64();
     sess.clear();
     // a cold session: no checkpoints, no parking
@@ -69,6 +70,8 @@ pub(super) fn gen_stats(
         parked: s.parked || parked,
         unparked: s.unparked,
         swap_s: s.swap_s + park_s,
+        pinned_hit: s.pinned_hit,
+        pinned_saved: s.pinned_saved,
         session,
     }
 }

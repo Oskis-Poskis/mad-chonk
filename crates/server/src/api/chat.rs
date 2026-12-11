@@ -115,6 +115,7 @@ async fn chat_inner(app: Arc<App>, slot: Admission, body: Bytes) -> Result<Respo
         tools,
         call_seed,
         spans,
+        pin_prefix,
         ..
     } = prep;
     let prompt_len = ids.len();
@@ -144,6 +145,7 @@ async fn chat_inner(app: Arc<App>, slot: Admission, body: Bytes) -> Result<Respo
             max_tokens: par.max_tokens,
             sampling: par.sampling,
             seed: par.seed,
+            pin_prefix,
             think_budget: par.think_budget.filter(|_| thinking).map(|n| {
                 let end = "</think>";
                 // a model without the token cannot close the block: no budget

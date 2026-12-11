@@ -153,7 +153,11 @@ fn serve(
             Err(e) => result = Err(e),
         }
     }
-    let mut sess = Session::default();
+    let mut sess = if opt.prefix_cache_mb > 0 {
+        Session::with_prefix_cache(spec::PrefixCacheConfig::from_mib(opt.prefix_cache_mb))
+    } else {
+        Session::default()
+    };
     let mut load_s = t_load.elapsed().as_secs_f64();
     let waited = next.is_some();
     // TODO B6: a log that cannot be opened is reported, not fatal
@@ -224,6 +228,14 @@ fn serve(
         // still own their host buffers and can be resumed by later requests.
         let mut cold = Session::default();
         let (mut cold_parked, mut cold_park_s) = (false, 0.0);
+        let park_slots = if opt.prefix_cache_mb > 0 {
+            spec::PrefixCacheConfig::from_mib(opt.prefix_cache_mb).park_slots
+        } else {
+            spec::Config::PARK
+        };
+        if opt.prefix_cache_mb > 0 && req.cache_prompt {
+            sess.set_pin_prefix(req.pin_prefix);
+        }
         let (session, ckpt_every, ckpt_gen, park) = session_for(
             &mut sess,
             &mut dec,
@@ -231,6 +243,7 @@ fn serve(
             &mut cold,
             &mut cold_parked,
             &mut cold_park_s,
+            park_slots,
         );
         // images: embeddings from the tower (or its cache) before the prompt is fed
         let (rows, image_encoded, image_s) = match (&mut tower, req.images.is_empty()) {
