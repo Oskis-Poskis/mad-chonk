@@ -8,7 +8,7 @@ amd-engine-server: Qwen4-35B-A3B (UD-IQ4_XS) on a Radeon RX 7900 XTX behind an O
       [--device INDEX|NAME] [--host-expert-layers N] [--list-devices]
       [--mmproj FILE [--image-min-tokens 1024] [--image-max-tokens 1024] [--vision-reserve 256]]
       [--preload] [--idle-unload SECONDS] [--kv q8|f16] [--spec 2] [--margins 0.5,1[,m3] | --no-margins] [--call-margins 0.5,1,2 | --no-call-margins]
-      [--suffix auto|K | --no-suffix] [--shortlist 40960] [--prefill f16|dense|split]
+      [--suffix auto|K | --no-suffix] [--shortlist 40960] [--draft-vocab stock|q4x-pl|FILE] [--prefill f16|dense|split]
       [--round-log FILE] [--alias NAME] [--temp N] [--top-p N] [--top-k N] [--presence-penalty N]
       [--reasoning-budget N] [--no-tools-note]
 
@@ -51,6 +51,7 @@ Generation (the defaults are the measured configuration)
                        auto); --no-call-margins: the --spec / --margins policy there too
   --suffix auto|K      draft from an earlier occurrence of the last K tokens (auto); --no-suffix: never
   --shortlist N        size of the draft vocabulary (40960)
+  --draft-vocab SPEC   draft shortlist source: stock (default), q4x-pl, or .u32 file
   --prefill FORMAT     number format of the prompt pass: f16, dense or split (f16)
   --round-log FILE     append one JSON line per generation round to FILE
 
@@ -60,6 +61,7 @@ Generation (the defaults are the measured configuration)
 Environment
   AMD_ENGINE_MODEL     path of the model's first shard (see --model)
   AMD_ENGINE_DEVICE    the card to open (see --device)
+  AMD_ENGINE_DRAFT_VOCAB  draft shortlist source (see --draft-vocab; unset = stock)
   PF_MAX_TOK           prompt tokens per prefill chunk, a multiple of 64 up to 2048 (1024);
                        2048 is faster on a long prompt and needs more VRAM
 
@@ -67,7 +69,7 @@ The model is opened at start and loaded into VRAM by the first chat request (--p
 ";
 
 /// Options that take a value.
-const VALUES: [&str; 25] = [
+const VALUES: [&str; 26] = [
     "--host-expert-layers",
     "--reasoning-budget",
     "--model",
@@ -79,6 +81,7 @@ const VALUES: [&str; 25] = [
     "--margins",
     "--call-margins",
     "--shortlist",
+    "--draft-vocab",
     "--idle-unload",
     "--round-log",
     "--suffix",

@@ -2,6 +2,7 @@
 
 use crate::tower::VisionOptions;
 use engine::spec;
+use super::DraftVocab;
 use std::time::Duration;
 
 pub struct Options {
@@ -15,6 +16,8 @@ pub struct Options {
     pub suffix: Option<spec::suffix::SuffixPolicy>,
     /// Static draft-head shortlist size (0 = full head) on top of a ring of 8,192 recent tokens.
     pub shortlist: usize,
+    /// Opt-in draft shortlist source (K-285). `None` = stock `sc117` (`data/draft_vocab.u32`).
+    pub draft_vocab: Option<DraftVocab>,
     /// Free the card after this long without a request (`None` = keep the model loaded).
     pub idle: Option<Duration>,
     /// Load the model when the thread starts instead of with the first request (TODO TT5): that
@@ -45,6 +48,7 @@ impl Options {
             depth: spec::Depth::SERVING,
             suffix: None,
             shortlist: 40960,
+            draft_vocab: None,
             idle: None,
             preload: false,
             reserve: 1 << 30,

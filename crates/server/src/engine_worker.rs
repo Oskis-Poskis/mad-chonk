@@ -18,6 +18,24 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Instant;
 
+/// Opt-in draft shortlist vocabulary source (K-285).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DraftVocab {
+    /// Calibrated 40,960-id q4x-pl list (`data/draft_vocab_pl_q4x.u32`).
+    Q4xPl,
+    /// Custom `.u32` token-id list loaded from disk.
+    Custom { path: String, ids: Vec<u32> },
+}
+
+impl DraftVocab {
+    pub fn label(&self) -> &str {
+        match self {
+            DraftVocab::Q4xPl => "q4x-pl",
+            DraftVocab::Custom { path, .. } => path.as_str(),
+        }
+    }
+}
+
 mod marks;
 use marks::header_marks;
 mod options;
@@ -118,7 +136,13 @@ fn serve(
     // the prefill scratch too, which otherwise comes with the first long prompt.
     let mut result = dec.prefill_alloc().map_err(failure);
     if result.is_ok() && opt.depth.drafts() > 0 && opt.shortlist > special.len() {
-        let ids = spec::draft_vocab(special, opt.shortlist - special.len());
+        let ids = match &opt.draft_vocab {
+            None => spec::draft_vocab(special, opt.shortlist - special.len()),
+            Some(DraftVocab::Q4xPl) => spec::draft_vocab_q4x_pl(special, opt.shortlist),
+            Some(DraftVocab::Custom { ids, .. }) => {
+                spec::draft_vocab_from_ids(special, ids, opt.shortlist)
+            }
+        };
         result = dec.set_shortlist(&ids, 8192).map_err(failure);
     }
     // the tower's scratch is the prefill scratch: after it exists
