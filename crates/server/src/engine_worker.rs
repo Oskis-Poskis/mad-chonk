@@ -237,6 +237,7 @@ fn serve(
                 .map_or(0, |d| d.subsec_nanos() ^ d.as_secs() as u32)
         });
         let mut rng = Mt19937::new(seed);
+        sink.started(req.prompt.len());
         let t_req = std::time::Instant::now();
         // A cold request takes over the decoder. Older parked conversations
         // still own their host buffers and can be resumed by later requests.
