@@ -136,7 +136,7 @@ fn mv_shapes() {
     // overrides would silently change wave32 and reject some narrower LPR probes.
     let env = Shapes {
         wave4: None,
-        narrow: [None; 4],
+        narrow: [None; 8],
         ..b.mv.shapes
     };
     let skip = std::env::var("MV_SHAPES_SKIP").unwrap_or_default();
