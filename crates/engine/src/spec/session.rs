@@ -564,11 +564,11 @@ mod tests {
             None
         );
 
-        // L1 checkpoint victim picker protects both prompt end (`pin`) and system+tools (`pin_prefix`)
+        // L1 checkpoint victim picker protects both prompt end (`keep`) and system+tools (`pin_prefix`)
         let slots = vec![500, 1024, 1500, 2200, 4096];
         // Neighbor gaps: idx0=1024, idx1=1000 (smallest!), idx2=1176, idx3=2596
-        assert_eq!(pick_ckpt_victim(&slots, 4096, 0), Some(1));
+        assert_eq!(pick_ckpt_victim(&slots, &[4096], 0), Some(1));
         // Protecting pin_prefix=1024 skips idx1 and evicts idx0 instead
-        assert_eq!(pick_ckpt_victim(&slots, 4096, 1024), Some(0));
+        assert_eq!(pick_ckpt_victim(&slots, &[4096], 1024), Some(0));
     }
 }
