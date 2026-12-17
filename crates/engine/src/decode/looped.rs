@@ -173,7 +173,11 @@ impl Looped {
                 data[o..o + hd].copy_from_slice(row);
             }
         }
-        let byte = |f: usize| f as u64 * 4;
+        let bytes = total as u64 * 4;
+        let wbuf = gpu.buffer(Heap::Device, bytes)?;
+        // Kernel arguments are device addresses, not offsets into the weight buffer.
+        let base = wbuf.addr;
+        let byte = |f: usize| base + f as u64 * 4;
         let mix: Vec<LoopMixW> = mix
             .into_iter()
             .map(|(norm, a, b, g, dk)| LoopMixW {
@@ -184,8 +188,6 @@ impl Looped {
                 dk: byte(dk),
             })
             .collect();
-        let bytes = total as u64 * 4;
-        let wbuf = gpu.buffer(Heap::Device, bytes)?;
         {
             let raw: &[u8] =
                 unsafe { std::slice::from_raw_parts(data.as_ptr() as *const u8, total * 4) };
@@ -317,6 +319,7 @@ impl Looped {
                 norm_a: self.norm_a,
             },
         );
+        r.barrier();
         r.dispatch(
             &self.k_proj_entry,
             [self.adapter.rank_entry as u32, n, 1],
@@ -326,6 +329,7 @@ impl Looped {
                 tmp,
             },
         );
+        r.barrier();
         r.dispatch(
             &self.k_entry,
             [4, n, 1],
@@ -366,6 +370,7 @@ impl Looped {
                 ns: nsm,
             },
         );
+        r.barrier();
         r.dispatch(
             &self.k_proj_mix,
             [self.adapter.rank_mix as u32, n, 1],
@@ -375,6 +380,7 @@ impl Looped {
                 tmp,
             },
         );
+        r.barrier();
         r.dispatch(
             &self.k_mix,
             [4, n, 1],

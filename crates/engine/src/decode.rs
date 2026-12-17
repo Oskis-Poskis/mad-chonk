@@ -295,12 +295,17 @@ impl<'g> Decoder<'g> {
     /// Set the passes per request: 1 = the bit-identical stock bypass; at most the passes the
     /// adapter was built with (alesha-v3 uses the rows 0..T−1 of the pass/rem tensors). Without an
     /// adapter this does nothing.
-    pub fn set_loop_passes(&mut self, p: usize) {
+    pub fn set_loop_passes(&mut self, p: usize) -> Result<()> {
         let Some(l) = self.looped.as_ref() else {
-            return;
+            return Ok(());
         };
         assert!((1..=l.passes).contains(&p), "loop_passes {p}: 1 to {}", l.passes);
-        self.loop_np = p;
+        if self.loop_np != p {
+            self.loop_np = p;
+            // the step is a recorded command buffer: the pass count changes its shape
+            self.rerecord()?;
+        }
+        Ok(())
     }
 }
 

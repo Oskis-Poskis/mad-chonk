@@ -229,7 +229,10 @@ fn serve(
         } = job;
         // Looped adapter (alesha-v3): the request's pass count, or the built count (1 = the
         // bit-identical stock bypass).
-        dec.set_loop_passes(req.loop_passes.map_or(dec.loop_passes_max(), |p| p as usize));
+        if let Err(e) = dec.set_loop_passes(req.loop_passes.map_or(dec.loop_passes_max(), |p| p as usize)) {
+            sink.finish(Err(Failure::Internal(e.to_string())));
+            continue;
+        }
         if cancel.load(Ordering::Relaxed) {
             sink.finish(Ok(GenStats::default()));
             continue;

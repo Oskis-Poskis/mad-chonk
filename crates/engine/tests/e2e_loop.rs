@@ -168,7 +168,7 @@ fn looped_vs_reference() {
             r.forward(&mut st, ch, Logits::None, &mut Trace::off());
         }
         let mut seq = ids.to_vec();
-        seq.extend_from_slice(&gen_toks[..n_gen - 1]);
+        seq.extend_from_slice(&gen_toks);
         let out = r.forward(
             &mut st,
             &seq[np - 1..np + n_gen - 1],
@@ -253,7 +253,7 @@ fn t1_bypass_equals_stock() {
     )
     .unwrap();
     assert_eq!(lp.loop_passes(), PASSES);
-    lp.set_loop_passes(1);
+    lp.set_loop_passes(1).unwrap();
     lp.reset().unwrap();
     let (lgen, lgl) = generate(&mut lp, &w, &ids, n_gen);
     lp.destroy();

@@ -310,9 +310,20 @@ kernel comments); the reference crate is the golden.
       `"loop_passes"` (1 = the bit-identical stock bypass: the explicit combine equals the fused
       fold, `hc_combine` and `hc_down` part A compute the same `res += out·2σ(inj)`). T = 1 runs the
       stock shapes. Build 00ba7bd.
-- [ ] LP4 GPU parity. `crates/engine/tests/e2e_loop.rs` (ignored, needs the card): T = 3 GPU decode
+- [x] LP4 GPU parity. `crates/engine/tests/e2e_loop.rs` (ignored, needs the card): T = 3 GPU decode
       vs the looped oracle teacher-forced (argmax / KL / rel-L2 as `e2e`), and the T = 1 bypass
-      against the stock decoder bit for bit. Needs VRAM free (`llm down` / `llm up`).
+      against the stock decoder bit for bit. **Run 2026-12-17 on the Heretic trunk, RX 7900 XTX:**
+      `looped_vs_reference` `E2E_LOOP_N=64`: code 28 + 64 — argmax equal 64/64, wrong 0, worst KL
+      2.0e-8, rel-L2 9.9e-5, GPU 0.8 s vs oracle 15 s; reason 407 + 64 — argmax equal 64/64, wrong 0,
+      worst KL 7.4e-3, rel-L2 8.7e-2, GPU 4.3 s vs oracle 68 s; texts coherent.
+      `t1_bypass_equals_stock`: 1,307 prompt tokens + 32 generated — tokens equal, logits bit-identical
+      (max |Δ| 0). Looped `prefill_vs_steps` at defaults (2,624 / 128 / 512): KL mean 5.15e-3, worst
+      1.58e-1, top-1 126/128, NLL Δ +0.0072 (passes); prefill 1,171 tok/s, steps 117 tok/s (stock at
+      the same settings: 2,180 / 221 tok/s, KL mean 7.89e-3, worst 2.76e-1; the small PF_CHUNK = 256
+      setting fails the NLL shift for stock too). Fixed on the way: missing barriers between the loop
+      kernels' gnorm → proj → entry / mix dispatches (stale scratch: NaN at long prompts and an
+      intermittent page fault); `set_loop_passes` now re-records the step when the pass count changes.
+      Needs VRAM free.
 - [ ] LP5 A/B benchmark. `bench/run_amd.sh` adapted: T = 1 vs T = 3 plain steps (expected XTX:
       stock 170–182 tok/s plain → T = 3 ~100–130; prefill ~4570 → ~2700–3300), plus the eval's
       end-to-end claim (agentic planner −48.9 % think tokens, LCB v6 +8.89 pp vs stock low).
@@ -4653,4 +4664,4 @@ operating point. Seven ideas from the records; two needed card runs, both closed
 | 2026-12-11 | TT4 (a long cold prompt takes only the checkpoints that stay) not built | replay: 124 → 22 checkpoints at 250K, but the mean edit re-reads 5 % more (5,757 → 6,047 tokens), for 0.27 s of a prompt no recorded session sends |
 | 2026-12-11 | Section NR (needle retrieval, with an outside note): no fix in the engine and no serving default changed; the larger / adaptive top-k budget, F16 K/V and the prefill-format matrix are not built or run | NR2: 0 retrieval losses in 268 requests on the engine (4K … 250K) and 0 in 216 on llama.cpp, the only misses are refusals of the passphrase wording on both (2 against 3 of 60); NR3: the needle's blocks selected in 897 of 900 (step, layer) pairs on both, the secret's log-probability −0.58 … +2.01 nats from llama.cpp's (mean +0.15) |
 | 2026-12-11 | Needle runs are an occasional extra (`bench/PROTOCOL.md`), not a check after every change | user: NR2 took 1.5 hours of card time; "hin und wieder" |
-| 2026-12-17 | Looped adapter (alesha-v3, section LP): the engine runs Looped-Qwen4-35B-A3B v2.2 natively — T = 3 core passes per token on the decode step and prefill, `--loop-adapter` / `--loop-passes`, per-request `"loop_passes": 1` = the bit-identical stock bypass; speculation off with the adapter (phase 1) | LP1–LP3 (build 00ba7bd): adapter GGUF 48.9 MiB (46 live tensors), gate folding golden-verified within 1e-3; reference looped forward batch = incremental = chunked at T = 3 (99.9 s, Heretic trunk); T = 1 equals stock because the explicit combine and the fused fold compute the same `res += out·2σ(inj)`. LP4 (GPU parity, `e2e_loop`) and LP5 (A/B benchmark) need the card free |
+| 2026-12-17 | Looped adapter (alesha-v3, section LP): the engine runs Looped-Qwen4-35B-A3B v2.2 natively — T = 3 core passes per token on the decode step and prefill, `--loop-adapter` / `--loop-passes`, per-request `"loop_passes": 1` = the bit-identical stock bypass; speculation off with the adapter (phase 1) | LP1–LP3 (build 00ba7bd): adapter GGUF 48.9 MiB (46 live tensors), gate folding golden-verified within 1e-3; reference looped forward batch = incremental = chunked at T = 3 (99.9 s, Heretic trunk); T = 1 equals stock because the explicit combine and the fused fold compute the same `res += out·2σ(inj)`. LP4 (GPU parity, `e2e_loop`, 2026-12-17, Heretic trunk): T = 3 vs oracle argmax 64/64 on both prompts (worst KL 2.0e-8 code / 7.4e-3 reason), T = 1 bypass bit-identical (max |Δ| 0), looped prefill at defaults passes (KL mean 5.15e-3, worst 1.58e-1, top-1 126/128, NLL Δ +0.0072; 117 tok/s plain steps, 1,171 tok/s prefill vs stock 221 / 2,180); LP5 (A/B benchmark) needs the card free |
