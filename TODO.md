@@ -281,6 +281,45 @@ against speed trade-off comes back as a table before a serving default changes.
 
 ---
 
+## LP — Looped adapter (alesha-v3, user request 2026-12-17): Looped-Qwen4-35B-A3B v2.2 on this engine
+
+The adapter (`TheBloke`-line Looped-Qwen4-35B-A3B v2.2, alesha-v3 format) turns the 16 core layers
+[12, 28) into T = 3 passes per token with per-pass state; the mixers at 15 / 19 / 23 / 27 combine
+the previous pass's core exit. The trunk stays the Heretic GGUF; the adapter is 46 live tensors
+(~35 MB f32, all 202 `lora_b` zero). Math source: Strata `q4_loop.cu` (MIT, attribution kept in the
+kernel comments); the reference crate is the golden.
+
+- [x] LP1 converter and loader. `tools/loop/make_loop_gguf.py` → `~/models/Looped-Qwen4-35B-A3B/
+      loop-adapter.gguf` (46 tensors, 12.8 M params, 48.9 MiB, `loop.*` config KV incl.
+      `loop.cd_omega` = 0 — v3 has no LoopCD). `crates/model/src/looped.rs`: `LoopAdapter::load`
+      folds the gates at load (`gs = tanh(base + pass[slot] + rem[slot])`, slot clamped to T−2 = 1;
+      `gm` / `g` / `dk` tanh as well, delta_rms_match = true). Golden: `tools/loop/golden_entry.py`
+      (numpy f64 on the real weights) vs `crates/model/tests/loop_golden.rs` (f32): within 1e-3.
+- [x] LP2 reference looped forward. `crates/reference`: `with_loop`, per-pass GDN / attn slots
+      `[(il-c0)·T+p]`, `forward_cells` = pass 0 (0..28, anchor after 11, mprev after 27) + extra
+      passes (entry / mix per token, core layers on their own state) + coda (28..40) once.
+      `tests/looped.rs`: batch = token-by-token = chunked bit-identical at T = 3, differs from stock,
+      deterministic (99.9 s on the Heretic trunk). Stock `incremental` unchanged (passes).
+- [x] LP3 engine GPU path. Five kernels (`kernels/loop_gnorm1/2`, `loop_proj_a`, `loop_entry`,
+      `loop_mix`; Strata formulas, eps 1e-6, grid (hc, n)); `decode/looped.rs` (weights in one
+      buffer, per-pass states / caches, scratch); `step.rs` pass structure; `prefill/run.rs` the same
+      passes over the chunk (token-major scratch, per-pass caches take the prompt's cells);
+      `build.rs`: 12 extra GDN slots + 8 extra caches (T = 3) joining the trunk tier group before the
+      MTP cache. Server: `--loop-adapter` / `--loop-passes` (env `AMD_ENGINE_LOOP` /
+      `AMD_ENGINE_LOOP_PASSES`), speculation off with the adapter (phase 1), per-request
+      `"loop_passes"` (1 = the bit-identical stock bypass: the explicit combine equals the fused
+      fold, `hc_combine` and `hc_down` part A compute the same `res += out·2σ(inj)`). T = 1 runs the
+      stock shapes. Build 00ba7bd.
+- [ ] LP4 GPU parity. `crates/engine/tests/e2e_loop.rs` (ignored, needs the card): T = 3 GPU decode
+      vs the looped oracle teacher-forced (argmax / KL / rel-L2 as `e2e`), and the T = 1 bypass
+      against the stock decoder bit for bit. Needs VRAM free (`llm down` / `llm up`).
+- [ ] LP5 A/B benchmark. `bench/run_amd.sh` adapted: T = 1 vs T = 3 plain steps (expected XTX:
+      stock 170–182 tok/s plain → T = 3 ~100–130; prefill ~4570 → ~2700–3300), plus the eval's
+      end-to-end claim (agentic planner −48.9 % think tokens, LCB v6 +8.89 pp vs stock low).
+- [ ] LP6 phase 2: window loop + the MTP drafter under the loop (Strata 6900 XT: +24 % code decode
+      at T = 3, 87 % draft acceptance; expected XTX T = 3 + MTP ~130–170 tok/s). KV at T = 3 + 262K
+      f16 overflows (~24.1 GB): q8 KV at 262K or f16 at 131K.
+
 ## XTX kernel tuning and host timing
 
 - [x] KT1 `host` **`tools/tune.sh`: every sweep in one resumable run, and the map of what has no knob.**
@@ -4614,3 +4653,4 @@ operating point. Seven ideas from the records; two needed card runs, both closed
 | 2026-12-11 | TT4 (a long cold prompt takes only the checkpoints that stay) not built | replay: 124 → 22 checkpoints at 250K, but the mean edit re-reads 5 % more (5,757 → 6,047 tokens), for 0.27 s of a prompt no recorded session sends |
 | 2026-12-11 | Section NR (needle retrieval, with an outside note): no fix in the engine and no serving default changed; the larger / adaptive top-k budget, F16 K/V and the prefill-format matrix are not built or run | NR2: 0 retrieval losses in 268 requests on the engine (4K … 250K) and 0 in 216 on llama.cpp, the only misses are refusals of the passphrase wording on both (2 against 3 of 60); NR3: the needle's blocks selected in 897 of 900 (step, layer) pairs on both, the secret's log-probability −0.58 … +2.01 nats from llama.cpp's (mean +0.15) |
 | 2026-12-11 | Needle runs are an occasional extra (`bench/PROTOCOL.md`), not a check after every change | user: NR2 took 1.5 hours of card time; "hin und wieder" |
+| 2026-12-17 | Looped adapter (alesha-v3, section LP): the engine runs Looped-Qwen4-35B-A3B v2.2 natively — T = 3 core passes per token on the decode step and prefill, `--loop-adapter` / `--loop-passes`, per-request `"loop_passes": 1` = the bit-identical stock bypass; speculation off with the adapter (phase 1) | LP1–LP3 (build 00ba7bd): adapter GGUF 48.9 MiB (46 live tensors), gate folding golden-verified within 1e-3; reference looped forward batch = incremental = chunked at T = 3 (99.9 s, Heretic trunk); T = 1 equals stock because the explicit combine and the fused fold compute the same `res += out·2σ(inj)`. LP4 (GPU parity, `e2e_loop`) and LP5 (A/B benchmark) need the card free |
