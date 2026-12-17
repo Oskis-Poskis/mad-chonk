@@ -411,14 +411,14 @@ mod tests {
 
     #[test]
     fn gnorm_normalises_per_stream() {
-        let d = 4;
+        let d = 4usize;
         let x = [1f32, 2f32, 3f32, 4f32, 5f32, 5f32, 5f32, 5f32];
         let w = [1f32; 8];
         let mut out = [0f32; 8];
         gnorm(&x, &w, &mut out, d, 2);
-        let m0 = (1 + 4 + 9 + 16) / 4;
+        let m0: f32 = 30.0 / 4.0; // mean of 1, 2, 3, 4
         assert!((out[0] - 1.0 / m0.sqrt()).abs() < 1e-6);
-        let m1 = 25.0;
+        let m1: f32 = 25.0;
         assert!((out[4] - 5.0 / m1.sqrt()).abs() < 1e-6);
     }
 }
