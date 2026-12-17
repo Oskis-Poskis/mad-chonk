@@ -1,0 +1,59 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Workspace entry of the looped adapter, part 2 (grid hc = 4, one stream per workgroup):
+// delta = entry_b . tmp (entry_b [8192, 128] row-major, rank 128), then the gated stream combine
+// (Strata k_proj_b_tile + k_stream_combine):
+//   h = anchor + gs (ns * sh - anchor) + gm delta ds
+// with rb = rms(anchor), sh = rb / rms(ns), ds = rb / rms(delta), all per stream (D = 2048),
+// eps 1e-6; the gates are the load-time folded rows of this pass. Writes h to `out`.
+#include "common.glsl"
+layout(local_size_x = 256) in;
+layout(push_constant, scalar) uniform P {
+    F32Buf anchor;
+    F32Buf ns;     // [ns | na]: stream c's ns at c*2048
+    F32Buf b;      // entry_b [8192, 128]
+    F32Buf tmp;    // [128]
+    F32Buf gs;     // [8192] folded state gate of this pass
+    F32Buf gm;     // [8192] folded mix gate of this pass
+    F32Buf out;    // h
+} p;
+void main() {
+    uint c = gl_GlobalInvocationID.x;
+    uint off = c * 2048u;
+    shared float sdelta[2048];
+    shared float sm[24];
+    for (uint j = gl_LocalInvocationID.x; j < 2048u; j += 256u) {
+        float acc = 0.0;
+        for (uint r = 0u; r < 128u; r++) {
+            acc += p.b.v[(off + j) * 128u + r] * p.tmp.v[r];
+        }
+        sdelta[j] = acc;
+    }
+    barrier();
+    float sa = 0.0, sn = 0.0, sd = 0.0;
+    for (uint i = gl_LocalInvocationID.x; i < 2048u; i += 256u) {
+        float a = p.anchor.v[off + i];
+        float n = p.ns.v[off + i];
+        float d = sdelta[i];
+        sa += a * a;
+        sn += n * n;
+        sd += d * d;
+    }
+    sa = subgroupAdd(sa);
+    sn = subgroupAdd(sn);
+    sd = subgroupAdd(sd);
+    if (gl_SubgroupInvocationID == 0u) {
+        sm[gl_SubgroupID] = sa;
+        sm[8u + gl_SubgroupID] = sn;
+        sm[16u + gl_SubgroupID] = sd;
+    }
+    barrier();
+    float rb = sqrt((sm[0] + sm[1] + sm[2] + sm[3] + sm[4] + sm[5] + sm[6] + sm[7]) / 2048.0 + 1e-6);
+    float sh = rb * inversesqrt((sm[8] + sm[9] + sm[10] + sm[11] + sm[12] + sm[13] + sm[14] + sm[15]) / 2048.0 + 1e-6);
+    float ds = rb * inversesqrt((sm[16] + sm[17] + sm[18] + sm[19] + sm[20] + sm[21] + sm[22] + sm[23]) / 2048.0 + 1e-6);
+    for (uint i = gl_LocalInvocationID.x; i < 2048u; i += 256u) {
+        uint k = off + i;
+        float a = p.anchor.v[k];
+        p.out.v[k] = a + p.gs.v[i] * (p.ns.v[k] * sh - a) + p.gm.v[i] * sdelta[i] * ds;
+    }
+}

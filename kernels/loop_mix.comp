@@ -1,0 +1,50 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Cross-pass mixer, part 2 (grid hc = 4, one stream per workgroup), in place on h:
+// delta = mix_b . tmp (mix_b [8192, 128] row-major, rank 128), then
+//   h = h + dk h + g delta ds
+// with rb = rms(h), ds = rb / rms(delta) per stream (D = 2048), eps 1e-6 (Strata k_proj_b_tile +
+// k_stream_combine); the gates are the load-time folded rows of this pass.
+#include "common.glsl"
+layout(local_size_x = 256) in;
+layout(push_constant, scalar) uniform P {
+    F32Buf h;
+    F32Buf b;     // mix_b [8192, 128]
+    F32Buf tmp;   // [128]
+    F32Buf g;     // [8192] folded gamma of this pass
+    F32Buf dk;    // [8192] folded delta_kappa of this pass
+} p;
+void main() {
+    uint c = gl_GlobalInvocationID.x;
+    uint off = c * 2048u;
+    shared float sdelta[2048];
+    shared float sm[16];
+    for (uint j = gl_LocalInvocationID.x; j < 2048u; j += 256u) {
+        float acc = 0.0;
+        for (uint r = 0u; r < 128u; r++) {
+            acc += p.b.v[(off + j) * 128u + r] * p.tmp.v[r];
+        }
+        sdelta[j] = acc;
+    }
+    barrier();
+    float sb = 0.0, sd = 0.0;
+    for (uint i = gl_LocalInvocationID.x; i < 2048u; i += 256u) {
+        float hv = p.h.v[off + i];
+        sb += hv * hv;
+        sd += sdelta[i] * sdelta[i];
+    }
+    sb = subgroupAdd(sb);
+    sd = subgroupAdd(sd);
+    if (gl_SubgroupInvocationID == 0u) {
+        sm[gl_SubgroupID] = sb;
+        sm[8u + gl_SubgroupID] = sd;
+    }
+    barrier();
+    float rb = sqrt((sm[0] + sm[1] + sm[2] + sm[3] + sm[4] + sm[5] + sm[6] + sm[7]) / 2048.0 + 1e-6);
+    float ds = rb * inversesqrt((sm[8] + sm[9] + sm[10] + sm[11] + sm[12] + sm[13] + sm[14] + sm[15]) / 2048.0 + 1e-6);
+    for (uint i = gl_LocalInvocationID.x; i < 2048u; i += 256u) {
+        uint k = off + i;
+        float hv = p.h.v[k];
+        p.h.v[k] = hv + p.dk.v[i] * hv + p.g.v[i] * sdelta[i] * ds;
+    }
+}

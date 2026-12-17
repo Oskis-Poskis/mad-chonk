@@ -1,0 +1,22 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// tmp[r] = dot(A[r], x), A [rank, WIDTH] row-major, x [WIDTH] (Strata k_proj_a_tile, one token:
+// grid (rank), one row per workgroup). WIDTH 16384 = the entry's [ns | na] input, 8192 = a mixer's.
+#include "common.glsl"
+layout(local_size_x = 256) in;
+layout(constant_id = 0) const uint WIDTH = 16384;
+layout(push_constant, scalar) uniform P { F32Buf a; F32Buf x; F32Buf tmp; } p;
+void main() {
+    uint r = gl_GlobalInvocationID.x;
+    shared float sm[8];
+    float acc = 0.0;
+    for (uint k = gl_LocalInvocationID.x; k < WIDTH; k += 256u) {
+        acc += p.a.v[r * WIDTH + k] * p.x.v[k];
+    }
+    acc = subgroupAdd(acc);
+    if (gl_SubgroupInvocationID == 0u) sm[gl_SubgroupID] = acc;
+    barrier();
+    if (gl_LocalInvocationID.x == 0u) {
+        p.tmp.v[r] = sm[0] + sm[1] + sm[2] + sm[3] + sm[4] + sm[5] + sm[6] + sm[7];
+    }
+}

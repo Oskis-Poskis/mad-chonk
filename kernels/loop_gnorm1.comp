@@ -1,0 +1,24 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Cross-pass mixer, part 1 (grid hc = 4, one stream per workgroup):
+// ns = gnorm(mprev, norm) per stream, rms over D = 2048, eps 1e-6 (Strata k_gnorm).
+#include "common.glsl"
+layout(local_size_x = 256) in;
+layout(push_constant, scalar) uniform P { F32Buf mprev; F32Buf norm; F32Buf ns; } p;
+void main() {
+    uint c = gl_GlobalInvocationID.x;
+    uint off = c * 2048u;
+    shared float sm[8];
+    float s = 0.0;
+    for (uint i = gl_LocalInvocationID.x; i < 2048u; i += 256u) {
+        float a = p.mprev.v[off + i];
+        s += a * a;
+    }
+    s = subgroupAdd(s);
+    if (gl_SubgroupInvocationID == 0u) sm[gl_SubgroupID] = s;
+    barrier();
+    float inv = inversesqrt((sm[0] + sm[1] + sm[2] + sm[3] + sm[4] + sm[5] + sm[6] + sm[7]) / 2048.0 + 1e-6);
+    for (uint i = gl_LocalInvocationID.x; i < 2048u; i += 256u) {
+        p.ns.v[off + i] = p.mprev.v[off + i] * inv * p.norm.v[off + i];
+    }
+}

@@ -22,7 +22,7 @@ mod mtp;
 mod ple;
 pub use mtp::*;
 
-use model::{Attn, Gdn, HcMixer, Mixer, Moe, Ple, View, Weights};
+use model::{looped::LoopAdapter, Attn, Gdn, HcMixer, Layer, Mixer, Moe, Ple, View, Weights};
 use ops::{Act, matmul, matmul_st, mrope_cache, rms_norm, rope_apply, sigmoid, silu, softplus};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap};
@@ -164,6 +164,11 @@ pub struct State {
     pub ple_conv: Vec<f32>,
     pub gdn: Vec<Option<GdnState>>,
     pub attn: Vec<Option<AttnCache>>,
+    /// Looped adapter (alesha-v3): per core layer and pass, `[(il - core_start) * passes + p]`;
+    /// empty without a loop. The core's GDN layers and full-attention layers each keep a state of
+    /// their own per pass (Strata's `il + pass * n_layers` slots).
+    pub loop_gdn: Vec<Option<GdnState>>,
+    pub loop_attn: Vec<Option<AttnCache>>,
 }
 
 impl State {
@@ -186,6 +191,8 @@ impl State {
             attn: (0..c.n_layer)
                 .map(|il| (!c.is_recurrent(il)).then(AttnCache::default))
                 .collect(),
+            loop_gdn: Vec::new(),
+            loop_attn: Vec::new(),
         }
     }
     pub fn n_past(&self) -> usize {
@@ -211,6 +218,8 @@ pub struct Output {
 pub struct Reference<'w> {
     pub w: &'w Weights,
     pub opts: Opts,
+    /// The looped adapter (alesha-v3); `None` runs the stock model.
+    pub looped: Option<LoopAdapter>,
 }
 
 fn vecf(w: &Weights, v: &View) -> Vec<f32> {
@@ -219,7 +228,12 @@ fn vecf(w: &Weights, v: &View) -> Vec<f32> {
 
 impl<'w> Reference<'w> {
     pub fn new(w: &'w Weights, opts: Opts) -> Self {
-        Reference { w, opts }
+        Reference { w, opts, looped: None }
+    }
+
+    /// [`Reference::new`] with the looped adapter loaded (T core passes).
+    pub fn with_loop(w: &'w Weights, opts: Opts, looped: LoopAdapter) -> Self {
+        Reference { w, opts, looped: Some(looped) }
     }
 
     fn mm(&self, v: &View, x: &[f32]) -> Vec<f32> {
@@ -267,34 +281,80 @@ impl<'w> Reference<'w> {
         st.toks.extend_from_slice(toks);
         st.pos.extend_from_slice(cells.pos);
         st.next_pos = cells.next_pos;
-        for (il, layer) in w.layers.iter().enumerate() {
-            if let Some(t) = tr.taps.get_mut(&il) {
-                *t = dflash::stream_mean(&res);
+        // Looped adapter (alesha-v3): pass 0 runs layers 0..core_end; the anchor is the residual
+        // entering the core, mprev the core's exit. Every extra pass reseeds the residual from the
+        // workspace entry, re-runs the core layers (cross-pass mixers on the boundary layers) with
+        // their own state slots, and the coda runs once on the last pass's exit. Without an adapter
+        // the shapes make this the stock single pass.
+        let lp = self.looped.as_ref();
+        let c = &w.cfg;
+        let (c0, c1, np): (usize, usize, usize) = match lp {
+            Some(l) => (l.core_start, l.core_end, l.passes),
+            None => (0, c.n_layer, 1),
+        };
+        if lp.is_some() && st.loop_gdn.is_empty() {
+            let conv_dim = 2 * c.ssm_state * c.ssm_groups + c.ssm_inner;
+            st.loop_gdn = (0..(c1 - c0) * np)
+                .map(|i| {
+                    let il = c0 + i / np;
+                    c.is_recurrent(il).then(|| GdnState {
+                        s: vec![0.0; c.ssm_state * c.ssm_inner],
+                        conv: vec![0.0; (c.ssm_conv_kernel - 1) * conv_dim],
+                    })
+                })
+                .collect();
+            st.loop_attn = (0..(c1 - c0) * np)
+                .map(|i| {
+                    let il = c0 + i / np;
+                    (!c.is_recurrent(il)).then(AttnCache::default)
+                })
+                .collect();
+        }
+        let mut anchor = vec![0f32; t_n * DW];
+        let mut mprev = vec![0f32; t_n * DW];
+        for il in 0..c1 {
+            let layer = &w.layers[il];
+            self.layer_body(st, layer, il, &mut res, pos0, tr, 0);
+            if il + 1 == c0 {
+                anchor.clone_from(&res);
             }
-            if let Some(p) = &layer.ple {
-                self.ple(st, p, pos0, &mut res, tr);
-            }
-            let (x, inj) = self.hc_mix(&res, &layer.hc_attn, il, tr);
-            let a = match &layer.mixer {
-                Mixer::Gdn(g) => self.gdn(st.gdn[il].as_mut().unwrap(), g, il, &x, tr),
-                Mixer::Attn(at) => {
-                    self.attn(st.attn[il].as_mut().unwrap(), at, il, &st.pos, &x, tr)
-                }
-            };
-            hc_combine(&mut res, &a, &inj);
-            tr.put_l("hc_combine", il, &res);
-            if let Some(v) = tr.forced("hc_combine", il).filter(|v| v.len() == res.len()) {
-                res.copy_from_slice(v);
-            }
-            let (x, inj) = self.hc_mix(&res, &layer.hc_ffn, il, tr);
-            let f = self.moe(&layer.moe, il, &x, tr);
-            hc_combine(&mut res, &f, &inj);
-            tr.put_l("l_last", il, &res);
-            if let Some(v) = tr.forced("l_last", il).filter(|v| v.len() == res.len()) {
-                res.copy_from_slice(v);
+            if il + 1 == c1 {
+                mprev.clone_from(&res);
             }
             if tr.last_layer == Some(il) {
                 break;
+            }
+        }
+        if let Some(l) = lp {
+            for p in 1..np {
+                for t in 0..t_n {
+                    l.entry(
+                        p,
+                        &anchor[t * DW..(t + 1) * DW],
+                        &mprev[t * DW..(t + 1) * DW],
+                        &mut res[t * DW..(t + 1) * DW],
+                    );
+                }
+                for il in c0..c1 {
+                    if let Some(m) = l.mixer(il) {
+                        for t in 0..t_n {
+                            l.mix(m, p, &mprev[t * DW..(t + 1) * DW], &mut res[t * DW..(t + 1) * DW]);
+                        }
+                    }
+                    let layer = &w.layers[il];
+                    self.layer_body(st, layer, il, &mut res, pos0, tr, p);
+                    if tr.last_layer == Some(il) {
+                        break;
+                    }
+                }
+                mprev.clone_from(&res);
+            }
+            for il in c1..c.n_layer {
+                let layer = &w.layers[il];
+                self.layer_body(st, layer, il, &mut res, pos0, tr, 0);
+                if tr.last_layer == Some(il) {
+                    break;
+                }
             }
         }
         tr.put("h_nextn", &res);
@@ -322,6 +382,68 @@ impl<'w> Reference<'w> {
     }
 
     /// Stream mixer: returns the mixed 2048-vector and the 4 inject logits per token.
+    /// One transformer layer on `res`: taps, PLE, HC attention mix, the mixer (GDN or full
+    /// attention) on the pass's state slot, HC FFN mix, MoE. Core layers of a looped run keep one
+    /// state slot per pass (`pass`); layers outside the core ignore it and use their own state.
+    /// PLE only exists at layer 1, outside the core, so it runs on pass 0 only.
+    fn layer_body(
+        &self,
+        st: &mut State,
+        layer: &Layer,
+        il: usize,
+        res: &mut [f32],
+        pos0: usize,
+        tr: &mut Trace,
+        pass: usize,
+    ) {
+        if let Some(t) = tr.taps.get_mut(&il) {
+            *t = dflash::stream_mean(res);
+        }
+        if let Some(p) = &layer.ple {
+            self.ple(st, p, pos0, res, tr);
+        }
+        let core = self
+            .looped
+            .as_ref()
+            .filter(|l| il >= l.core_start && il < l.core_end);
+        let (x, inj) = self.hc_mix(res, &layer.hc_attn, il, tr);
+        let a = match &layer.mixer {
+            Mixer::Gdn(g) => {
+                let slot: &mut GdnState = match core {
+                    Some(l) => st
+                        .loop_gdn[(il - l.core_start) * l.passes + pass]
+                        .as_mut()
+                        .unwrap(),
+                    None => st.gdn[il].as_mut().unwrap(),
+                };
+                self.gdn(slot, g, il, &x, tr)
+            }
+            Mixer::Attn(at) => {
+                let pos = &st.pos;
+                let slot: &mut AttnCache = match core {
+                    Some(l) => st
+                        .loop_attn[(il - l.core_start) * l.passes + pass]
+                        .as_mut()
+                        .unwrap(),
+                    None => st.attn[il].as_mut().unwrap(),
+                };
+                self.attn(slot, at, il, pos, &x, tr)
+            }
+        };
+        hc_combine(res, &a, &inj);
+        tr.put_l("hc_combine", il, res);
+        if let Some(v) = tr.forced("hc_combine", il).filter(|v| v.len() == res.len()) {
+            res.copy_from_slice(v);
+        }
+        let (x, inj) = self.hc_mix(res, &layer.hc_ffn, il, tr);
+        let f = self.moe(&layer.moe, il, &x, tr);
+        hc_combine(res, &f, &inj);
+        tr.put_l("l_last", il, res);
+        if let Some(v) = tr.forced("l_last", il).filter(|v| v.len() == res.len()) {
+            res.copy_from_slice(v);
+        }
+    }
+
     fn hc_mix(&self, res: &[f32], m: &HcMixer, il: usize, tr: &mut Trace) -> (Vec<f32>, Vec<f32>) {
         let t_n = res.len() / DW;
         let gamma = vecf(self.w, &m.norm);
