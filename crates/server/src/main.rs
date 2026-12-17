@@ -104,6 +104,33 @@ fn main() {
         margins = Some(v);
     }
     opt.depth = engine::spec::Depth::from_parts(n, margins.as_deref());
+    // Looped adapter (alesha-v3): `--loop-adapter` = the adapter GGUF, `--loop-passes` = the core
+    // passes T (default 3; the adapter's pass/rem rows). The engine reads them from the environment
+    // (AMD_ENGINE_LOOP / AMD_ENGINE_LOOP_PASSES). Phase 1: plain steps and prefill run the loop;
+    // speculation is off (per-request `loop_passes: 1` still gives the bit-identical stock bypass).
+    let loop_adapter = arg("--loop-adapter")
+        .or_else(|| std::env::var("AMD_ENGINE_LOOP").ok().filter(|s| !s.is_empty()));
+    if let Some(path) = &loop_adapter {
+        // SAFETY: before the worker thread starts; the engine's build reads these once at load.
+        unsafe {
+            std::env::set_var("AMD_ENGINE_LOOP", path);
+        }
+        let passes: usize = parsed("--loop-passes", "3")
+            .parse()
+            .ok()
+            .filter(|v| (2..=3).contains(v))
+            .unwrap_or_else(|| die("--loop-passes: 2 or 3 (the alesha-v3 pass/rem rows)".into()));
+        // SAFETY: before the worker thread starts; the engine's build reads these once at load.
+        unsafe {
+            std::env::set_var("AMD_ENGINE_LOOP_PASSES", passes.to_string());
+        }
+        if n > 0 && arg("--spec").is_some() {
+            die("--spec with the loop adapter: phase 1 runs plain steps".into());
+        }
+        opt.depth = engine::spec::Depth::Off;
+        opt.suffix = None;
+        eprintln!("amd-engine-server: looped adapter {path} at T={passes}, plain steps");
+    }
     // `auto` (the default since TODO C4) and `hybrid[:K]` (K-289) need the marker ids once the model opens.
     // CLI `--no-suffix` / `--suffix` override `AMD_ENGINE_SUFFIX`; unset keeps stock `sc117` (`auto`).
     let suffix_spec = if a.iter().any(|x| x == "--no-suffix") {

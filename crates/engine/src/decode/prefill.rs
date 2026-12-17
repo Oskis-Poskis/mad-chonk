@@ -277,6 +277,14 @@ struct Addrs {
     dsum: u64,
     /// Tiered cache: the stage of cold cells (TODO DC3), when the family region has room for it.
     stage: Option<pair::Stage>,
+    /// Looped adapter (alesha-v3), token-major scratch of the loop ops; 0 without the adapter:
+    /// the anchor and the previous pass's core exit ([token][8192]), the entry's [ns | na]
+    /// ([token][16384]), the mixer's ns ([token][8192]) and the rank-128 projection ([token][128]).
+    l_anchor: u64,
+    l_mprev: u64,
+    l_nsx: u64,
+    l_nsm: u64,
+    l_tmp: u64,
 }
 
 pub(super) struct Prefill {

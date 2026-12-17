@@ -22,7 +22,7 @@ impl<'g> Decoder<'g> {
             self.gpu.record(self.timed)?
         };
         // Debug: PF_LAYERS = number of trunk layers to run (the last combine still happens).
-        let n_layers = std::env::var("PF_LAYERS")
+        let mut n_layers = std::env::var("PF_LAYERS")
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(N_LAYER);
@@ -39,6 +39,70 @@ impl<'g> Decoder<'g> {
                 },
             )
         };
+        // Looped adapter (alesha-v3): pass 0 runs layers 0..core_end (the anchor = the residual
+        // entering the core, mprev = its exit); every extra pass reseeds the residual via the
+        // workspace entry, runs the core layers on their own GDN state and attention cache (the
+        // cross-pass mixers on 15/19/23/27 run on the full residual first), and the coda runs once.
+        // Without the adapter the shapes are the stock single pass.
+        let lp = self.looped.as_ref();
+        let (c0, c1, np): (usize, usize, usize) = match lp {
+            Some(l) => (l.core_start, l.core_end, self.loop_np),
+            None => (0, N_LAYER, 1),
+        };
+        if lp.is_some() {
+            n_layers = n_layers.max(c1);
+        }
+        // One layer on the chunk's buffers, at loop pass `$pass` (0 = the layer's own state slot,
+        // 1.. = the adapter's per-pass slot for core layers).
+        macro_rules! pf_layer {
+            ($il:expr, $pass:expr) => {{
+                let l = &self.layers[$il];
+                for side in 0..2 {
+                    let mw = if side == 0 { &l.hc_attn } else { &l.hc_ffn };
+                    self.pf_mixer(&mut r, pf, mw, n, a.res, pending, a.inj[m % 2]);
+                    r.barrier();
+                    if side == 0 {
+                        match &l.mixer {
+                            Mixer::Gdn(w, st) => {
+                                let st =
+                                    if $pass == 0 { *st } else { lp.unwrap().gdn_addr($il, $pass) };
+                                self.pf_gdn(&mut r, pf, w, st, n, nr);
+                            }
+                            Mixer::Attn(w, c) => {
+                                let cache =
+                                    if $pass == 0 { c } else { lp.unwrap().attn_cache($il, $pass) };
+                                self.pf_attn(&mut r, pf, w, cache, n, nr, pos0, $il / 4);
+                            }
+                        }
+                    } else {
+                        self.pf_moe(&mut r, pf, &l.moe, n);
+                    }
+                    r.barrier();
+                    pending = Some(Combine {
+                        out: a.out,
+                        inj: a.inj[m % 2],
+                    });
+                    m += 1;
+                }
+            }};
+        }
+        // The residual after layer `il`: fold the pending MoE output into `res`, then copy it
+        // (all `n` tokens) to the loop scratch at `$dst`.
+        macro_rules! pf_snapshot {
+            ($dst:expr) => {{
+                let c = pending.take().unwrap();
+                combine(&mut r, a.res, c);
+                r.barrier();
+                r.copy(
+                    &pf.buf,
+                    a.res - pf.buf.addr,
+                    &pf.buf,
+                    $dst - pf.buf.addr,
+                    u64::from(n) * 8192 * 4,
+                );
+                r.barrier();
+            }};
+        }
         if mtp {
             // the hidden row of the position before the chunk, before anything overwrites it
             let dst = a.hc - pf.buf.addr;
@@ -70,31 +134,41 @@ impl<'g> Decoder<'g> {
             pf.img.as_ref().unwrap().record_embed(&mut r, n, a.res);
             r.barrier();
         }
-        for (il, l) in self.layers.iter().enumerate().take(n_layers) {
+        for il in 0..c1.min(n_layers) {
             if il == 1 {
                 combine(&mut r, a.res, pending.take().unwrap());
                 r.barrier();
                 self.pf_ple(&mut r, pf, a.res, n, nr);
                 r.barrier();
             }
-            for side in 0..2 {
-                let mw = if side == 0 { &l.hc_attn } else { &l.hc_ffn };
-                self.pf_mixer(&mut r, pf, mw, n, a.res, pending, a.inj[m % 2]);
+            pf_layer!(il, 0);
+            if lp.is_some() && il + 1 == c0 {
+                pf_snapshot!(a.l_anchor);
+            }
+            if lp.is_some() && il + 1 == c1 {
+                pf_snapshot!(a.l_mprev);
+            }
+        }
+        if let Some(l) = lp {
+            for p in 1..np {
+                // the workspace entry reseeds the residual from the anchor and the previous pass's exit
+                l.record_entry(&mut r, p, n, a.l_anchor, a.l_mprev, a.l_nsx, a.l_tmp, a.res);
                 r.barrier();
-                if side == 0 {
-                    match &l.mixer {
-                        Mixer::Gdn(w, st) => self.pf_gdn(&mut r, pf, w, *st, n, nr),
-                        Mixer::Attn(w, c) => self.pf_attn(&mut r, pf, w, c, n, nr, pos0, il / 4),
+                for il in c0..c1 {
+                    if l.adapter.mixer(il).is_some() {
+                        // the mixer runs on the full residual: fold the previous layer's MoE output in first
+                        combine(&mut r, a.res, pending.take().unwrap());
+                        r.barrier();
+                        l.record_mixer(&mut r, il, p, n, a.l_mprev, a.l_nsm, a.l_tmp, a.res);
+                        r.barrier();
                     }
-                } else {
-                    self.pf_moe(&mut r, pf, &l.moe, n);
+                    pf_layer!(il, p);
                 }
-                r.barrier();
-                pending = Some(Combine {
-                    out: a.out,
-                    inj: a.inj[m % 2],
-                });
-                m += 1;
+                // mprev = this pass's core exit
+                pf_snapshot!(a.l_mprev);
+            }
+            for il in c1..n_layers {
+                pf_layer!(il, 0);
             }
         }
         // the final mixer's output (the LM head's input) is not needed: only its combine, which leaves
@@ -137,6 +211,10 @@ impl<'g> Decoder<'g> {
         mtp: bool,
         images: &[(usize, &[f32])],
     ) -> Result<Option<gpu::Timings>> {
+        assert!(
+            !mtp || self.looped.is_none(),
+            "MTP with the loop adapter: phase 2"
+        );
         assert!(
             images.is_empty() || self.vision(),
             "decoder built without vision"

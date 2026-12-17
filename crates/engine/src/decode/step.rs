@@ -72,10 +72,134 @@ impl<'g> Decoder<'g> {
         let (mut cur, mut m) = (0usize, 0usize);
         let mut pending: Option<Combine> = None;
         let mut pending_layer: Option<usize> = None;
+        // Looped adapter (alesha-v3): pass 0 runs layers 0..core_end, every extra pass reseeds the
+        // residual from the anchor (entering the core) and the previous pass's core exit and runs the
+        // core layers with their own state slots; the coda runs once. Without the adapter the shapes
+        // are the stock single pass.
+        let lp = self.looped.as_ref();
+        let (c0, c1, np): (usize, usize, usize) = match lp {
+            Some(l) => (l.core_start, l.core_end, self.loop_np),
+            None => (0, N_LAYER, 1),
+        };
+        // One layer on the step's buffers, at loop pass `$pass` (0 = the layer's own state slot,
+        // 1.. = the adapter's per-pass slot for core layers).
+        macro_rules! layer_body {
+            ($il:expr, $pass:expr) => {{
+                let l = &self.layers[$il];
+                for side in 0..2 {
+                    let mw = if side == 0 { &l.hc_attn } else { &l.hc_ffn };
+                    mark!("HC mixers");
+                    if on("mixers") {
+                        self.record_mixer(
+                            &mut r,
+                            false,
+                            mw,
+                            s.res[cur],
+                            pending,
+                            s.res[1 - cur],
+                            s.mixed,
+                            s.inj[m % 2],
+                            1,
+                        );
+                    }
+                    r.barrier();
+                    cur = 1 - cur;
+                    if let Some(pl) = pending_layer.take() {
+                        snap_res(&mut r, s.res[cur], pl);
+                    }
+                    if side == 0 {
+                        mark!(if is_attn($il) { "attention" } else { "GDN" });
+                        match &l.mixer {
+                            Mixer::Gdn(..) if !on("gdn") => {}
+                            Mixer::Attn(..) if !on("attn") => {}
+                            Mixer::Gdn(w, st) => {
+                                let st = if $pass == 0 {
+                                    *st
+                                } else {
+                                    lp.unwrap().gdn_addr($il, $pass)
+                                };
+                                k.gdn.record(
+                                    &mut r, &k.mv, w, &s.gdn, self.eps, st, s.mixed, s.out,
+                                );
+                            }
+                            Mixer::Attn(w, c) => {
+                                let cache = if $pass == 0 {
+                                    c
+                                } else {
+                                    lp.unwrap().attn_cache($il, $pass)
+                                };
+                                k.attn.record(
+                                    &mut r,
+                                    &k.mv,
+                                    w,
+                                    &s.attn,
+                                    cache,
+                                    self.eps,
+                                    self.rope_base,
+                                    step,
+                                    s.mixed,
+                                    s.out,
+                                );
+                            }
+                        }
+                        r.barrier();
+                        if let (Some(sn), Mixer::Attn(..)) = (&self.snap, &l.mixer) {
+                            r.copy(
+                                &self.scratch.buffer,
+                                s.attn.sel - base,
+                                sn,
+                                SNAP_SEL + (($il as u64) / 4) * SNAP_SEL_BYTES,
+                                SNAP_SEL_BYTES,
+                            );
+                            r.copy(
+                                &self.scratch.buffer,
+                                s.attn.iq - base,
+                                sn,
+                                SNAP_IQ + (($il as u64) / 4) * SNAP_IQ_BYTES,
+                                SNAP_IQ_BYTES,
+                            );
+                            r.barrier();
+                        }
+                    } else {
+                        mark!("MoE");
+                        let (routed, shared) = (on("moe") && on("routed"), on("moe") && on("shared"));
+                        k.moe.record_parts(
+                            &mut r, &k.mv, &l.moe, &s.moe, s.mixed, s.out, 1, routed, shared,
+                        );
+                        r.barrier();
+                        pending_layer = Some($il);
+                    }
+                    pending = Some(Combine {
+                        out: s.out,
+                        inj: s.inj[m % 2],
+                    });
+                    m += 1;
+                }
+            }};
+        }
+        // The residual after layer `il` is `res[cur]` with the layer's MoE output folded in; the
+        // anchor and mprev snapshots combine the pending output first, like the PLE combine at layer 1.
+        macro_rules! snapshot {
+            ($dst:expr) => {{
+                let c = pending.take().unwrap();
+                mark!("HC combines");
+                k.hc.record_combine(&mut r, s.res[cur], c.out, c.inj);
+                r.barrier();
+                r.copy(
+                    &self.scratch.buffer,
+                    s.res[cur] - base,
+                    &self.scratch.buffer,
+                    $dst - base,
+                    8192 * 4,
+                );
+                r.barrier();
+                pending_layer = None;
+            }};
+        }
         mark!("embed");
         k.ple.record_embed(&mut r, &self.ple, step, s.res[cur]);
         r.barrier();
-        for (il, l) in self.layers.iter().enumerate() {
+        for il in 0..c1 {
             if il == 1 {
                 // PLE reads the combined residual: combine layer 0's ffn output explicitly first
                 let c = pending.take().unwrap();
@@ -99,80 +223,51 @@ impl<'g> Decoder<'g> {
                 }
                 r.barrier();
             }
-            for side in 0..2 {
-                let mw = if side == 0 { &l.hc_attn } else { &l.hc_ffn };
-                mark!("HC mixers");
-                if on("mixers") {
-                    self.record_mixer(
-                        &mut r,
-                        false,
-                        mw,
-                        s.res[cur],
-                        pending,
-                        s.res[1 - cur],
-                        s.mixed,
-                        s.inj[m % 2],
-                        1,
-                    );
-                }
+            layer_body!(il, 0);
+            if lp.is_some() && il + 1 == c0 {
+                snapshot!(lp.unwrap().anchor);
+            }
+            if lp.is_some() && il + 1 == c1 {
+                snapshot!(lp.unwrap().mprev);
+            }
+        }
+        if let Some(l) = lp {
+            for p in 1..np {
+                mark!("loop entry");
+                l.record_entry(&mut r, p, 1, l.anchor, l.mprev, l.nsx, l.tmp, s.res[1 - cur]);
                 r.barrier();
                 cur = 1 - cur;
-                if let Some(pl) = pending_layer.take() {
-                    snap_res(&mut r, s.res[cur], pl);
-                }
-                if side == 0 {
-                    mark!(if is_attn(il) { "attention" } else { "GDN" });
-                    match &l.mixer {
-                        Mixer::Gdn(..) if !on("gdn") => {}
-                        Mixer::Attn(..) if !on("attn") => {}
-                        Mixer::Gdn(w, st) => k
-                            .gdn
-                            .record(&mut r, &k.mv, w, &s.gdn, self.eps, *st, s.mixed, s.out),
-                        Mixer::Attn(w, c) => k.attn.record(
-                            &mut r,
-                            &k.mv,
-                            w,
-                            &s.attn,
-                            c,
-                            self.eps,
-                            self.rope_base,
-                            step,
-                            s.mixed,
-                            s.out,
-                        ),
-                    }
-                    r.barrier();
-                    if let (Some(sn), Mixer::Attn(..)) = (&self.snap, &l.mixer) {
-                        r.copy(
-                            &self.scratch.buffer,
-                            s.attn.sel - base,
-                            sn,
-                            SNAP_SEL + (il as u64 / 4) * SNAP_SEL_BYTES,
-                            SNAP_SEL_BYTES,
-                        );
-                        r.copy(
-                            &self.scratch.buffer,
-                            s.attn.iq - base,
-                            sn,
-                            SNAP_IQ + (il as u64 / 4) * SNAP_IQ_BYTES,
-                            SNAP_IQ_BYTES,
-                        );
+                for il in c0..c1 {
+                    if l.adapter.mixer(il).is_some() {
+                        // the mixer runs on the full residual: fold the previous layer's MoE output in first
+                        let c = pending.take().unwrap();
+                        mark!("HC combines");
+                        k.hc.record_combine(&mut r, s.res[cur], c.out, c.inj);
                         r.barrier();
+                        mark!("loop mixer");
+                        l.record_mixer(&mut r, il, p, 1, l.mprev, l.nsm, l.tmp, s.res[cur]);
+                        r.barrier();
+                        pending_layer = None;
                     }
-                } else {
-                    mark!("MoE");
-                    let (routed, shared) = (on("moe") && on("routed"), on("moe") && on("shared"));
-                    k.moe.record_parts(
-                        &mut r, &k.mv, &l.moe, &s.moe, s.mixed, s.out, 1, routed, shared,
-                    );
-                    r.barrier();
-                    pending_layer = Some(il);
+                    layer_body!(il, p);
                 }
-                pending = Some(Combine {
-                    out: s.out,
-                    inj: s.inj[m % 2],
-                });
-                m += 1;
+                // mprev = this pass's core exit
+                let c = pending.take().unwrap();
+                mark!("HC combines");
+                k.hc.record_combine(&mut r, s.res[cur], c.out, c.inj);
+                r.barrier();
+                r.copy(
+                    &self.scratch.buffer,
+                    s.res[cur] - base,
+                    &self.scratch.buffer,
+                    l.mprev - base,
+                    8192 * 4,
+                );
+                r.barrier();
+                pending_layer = None;
+            }
+            for il in c1..N_LAYER {
+                layer_body!(il, 0);
             }
         }
         mark!("head (final mixer + LM head)");

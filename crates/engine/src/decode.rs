@@ -18,7 +18,7 @@ use crate::ple::{PleKernels, PleScratch, PleW, STORE_BYTES, WIN_BYTES};
 use crate::sample::{HeadW, N_VOCAB, Pick, SampleOut, SampleParams, Sampler, cand_bytes};
 use crate::weights::DeviceWeights;
 use gguf::GgmlType;
-use gpu::{Arena, Args, Buffer, Commands, Gpu, Heap, Kernel, Recorder, Result, kernels};
+use gpu::{Arena, Args, Buffer, Commands, Gpu, Heap, Kernel, Recorder, Result, Staging, kernels};
 use std::collections::HashMap;
 
 mod prefill;
@@ -43,6 +43,8 @@ mod tier;
 pub mod trace;
 mod vision;
 mod window;
+mod looped;
+use looped::{Looped, loop_passes};
 
 pub const N_LAYER: usize = 40;
 /// Step-buffer layout (bytes).
@@ -271,6 +273,35 @@ pub struct Decoder<'g> {
     /// Debug (TODO DC1): every prefill chunk copies each round's selected blocks of the 10 trunk
     /// attention layers here ([`Decoder::set_pf_sel_dump`]).
     pf_sel: Option<Buffer>,
+    /// Looped adapter (alesha-v3): `None` = the stock single pass.
+    looped: Option<Looped>,
+    /// Passes the looped adapter runs now (1..= the passes it was built with); the stock decoder
+    /// holds 1. [`Decoder::set_loop_passes`] changes it per request (1 = the bit-identical stock
+    /// bypass).
+    loop_np: usize,
+}
+
+impl<'g> Decoder<'g> {
+    /// The passes the looped adapter runs now (the stock decoder: 1).
+    pub fn loop_passes(&self) -> usize {
+        self.loop_np
+    }
+
+    /// The passes the looped adapter was built with (the stock decoder: 1).
+    pub fn loop_passes_max(&self) -> usize {
+        self.looped.as_ref().map_or(1, |l| l.passes)
+    }
+
+    /// Set the passes per request: 1 = the bit-identical stock bypass; at most the passes the
+    /// adapter was built with (alesha-v3 uses the rows 0..T−1 of the pass/rem tensors). Without an
+    /// adapter this does nothing.
+    pub fn set_loop_passes(&mut self, p: usize) {
+        let Some(l) = self.looped.as_ref() else {
+            return;
+        };
+        assert!((1..=l.passes).contains(&p), "loop_passes {p}: 1 to {}", l.passes);
+        self.loop_np = p;
+    }
 }
 
 /// Host time inside the decoder that [`gpu::HostClock`] does not show (TODO B4). Cumulative over the
@@ -358,6 +389,9 @@ impl<'g> Decoder<'g> {
         }
         if let Some(pf) = self.pf.take() {
             pf.destroy(g);
+        }
+        if let Some(l) = self.looped.take() {
+            l.destroy(g);
         }
         g.free(self.scratch.buffer);
         g.free(self.states.buffer);

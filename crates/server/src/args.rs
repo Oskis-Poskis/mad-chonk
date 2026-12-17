@@ -10,7 +10,7 @@ amd-engine-server: Qwen4-35B-A3B (UD-IQ4_XS) on a Radeon RX 7900 XTX behind an O
       [--preload] [--idle-unload SECONDS] [--kv q8|f16] [--spec 2] [--margins 0.5,1[,m3] | --no-margins] [--call-margins 0.5,1,2 | --no-call-margins]
       [--suffix auto|hybrid[:K]|K | --no-suffix] [--shortlist 40960] [--draft-vocab stock|q4x-pl|FILE] [--prefix-cache-mb 0] [--prefill f16|dense|split]
       [--round-log FILE] [--alias NAME] [--temp N] [--top-p N] [--top-k N] [--presence-penalty N]
-      [--reasoning-budget N] [--no-tools-note]
+      [--reasoning-budget N] [--no-tools-note] [--loop-adapter FILE --loop-passes 3]
 
 Model and endpoint
   --model FILE         first shard of the model (…-00001-of-00002.gguf; the second lies beside it).
@@ -55,6 +55,9 @@ Generation (the defaults are the measured configuration)
   --prefix-cache-mb N  two-level VRAM+RAM prefix cache budget in MiB with system+tools pinning (0 = off)
   --prefill FORMAT     number format of the prompt pass: f16, dense or split (f16)
   --round-log FILE     append one JSON line per generation round to FILE
+  --loop-adapter FILE  Looped-Qwen4 adapter (alesha-v3 GGUF): the core layers run T times per token;
+                       speculation is off (plain steps); requests may set \"loop_passes\": 1 (stock bypass)
+  --loop-passes N      core passes T of the looped adapter, 2 or 3 (3)
 
   -h, --help           this text
   --version            the version
@@ -62,6 +65,7 @@ Generation (the defaults are the measured configuration)
 Environment
   AMD_ENGINE_MODEL     path of the model's first shard (see --model)
   AMD_ENGINE_DEVICE    the card to open (see --device)
+  AMD_ENGINE_LOOP      looped adapter GGUF (see --loop-adapter); AMD_ENGINE_LOOP_PASSES: its passes
   AMD_ENGINE_DRAFT_VOCAB  draft shortlist source (see --draft-vocab; unset = stock)
   AMD_ENGINE_SUFFIX    default when --suffix and --no-suffix are absent (auto)
   AMD_ENGINE_ADAPT_MTP 1 = shorten gated MTP3 on low first-draft acceptance (default off)
@@ -73,7 +77,7 @@ The model is opened at start and loaded into VRAM by the first chat request (--p
 ";
 
 /// Options that take a value.
-const VALUES: [&str; 27] = [
+const VALUES: [&str; 29] = [
     "--host-expert-layers",
     "--reasoning-budget",
     "--model",
@@ -101,6 +105,8 @@ const VALUES: [&str; 27] = [
     "--top-p",
     "--top-k",
     "--presence-penalty",
+    "--loop-adapter",
+    "--loop-passes",
 ];
 /// Options without one.
 const FLAGS: [&str; 6] = [

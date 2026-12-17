@@ -95,6 +95,24 @@ impl<'g> Decoder<'g> {
             )?;
         }
         let ple_w = PleW::from_weights(w);
+        // Looped adapter (alesha-v3): AMD_ENGINE_LOOP = the adapter GGUF, AMD_ENGINE_LOOP_PASSES =
+        // the number of core passes T (default 3). The core layers [core_start, core_end) run T
+        // times per token with per-pass GDN state and attention caches.
+        let np_env = loop_passes();
+        let loop_cfg = if np_env > 0 {
+            let path = std::env::var("AMD_ENGINE_LOOP").expect("AMD_ENGINE_LOOP set");
+            let am = gguf::Model::open(&path)
+                .map_err(|e| gpu::Error::Io(format!("{path}: {e}")))?;
+            let adapter = model::looped::LoopAdapter::load(&am, np_env, N_LAYER)
+                .map_err(|e| gpu::Error::Missing(format!("{path}: {e}")))?;
+            Some((adapter, np_env))
+        } else {
+            None
+        };
+        let (c0, c1, np): (usize, usize, usize) = match &loop_cfg {
+            Some((a, p)) => (a.core_start, a.core_end, *p),
+            None => (0, N_LAYER, 1),
+        };
         let k = Kernels {
             mv: MatVec::new(gpu)?,
             hc: Hc::new(gpu)?,
@@ -132,6 +150,10 @@ impl<'g> Decoder<'g> {
             4 * 4096 * 4,
         ]);
         sizes.extend(HcScratch::BYTES);
+        if loop_cfg.is_some() {
+            // loop scratch: anchor, mprev, the entry's [ns | na], the mixer's ns, the rank-128 projection
+            sizes.extend([8192 * 4, 8192 * 4, 16384 * 4, 8192 * 4, 128 * 4]);
+        }
         let total: u64 = sizes.iter().map(|s| s.next_multiple_of(256)).sum();
         let mut scratch = gpu.arena(Heap::Device, total)?;
         let mut a = |n: u64| scratch.alloc(n).map(|s| s.addr);
@@ -208,9 +230,22 @@ impl<'g> Decoder<'g> {
             lo: a(HcScratch::BYTES[2])?,
             g: a(HcScratch::BYTES[3])?,
         };
+        let (l_anchor, l_mprev, l_nsx, l_nsm, l_tmp) = if loop_cfg.is_some() {
+            (
+                a(8192 * 4)?,
+                a(8192 * 4)?,
+                a(16384 * 4)?,
+                a(8192 * 4)?,
+                a(128 * 4)?,
+            )
+        } else {
+            (0, 0, 0, 0, 0)
+        };
 
         let n_gdn = (0..N_LAYER).filter(|&i| !is_attn(i)).count() as u64;
-        let mut states = gpu.arena(Heap::Device, n_gdn * GdnState::BYTES.next_multiple_of(256))?;
+        let n_core_gdn = (c0..c1).filter(|&i| !is_attn(i)).count() as u64;
+        let mut states =
+            gpu.arena(Heap::Device, (n_gdn + n_core_gdn * (np as u64 - 1)) * GdnState::BYTES)?;
         let mut caches = Vec::new();
         let mut hosts = Vec::new();
         let mut slotbufs = Vec::new();
@@ -256,6 +291,34 @@ impl<'g> Decoder<'g> {
                 moe: MoeW::from_weights(w, &format!("blk.{il}")),
             });
         }
+        // Extra state of the looped adapter: per-pass GDN slots of the core's GDN layers and
+        // per-pass caches of the core's attention layers (ascending by layer, T-1 each). The extra
+        // caches join the trunk tier group (every cache but the MTP one is written together).
+        let mut gdn_slots: Vec<u64> = Vec::new();
+        let mut attn_extra: Vec<AttnCache> = Vec::new();
+        if let Some((adapter, _)) = &loop_cfg {
+            for il in adapter.core_start..adapter.core_end {
+                if !is_attn(il) {
+                    for _ in 0..np - 1 {
+                        gdn_slots.push(states.alloc(GdnState::BYTES)?.addr);
+                    }
+                } else {
+                    for _ in 0..np - 1 {
+                        attn_extra.push(cache(&mut caches)?);
+                    }
+                }
+            }
+        }
+        let looped = match loop_cfg {
+            Some((adapter, _)) => Some(looped::Looped::new(
+                gpu,
+                adapter,
+                gdn_slots,
+                attn_extra,
+                (l_anchor, l_mprev, l_nsx, l_nsm, l_tmp),
+            )?),
+            None => None,
+        };
         let ple = PleW::from_weights(w);
         let mut s = s;
         s.m_res = m_res;
@@ -371,6 +434,8 @@ impl<'g> Decoder<'g> {
             pf_last: (0, 0),
             trace: Default::default(),
             pf_sel: None,
+            looped,
+            loop_np: np.max(1),
         };
         {
             // greedy parameters for the drafts (llama.cpp drafts with the top-1 candidate)

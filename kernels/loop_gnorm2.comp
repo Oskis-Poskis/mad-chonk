@@ -1,23 +1,26 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
-// Workspace entry of the looped adapter, part 1 (grid hc = 4, one stream per workgroup):
+// Workspace entry of the looped adapter, part 1 (grid (hc, n): stream c, token t):
 // ns = gnorm(mprev, norm_s) and na = gnorm(anchor, norm_a) per stream, rms over D = 2048,
-// eps 1e-6 (Strata k_gnorm). Both land in the one `ns` buffer laid out [ns | na] (8192 each),
-// the layout of the entry's entry_a columns.
+// eps 1e-6 (Strata k_gnorm). mprev and anchor are token-major [n][8192]; the `ns` buffer is
+// [n][16384] laid out [ns | na] per token (the entry's entry_a columns): stream c's ns at
+// t*16384 + c*2048, na at t*16384 + 8192 + c*2048. The norm weights are [8192] flat.
 #include "common.glsl"
 layout(local_size_x = 256) in;
 layout(push_constant, scalar) uniform P {
     F32Buf mprev;
     F32Buf norm_s;
-    F32Buf ns;      // [2 * 8192]: ns at 0..8192, na at 8192..16384
+    F32Buf ns;
     F32Buf anchor;
     F32Buf norm_a;
 } p;
+shared float sm[8];
+shared float sm2[8];
 void main() {
-    uint c = gl_GlobalInvocationID.x;
-    uint off = c * 2048u;
-    shared float sm[8];
-    shared float sm2[8];
+    uint c = gl_WorkGroupID.x, t = gl_WorkGroupID.y;
+    uint off = t * 8192u + c * 2048u;
+    uint nbase = t * 16384u + c * 2048u;
+    uint woff = c * 2048u;
     float s0 = 0.0, s1 = 0.0;
     for (uint i = gl_LocalInvocationID.x; i < 2048u; i += 256u) {
         float a = p.mprev.v[off + i];
@@ -35,7 +38,7 @@ void main() {
     float inv0 = inversesqrt((sm[0] + sm[1] + sm[2] + sm[3] + sm[4] + sm[5] + sm[6] + sm[7]) / 2048.0 + 1e-6);
     float inv1 = inversesqrt((sm2[0] + sm2[1] + sm2[2] + sm2[3] + sm2[4] + sm2[5] + sm2[6] + sm2[7]) / 2048.0 + 1e-6);
     for (uint i = gl_LocalInvocationID.x; i < 2048u; i += 256u) {
-        p.ns.v[off + i] = p.mprev.v[off + i] * inv0 * p.norm_s.v[off + i];
-        p.ns.v[8192u + off + i] = p.anchor.v[off + i] * inv1 * p.norm_a.v[off + i];
+        p.ns.v[nbase + i] = p.mprev.v[off + i] * inv0 * p.norm_s.v[woff + i];
+        p.ns.v[nbase + 8192u + i] = p.anchor.v[off + i] * inv1 * p.norm_a.v[woff + i];
     }
 }

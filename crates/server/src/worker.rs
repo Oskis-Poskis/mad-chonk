@@ -67,6 +67,9 @@ pub struct GenRequest {
     /// `thinking_budget_tokens`: at most this many tokens inside the think block, which the prompt
     /// leaves open; `None` = unlimited.
     pub think_budget: Option<crate::budget::Budget>,
+    /// Looped adapter (alesha-v3): the core passes for this request (`None` = the built count);
+    /// 1 = the bit-identical stock bypass.
+    pub loop_passes: Option<u32>,
 }
 
 #[derive(Default, Clone, Debug)]

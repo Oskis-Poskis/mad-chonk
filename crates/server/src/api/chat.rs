@@ -118,6 +118,12 @@ async fn chat_inner(app: Arc<App>, slot: Admission, body: Bytes) -> Result<Respo
         None | Some(Value::Null) => true,
         _ => return Err(ApiError::bad("\"cache_prompt\" must be a boolean")),
     };
+    // Looped adapter (alesha-v3): the core passes for this request (1 = the stock bypass).
+    let loop_passes = match req.get("loop_passes") {
+        Some(Value::Number(n)) => Some(n.as_u64().unwrap_or(0) as u32),
+        None | Some(Value::Null) => None,
+        _ => return Err(ApiError::bad("\"loop_passes\" must be a number")),
+    };
     let prep = prep?;
     let par = chat_params(&app, &req, &prep)?;
     let Prepared {
@@ -159,6 +165,7 @@ async fn chat_inner(app: Arc<App>, slot: Admission, body: Bytes) -> Result<Respo
             sampling: par.sampling,
             seed: par.seed,
             pin_prefix,
+            loop_passes,
             think_budget: par.think_budget.filter(|_| thinking).map(|n| {
                 let end = "</think>";
                 // a model without the token cannot close the block: no budget

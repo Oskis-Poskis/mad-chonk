@@ -86,6 +86,19 @@ impl Prefill {
         let lo16_lo = take("small", gemm::x_bytes(tk, 256));
         let hc = take("small", 8192 * 4);
         let dsum = take("small", t * 16 * 32);
+        // Looped adapter (alesha-v3): token-major scratch of the loop ops, only with the adapter.
+        let np = crate::decode::loop_passes();
+        let (l_anchor, l_mprev, l_nsx, l_nsm, l_tmp) = if np > 1 {
+            (
+                take("loop scratch", t * 8192 * 4),
+                take("loop scratch", t * 8192 * 4),
+                take("loop scratch", t * 16384 * 4),
+                take("loop scratch", t * 8192 * 4),
+                take("loop scratch", t * 128 * 4),
+            )
+        } else {
+            (0, 0, 0, 0, 0)
+        };
         let a = Addrs {
             res,
             xn16: xn,
@@ -110,6 +123,11 @@ impl Prefill {
             hc,
             dsum,
             stage: pair::Stage::in_family(fam, fam_bytes, attn_s(0, t, ctx).1, ctx),
+            l_anchor,
+            l_mprev,
+            l_nsx,
+            l_nsm,
+            l_tmp,
         };
         // merge repeated names, first-seen order
         let mut merged: Vec<(&'static str, u64)> = Vec::new();
@@ -135,6 +153,7 @@ impl Prefill {
         let (mut a, plan) = Self::plan(ctx, pf_max());
         let bytes = plan.bytes();
         let (t, split) = (pf_max() as u64, split());
+        let np = crate::decode::loop_passes();
         let pstep_bytes = PS_ROUND + 16 * u64::from(pf_max() / ATT_ROUND);
         let ple_bytes = t * 2048 * 4;
         let buf = gpu.buffer(Heap::Device, bytes)?;
@@ -165,6 +184,17 @@ impl Prefill {
             &mut a.mixed16_lo,
         ] {
             *x += o;
+        }
+        if np > 1 {
+            for x in [
+                &mut a.l_anchor,
+                &mut a.l_mprev,
+                &mut a.l_nsx,
+                &mut a.l_nsm,
+                &mut a.l_tmp,
+            ] {
+                *x += o;
+            }
         }
         a.stage = a.stage.map(|st| st.at(o));
         let k = |n: &'static str, s: &[u8]| gpu.kernel(n, s, 32, &[]);
