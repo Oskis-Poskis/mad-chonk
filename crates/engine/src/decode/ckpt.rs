@@ -1,18 +1,30 @@
 //! Checkpoints of the sequence state and parking in host memory.
 
 use super::*;
+mod ahead;
 mod park;
+mod snapshot;
+pub(super) use ahead::Saved;
 
 /// Checkpoint slots per sequence ([`Decoder::checkpoint`]; 66 MB of host memory each).
 pub const CKPT_SLOTS: usize = 24;
+/// Upper bound for the active checkpoint tables in a loaded worker. Does
+/// not include the shelf or transient copies during a park.
+pub fn checkpoint_capacity(seqs: usize) -> u64 {
+    let attn = (0..N_LAYER).filter(|&i| is_attn(i)).count();
+    let states = (N_LAYER - attn) as u64 * GdnState::BYTES.next_multiple_of(256);
+    let slot = states + WIN_BYTES + 8192 * 4 + (attn + 1) as u64 * 8 * 128 * 2;
+    seqs as u64 * CKPT_SLOTS as u64 * slot
+}
+
 /// Host memory left free by checkpoints, parked sequences and the host blocks of a tiered cache.
-pub(super) const HOST_KEEP: u64 = 4 << 30;
+pub const HOST_KEEP: u64 = 4 << 30;
 
 /// One checkpoint: the copies of [`Decoder::ckpt_parts`] and the bookkeeping that goes with them.
 pub(super) struct Slot {
-    len: u32,
-    h_src: HSrc,
-    mtp_pos: u32,
+    pub(super) len: u32,
+    pub(super) h_src: HSrc,
+    pub(super) mtp_pos: u32,
     pub(super) buf: Buffer,
 }
 
@@ -56,10 +68,8 @@ impl Parked {
     pub(crate) fn holds_host(&self) -> bool {
         !self.host.is_empty()
     }
-    /// Host bytes that [`Decoder::unpark_drop`] frees at once: the cell copies and pooled keys
-    /// (the checkpoint buffers go to the decoder's free list first).
-    pub(crate) fn kv_bytes(&self) -> u64 {
-        self.kv.iter().map(|b| b.size).sum()
+    pub(crate) fn checkpoints(&self) -> Vec<u32> {
+        self.slots.iter().map(|s| s.len).collect()
     }
     /// Host bytes held, without the host blocks of a handed-over sequence
     /// ([`Parked::host_bytes`]).
@@ -73,6 +83,24 @@ impl Parked {
 }
 
 impl<'g> Decoder<'g> {
+    /// All checkpoint buffers on this decoder have the same size, including parked ones.
+    pub(crate) fn checkpoint_bytes(&self) -> u64 {
+        let bytes = self.ckpt_parts().iter().map(|p| p.2).sum::<u64>();
+        debug_assert_eq!(bytes * CKPT_SLOTS as u64, checkpoint_capacity(1));
+        bytes
+    }
+
+    /// Apply a committed parking plan. The other checkpoints remain resumable.
+    pub(crate) fn park_thin(&mut self, p: &mut Parked, drop: &[u32]) {
+        let (go, stay): (Vec<Slot>, Vec<Slot>) = std::mem::take(&mut p.slots)
+            .into_iter()
+            .partition(|s| drop.contains(&s.len));
+        debug_assert_eq!(go.len(), drop.len());
+        p.slots = stay;
+        self.slot_free.extend(go.into_iter().map(|s| s.buf));
+        self.trim_free_slots();
+    }
+
     /// (source buffer, offset, bytes) of everything that cannot be cut back to an earlier sequence
     /// length: GDN states + conv windows, the PLE conv history, the final residual (the MTP block's
     /// hidden row of the last position) and the raw-key ring of every attention cache (trunk + MTP).
@@ -92,19 +120,11 @@ impl<'g> Decoder<'g> {
         v
     }
 
-    /// Saves the recurrent state of the sequence as it is now (TODO 7.0 / 7.6) in a checkpoint slot
-    /// (66 MB of host memory, one GPU copy). `len` = the sequence length, i.e. the position the next step
-    /// decodes. [`Decoder::restore`] brings the decoder back to this point however far the sequence has
-    /// grown since. At most [`CKPT_SLOTS`] are kept: when they are full, the one whose loss leaves the
-    /// smallest gap goes (never the newest).
-    ///
-    /// Works after a reset, a step, a prefill chunk or an accepted window. The decoder is left in the
-    /// form a plain step leaves it in — window columns committed, the hidden row of position `len - 1`
-    /// in the step's final residual — which is also what `restore` re-creates, so decoding continues
-    /// the same way from here whether or not a restore happened in between. After a window the MTP cache
-    /// is one catch-up behind: `mtp_tok` = the token at position `len` if the MTP cache is in use (its
-    /// cell is written as a by-product and rewritten by the next draft), `None` if it is not.
-    pub fn checkpoint(&mut self, len: u32, mtp_tok: Option<u32>) -> Result<()> {
+    /// Brings the sequence, `len` positions long, into the form a plain step leaves: the hidden row of
+    /// position `len - 1` in the step's final residual and the accepted window columns committed.
+    /// Nothing of it then lives in the window or prefill scratch. `mtp_tok` as for
+    /// [`Decoder::checkpoint`].
+    pub(super) fn settle(&mut self, len: u32, mtp_tok: Option<u32>) -> Result<()> {
         assert_eq!(self.awaiting, 0, "accept() the last window first");
         let sc = &self.scratch.buffer;
         let dst = self.res_final - sc.addr;
@@ -132,29 +152,24 @@ impl<'g> Decoder<'g> {
             // no hidden row (a chunk without MTP cells): fine as long as nobody drafts
             HSrc::Lost => {}
         }
-        self.flush()?;
-        let buf = match self.slots.iter().position(|s| s.len == len) {
-            Some(i) => self.slots.remove(i).buf,
-            None => {
-                if self.slots.len() >= CKPT_SLOTS {
-                    // the slot whose removal joins the two smallest neighbouring gaps
-                    let l = |i: usize| self.slots[i].len;
-                    let i = (0..self.slots.len() - 1)
-                        .min_by_key(|&i| l(i + 1) - if i == 0 { 0 } else { l(i - 1) })
-                        .unwrap();
-                    let b = self.slots.remove(i).buf;
-                    self.slot_free.push(b);
-                }
-                match self.slot_free.pop() {
-                    Some(b) => b,
-                    None => {
-                        let n: u64 = self.ckpt_parts().iter().map(|p| p.2).sum();
-                        self.gpu.check_budget(Heap::Host, n, HOST_KEEP)?;
-                        self.gpu.buffer(Heap::Host, n)?
-                    }
-                }
-            }
-        };
+        self.flush()
+    }
+
+    /// Saves the recurrent state of the sequence as it is now (TODO 7.0 / 7.6) in a checkpoint slot
+    /// (66 MB of host memory, one GPU copy). `len` = the sequence length, i.e. the position the next step
+    /// decodes. [`Decoder::restore`] brings the decoder back to this point however far the sequence has
+    /// grown since. At most [`CKPT_SLOTS`] are kept: when they are full, the one whose loss leaves the
+    /// smallest gap goes (never the newest).
+    ///
+    /// Works after a reset, a step, a prefill chunk or an accepted window. The decoder is left in the
+    /// form a plain step leaves it in — window columns committed, the hidden row of position `len - 1`
+    /// in the step's final residual — which is also what `restore` re-creates, so decoding continues
+    /// the same way from here whether or not a restore happened in between. After a window the MTP cache
+    /// is one catch-up behind: `mtp_tok` = the token at position `len` if the MTP cache is in use (its
+    /// cell is written as a by-product and rewritten by the next draft), `None` if it is not.
+    pub fn checkpoint(&mut self, len: u32, mtp_tok: Option<u32>) -> Result<()> {
+        self.settle(len, mtp_tok)?;
+        let buf = self.ckpt_buffer(len)?;
         let parts = self.ckpt_parts();
         let r = self.gpu.once(|r| {
             let mut o = 0;
@@ -176,6 +191,32 @@ impl<'g> Decoder<'g> {
         let at = self.slots.partition_point(|x| x.len < len);
         self.slots.insert(at, s);
         Ok(())
+    }
+
+    /// The buffer for a checkpoint at `len`: that of the one it replaces, a free one or a new one.
+    fn ckpt_buffer(&mut self, len: u32) -> Result<Buffer> {
+        Ok(match self.slots.iter().position(|s| s.len == len) {
+            Some(i) => self.slots.remove(i).buf,
+            None => {
+                if self.slots.len() >= CKPT_SLOTS {
+                    // the slot whose removal joins the two smallest neighbouring gaps
+                    let l = |i: usize| self.slots[i].len;
+                    let i = (0..self.slots.len() - 1)
+                        .min_by_key(|&i| l(i + 1) - if i == 0 { 0 } else { l(i - 1) })
+                        .unwrap();
+                    let b = self.slots.remove(i).buf;
+                    self.slot_free.push(b);
+                }
+                match self.slot_free.pop() {
+                    Some(b) => b,
+                    None => {
+                        let n = self.checkpoint_bytes();
+                        self.cache_room(n, HOST_KEEP, false)?;
+                        self.cache_buffer(n)?
+                    }
+                }
+            }
+        })
     }
 
     /// Sequence length of the latest checkpoint at or before `max`, if any.
@@ -219,6 +260,7 @@ impl<'g> Decoder<'g> {
             .expect("no checkpoint at this length");
         Self::restore_slot(self.gpu, &self.ckpt_parts(), s)?;
         self.commit = 0;
+        self.step_first = None;
         self.awaiting = 0;
         self.h_src = s.h_src;
         self.mtp_pos = s.mtp_pos;
@@ -254,14 +296,43 @@ impl<'g> Decoder<'g> {
         }
         Self::restore_slot(self.gpu, &self.ckpt_parts(), s)?;
         self.commit = 0;
+        self.step_first = None;
         self.awaiting = 0;
         self.h_src = s.h_src;
         self.mtp_pos = s.mtp_pos;
         Ok(())
     }
 
+    /// Optional timestamps for the copy commands themselves. Never change
+    /// queue ordering or submit anything after a failed recording.
+    pub(super) fn copy_span(
+        gpu: &Gpu,
+        us: Option<&mut f64>,
+        record: impl FnOnce(&mut gpu::Recorder<'_>),
+    ) -> Result<()> {
+        let Some(us) = us else {
+            return gpu.once(record);
+        };
+        let mut r = gpu.record_span()?;
+        record(&mut r);
+        let commands = r.finish()?;
+        if let Some(t) = gpu.run(&commands)? {
+            *us += t.total_us;
+        }
+        Ok(())
+    }
+
     pub(super) fn restore_slot(gpu: &Gpu, parts: &[(&Buffer, u64, u64)], s: &Slot) -> Result<()> {
-        gpu.once(|r| {
+        Self::restore_slot_span(gpu, parts, s, None)
+    }
+
+    pub(super) fn restore_slot_span(
+        gpu: &Gpu,
+        parts: &[(&Buffer, u64, u64)],
+        s: &Slot,
+        us: Option<&mut f64>,
+    ) -> Result<()> {
+        Self::copy_span(gpu, us, |r| {
             let mut o = 0;
             for (b, off, n) in parts {
                 r.copy(&s.buf, o, b, *off, *n);
@@ -270,3 +341,6 @@ impl<'g> Decoder<'g> {
         })
     }
 }
+
+#[cfg(test)]
+mod switch;

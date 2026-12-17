@@ -91,28 +91,73 @@ pub fn generate_in(
             .map_or(usize::MAX, |&h| h - pos);
         let chunk = ch.at(pos).min(to_hdr).min(to_pin);
         let fits = cfg.prefill && dec.prefill_fits(pos as u32, chunk as u32);
-        let (rows, want_chunk) = plan.chunk(pos, chunk, fits, ch.min(pos, chunk));
+        let (_, want_chunk) = plan.chunk(pos, chunk, fits, ch.min(pos, chunk));
         if want_chunk && (!spec || dec.prefill_ready(pos as u32)) {
+            // PR #17: join the chunks that follow into one expert batch (up to pf_batch() cells);
+            // the checkpoints that fall between them are reserved ahead and filled while the
+            // batch runs. A cut chunk (a header or the pinned prefix ends it) or an image range
+            // stops the joining.
+            macro_rules! join {
+                ($pos:expr, $chunk:expr, $last:expr) => {{
+                    let pf = crate::decode::pf_max() as usize;
+                    let max = crate::decode::pf_batch() as usize;
+                    let mut call_n = $chunk;
+                    let mut marks: Vec<usize> = Vec::new();
+                    while call_n.is_multiple_of(pf) && call_n + pf <= max {
+                        let at = $pos + call_n;
+                        if at >= np - 1 {
+                            break;
+                        }
+                        let to_pin_j =
+                            if pin_prefix > 0 && at < pin_prefix { pin_prefix - at } else { usize::MAX };
+                        let to_hdr_j = hdrs
+                            .iter()
+                            .find(|&&h| h > at)
+                            .map_or(usize::MAX, |&h| h - at);
+                        let m = ch.at(at).min(to_hdr_j).min(to_pin_j);
+                        if m < ch.min(at, m)
+                            || !dec.prefill_fits(at as u32, m as u32)
+                            || plan.has_images($pos, call_n + m)
+                        {
+                            break;
+                        }
+                        if plan.due(cfg.ckpt_every, at, last, np) || hdrs.contains(&at) {
+                            marks.push(at);
+                            last = at;
+                        }
+                        call_n += m;
+                    }
+                    (call_n, marks, last)
+                }};
+            }
+            let (call_n, marks, last) = join!(pos, chunk, last_ck);
+            let rows = plan.rows_in(pos, call_n);
+            for &at in &marks {
+                checkpoint_ahead(dec, &mut st, at, spec, &keep, pin_prefix)?;
+            }
             let ples = match ahead.take() {
-                Some((p, n, v)) if p == pos && n == chunk => v,
-                _ => gather(pos, chunk),
+                Some((p, n, v)) if p == pos && n == call_n => v,
+                _ => gather(pos, call_n),
             };
-            let next_pos = pos + chunk;
+            let next_pos = pos + call_n;
             let next_chunk = if pin_prefix > 0 && next_pos < pin_prefix {
                 ch.at(next_pos).min(pin_prefix - next_pos)
             } else {
                 ch.at(next_pos)
             };
-            let next = (next_pos, next_chunk);
+            // the next call's size, so its PLE rows gather while this batch runs
+            let (next_n, _, _) = join!(next_pos, next_chunk, last);
+            let next = (next_pos, next_n);
             let (r, v) = std::thread::scope(|s| {
                 let h = (next.1 >= chunk_min()).then(|| s.spawn(|| gather(next.0, next.1)));
                 let r =
-                    dec.prefill_cells(&prompt[pos..pos + chunk], pos as u32, &ples, spec, &rows);
+                    dec.prefill_cells(&prompt[pos..pos + call_n], pos as u32, &ples, spec, &rows);
                 (r, h.map(|h| h.join().unwrap()))
             });
             r?;
             ahead = v.map(|v| (next.0, next.1, v));
-            pos += chunk;
+            pos += call_n;
+            last_ck = last;
             if pin_prefix > 0 && pos == pin_prefix {
                 if dec.checkpoint_at(pos as u32) != Some(pos as u32) {
                     checkpoint_pinned(dec, &mut st, pos, None, &keep, pin_prefix)?;

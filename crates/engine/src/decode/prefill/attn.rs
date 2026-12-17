@@ -80,7 +80,7 @@ impl<'g> Decoder<'g> {
         // Input projections have consumed their weights. Decode the output projection
         // into the same scratch while the attention input preparation runs.
         self.pf_dec(r, pf, &out);
-        let step = pf.pstep.addr;
+        let step = a.rounds;
         let rope_scale = self.rope_base.powf(-2.0 / 64.0);
         r.dispatch(
             self.k.attn.prep_k(cache.q8),
@@ -240,7 +240,7 @@ impl<'g> Decoder<'g> {
     ) {
         let cols = ATT_ROUND.min(nr - b * ATT_ROUND);
         let c0 = (b * ATT_ROUND) as u64;
-        let rstep = pf.pstep.addr + PS_ROUND + 16 * b as u64;
+        let rstep = pf.a.rounds + 16 * b as u64;
         let mut chunks = N_CHUNKS;
         if let Some(pair) = pf.pair.as_ref().filter(|_| cache.q8) {
             chunks = pair::PARTIALS;

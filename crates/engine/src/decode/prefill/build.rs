@@ -2,6 +2,9 @@
 
 use super::*;
 
+mod free;
+mod grids;
+
 /// Operands of the routed experts in two f16 parts ([`prefill_format`] split or dense). The scratch is
 /// laid out for this form.
 fn split() -> bool {
@@ -35,8 +38,9 @@ impl PrefillPlan {
 }
 
 impl Prefill {
-    /// Offsets of every piece inside the scratch for chunks of up to `t` tokens, and its regions.
-    pub(super) fn plan(ctx: u32, t: u32) -> (Addrs, PrefillPlan) {
+    /// Offsets of every piece inside the scratch for chunks of up to `t` tokens in batches of up to `u`,
+    /// and its regions.
+    pub(super) fn plan(ctx: u32, t: u32, u: u32) -> (Addrs, PrefillPlan) {
         let tk = t;
         let t = t as u64;
         // GEMM operands in two f16 parts (near-f32 accuracy, 3× the products): the serving mode (decision
@@ -76,11 +80,16 @@ impl Prefill {
             "mixer down partials | mixed",
             (DOWN_SEGS as u64 * t * LI as u64 * 4).max(out_offset + mixed_f32),
         );
-        let res = take("residual", t * 8192 * 4);
+        let fam = take("family region", fam_bytes);
+        // the experts of a batch use everything up to here, and what they need beyond it
+        if u > t as u32 {
+            let used = fam + fam_bytes.next_multiple_of(256);
+            take("expert batch", batch::expert_bytes(u).saturating_sub(used));
+        }
+        let res = take("residual", u as u64 * 8192 * 4);
         let scale = take("small", t * 16);
         let lo16 = take("small", gemm::x_bytes(tk, 256));
         let inj = [take("small", t * 16), take("small", t * 16)];
-        let fam = take("family region", fam_bytes);
         let xn32 = take("exact-mode inputs", EXACT_MAX as u64 * 8192 * 4);
         let lo32 = take("exact-mode inputs", EXACT_MAX as u64 * 256 * 4);
         let lo16_lo = take("small", gemm::x_bytes(tk, 256));
@@ -98,6 +107,11 @@ impl Prefill {
             )
         } else {
             (0, 0, 0, 0, 0)
+        };
+        let wide = if u > t as u32 {
+            batch::Wide::at(batch::Wide::bytes(u).map(|n| take("expert batch", n)))
+        } else {
+            batch::Wide::default()
         };
         let a = Addrs {
             res,
@@ -123,6 +137,10 @@ impl Prefill {
             hc,
             dsum,
             stage: pair::Stage::in_family(fam, fam_bytes, attn_s(0, t, ctx).1, ctx),
+            step: 0,
+            rounds: 0,
+            ple: 0,
+            wide,
             l_anchor,
             l_mprev,
             l_nsx,
@@ -150,13 +168,15 @@ impl Prefill {
 
     /// `hot`: the ring of a tiered K/V cache ([`AttnCache::spec_hot`]), 0 otherwise.
     pub(in crate::decode) fn new(gpu: &Gpu, ctx: u32, hot: u32, emb_ty: GgmlType, conv_ty: GgmlType) -> Result<Prefill> {
-        let (mut a, plan) = Self::plan(ctx, pf_max());
+        let (mut a, plan) = Self::plan(ctx, pf_max(), pf_batch());
         let bytes = plan.bytes();
         let (t, split) = (pf_max() as u64, split());
         let np = crate::decode::loop_passes();
-        let pstep_bytes = PS_ROUND + 16 * u64::from(pf_max() / ATT_ROUND);
-        let ple_bytes = t * 2048 * 4;
+        let pstep_bytes = PS_ROUND + 16 * u64::from(pf_batch() / ATT_ROUND);
+        let ple_bytes = u64::from(pf_batch()) * 2048 * 4;
         let buf = gpu.buffer(Heap::Device, bytes)?;
+        let pstep = gpu.buffer(Heap::Bar, pstep_bytes)?;
+        let ple_emb = gpu.buffer(Heap::Bar, ple_bytes)?;
         let o = buf.addr;
         for x in &mut a.inj {
             *x += o;
@@ -197,6 +217,8 @@ impl Prefill {
             }
         }
         a.stage = a.stage.map(|st| st.at(o));
+        a.wide = a.wide.moved(o);
+        (a.step, a.rounds, a.ple) = (pstep.addr, pstep.addr + PS_ROUND, ple_emb.addr);
         let k = |n: &'static str, s: &[u8]| gpu.kernel(n, s, 32, &[]);
         let gemm = Gemm::new(gpu, dense_split())?;
         gemm.correction
@@ -412,12 +434,16 @@ impl Prefill {
             buf,
             exp_split: split,
             exact: std::env::var("PF_EXACT").is_ok_and(|v| v == "1"),
-            pstep: gpu.buffer(Heap::Bar, pstep_bytes)?,
-            ple_emb: gpu.buffer(Heap::Bar, ple_bytes)?,
+            pstep,
+            ple_emb,
             a,
             img: None,
             img_on: false,
             stage_on: !std::env::var("PF_STAGE").is_ok_and(|v| v == "0"),
+            batch: (pf_batch() > pf_max())
+                .then(|| batch::Kernels::new(gpu))
+                .transpose()?,
+            ring_end: None,
         })
     }
 
@@ -459,6 +485,11 @@ impl Prefill {
                 .into_iter()
                 .chain(e.mul5)
             {
+                gpu.destroy_kernel(k);
+            }
+        }
+        if let Some(b) = self.batch {
+            for k in b.sort.into_iter().chain([b.gate_up, b.down, b.gather, b.combine]) {
                 gpu.destroy_kernel(k);
             }
         }

@@ -5,6 +5,10 @@ what changes for someone who uses the engine.
 
 ## Unreleased
 
+- F16 prefill on the RX 7900 XTX runs the routed experts over up to 8,192 prompt tokens at a
+  time when memory permits, with the same output bits. `PF_BATCH_TOK` overrides the size and 0
+  turns it off. The idea is from [scoria](https://github.com/thiefyzheng/scoria).
+
 - Added a [resumable kernel tuner](tools/tune/README.md) and a trace reader for cold
   prefill. The experimental `engine/xtx-sparse` feature stays off by default. In
   [XTX tests](research/2026-12-12-xtx-release.md), it improved decode throughput

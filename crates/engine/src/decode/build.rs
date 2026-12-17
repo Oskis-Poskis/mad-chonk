@@ -432,6 +432,7 @@ impl<'g> Decoder<'g> {
             slot_free: Vec::new(),
             pf: None,
             pf_last: (0, 0),
+            ahead: Vec::new(),
             trace: Default::default(),
             pf_sel: None,
             looped,

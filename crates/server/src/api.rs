@@ -278,6 +278,20 @@ fn parse(body: &Bytes) -> Result<Value, ApiError> {
 }
 
 async fn models(State(app): State<Arc<App>>) -> Json<Value> {
+    // Listing models must not commit a lazy server to a chunk before it sees the GPU.
+    let mut config = app.config.clone();
+    let active = app
+        .loaded
+        .load(Ordering::Acquire)
+        .then(|| engine::decode::pf_max())
+        .filter(|n| *n > 0);
+    if let Some(n) = active.or_else(engine::decode::Decoder::prefill_chunk) {
+        config["prefill_chunk_tokens"] = json!(n);
+        let batch = engine::decode::pf_batch().max(n);
+        config["prefill_batch_tokens"] = active.map(|_| json!(batch)).unwrap_or(Value::Null);
+        let plan = engine::decode::Decoder::prefill_batch_plan(app.ctx as u32, n, batch);
+        config["prefill_scratch_bytes"] = json!(plan.bytes());
+    }
     Json(json!({
         "object": "list",
         "data": [{

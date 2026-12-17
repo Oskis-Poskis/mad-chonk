@@ -70,8 +70,11 @@ Environment
   AMD_ENGINE_SUFFIX    default when --suffix and --no-suffix are absent (auto)
   AMD_ENGINE_ADAPT_MTP 1 = shorten gated MTP3 on low first-draft acceptance (default off)
   AMD_ENGINE_PREFIX_CACHE_MB  L2 host-RAM prefix cache budget in MiB (see --prefix-cache-mb; 0 = off)
+  PF_F16               prefill format when --prefill is omitted
   PF_MAX_TOK           prompt tokens per prefill chunk, a multiple of 64 up to 2048 (1024);
                        2048 is faster on a long prompt and needs more VRAM
+  PF_BATCH_TOK         prompt tokens whose routed experts run together, up to 8192; 0 = one
+                       chunk. Default 8192 or 4096 where chunks of 2048 are and VRAM allows.
 
 The model is opened at start and loaded into VRAM by the first chat request (--preload: at start).
 ";
@@ -156,6 +159,26 @@ pub fn check(a: &[String]) -> Result<Early, String> {
 /// `PF_MAX_TOK` as the engine will read it, checked here so that a wrong value is a message at
 /// start and not a panic at the first request.
 pub fn check_prefill_chunk() -> Result<(), String> {
+    let most = engine::decode::BATCH_MAX;
+    if let Ok(v) = std::env::var("PF_BATCH_TOK")
+        && !v.parse::<u32>().is_ok_and(|n| n <= most)
+    {
+        return Err(format!("PF_BATCH_TOK = {v}: 0 (off) to {most}"));
+    }
+    if let Ok(v) = std::env::var("KV_HOT")
+        && !matches!(v.parse::<u32>(),Ok(n) if (engine::attn::HOT_MIN..=262144).contains(&n) && n.is_multiple_of(1024))
+    {
+        return Err(format!(
+            "KV_HOT = {v}: expected a multiple of 1024 from 4096 to 262144"
+        ));
+    }
+    if let Ok(v) = std::env::var("KV_SLOTS")
+        && !matches!(v.parse::<u32>(),Ok(n) if n==0 || (n.is_power_of_two() && (engine::attn::SLOTS_MIN..=131072).contains(&n)))
+    {
+        return Err(format!(
+            "KV_SLOTS = {v}: zero or a power of two from 2048 to 131072"
+        ));
+    }
     let Ok(v) = std::env::var("PF_MAX_TOK") else {
         return Ok(());
     };

@@ -7,12 +7,20 @@
 //!
 //! `cargo test -p engine --release --test prefill -- --ignored --nocapture --test-threads=1`
 
+#[path = "support/placement.rs"]
+mod placement;
+
 use engine::decode::Decoder;
 use engine::sample::SampleParams;
 use engine::weights::load;
 use gpu::Gpu;
 use serde_json::json;
 use std::path::Path;
+
+#[path = "prefill/batch.rs"]
+mod batch;
+#[path = "prefill/boundary.rs"]
+mod boundary;
 
 const CTX: u32 = 65536;
 
@@ -354,7 +362,7 @@ fn prefill_profile() {
     let ctx = env("PF_CTX", CTX as usize);
     let mtp = env("PF_MTP", 1);
     assert!(matches!(ctx, 65536 | 131072 | 262144) && mtp <= 1);
-    assert!((1..=engine::decode::pf_max() as usize).contains(&cn));
+    assert!((1..=engine::decode::pf_batch() as usize).contains(&cn));
     let chunks = env("PF_CHUNKS", 6);
     assert!(chunks > 0);
     let (wall_samples, gpu_samples) = match std::env::var("PF_SAMPLE_AT") {
@@ -394,6 +402,7 @@ fn prefill_profile() {
     let kv_q8 = std::env::var("KV_Q8").is_ok_and(|v| v == "1");
     let prefill_env = [
         "PF_F16",
+        "PF_GDN_PREP",
         "PF_EXACT",
         "PF_ATTN_WMMA",
         "PF_ATTN_PAIR",
@@ -709,7 +718,7 @@ fn prefill_attn_wmma() {
     );
 }
 
-/// The pair form of the WMMA attention (`pf_pair_union` + `pf_attn_pair`, `PF_ATTN_PAIR=1`, TODO D2) in
+/// The default WMMA attention (paired dense rounds, independent sparse rounds, TODO D2) in
 /// the same comparison. Queries, cells and weights are single f16 there, so the distance is recorded and
 /// only bounded loosely (prefill has no quality gate since 2026-12-09): a wrong union or mask is far
 /// outside it. `PF_ATTN_KERNEL=wmma` compares against `pf_attn_q8` instead (the same sums in exact
@@ -843,15 +852,20 @@ fn attn_against_sparse(switch: &str, what: &str, len: usize, bound: Option<(f64,
 
 /// Chunks of any size (TODO 7.7): a chunk runs padded to 64 tokens, and the padding must leave nothing
 /// behind. 2,304 tokens (across the indexer boundary at 2,052) through chunks of 1,024 + 1,024 + 256 and
-/// through 1,000 + 37 + 1 + 513 + 290 + 463, with MTP cells: `h_nextn` of every 7th token and of each
-/// chunk's last token, then the logits and 2 drafts of 16 following positions (which read every state the
+/// through 1,000 + 37 + 1 + 513 + 290 + 463, with MTP cells: `h_nextn` of every token, then
+/// the logits and 2 drafts of 16 following positions (which read every state the
 /// chunks left: caches, rings, GDN states, conv windows, PLE history, MTP cache) must be equal bit for bit.
 ///
+/// F8 with kernel-tuning: PF_F16=1 PF_MAX_TOK=4096 KV_Q8=1 PAD_TOKENS=4352
+/// PAD_A=2048,2048,256 PAD_B=4096,256 compares all rows and the same 16 following positions.
 /// `cargo test -p engine --release --test prefill prefill_pad -- --ignored --nocapture`  (also with KV_Q8=1)
 #[test]
 #[ignore = "needs the GPU"]
 fn prefill_pad() {
-    let (np, ns) = (2304usize, 16usize);
+    let (np, ns) = (
+        std::env::var("PAD_TOKENS").map_or(2304usize, |v| v.parse().unwrap()),
+        16usize,
+    );
     let c = setup(np + ns);
     let g = Gpu::new().unwrap();
     let (dw, _) = load(&g, &c.w.model, 1 << 30).unwrap();
@@ -865,7 +879,7 @@ fn prefill_pad() {
     )
     .unwrap();
     let greedy = SampleParams::greedy();
-    type Out = (Vec<(usize, Vec<u32>)>, Vec<(Vec<u32>, Vec<u32>)>);
+    type Out = (Vec<Vec<u32>>, Vec<(Vec<u32>, Vec<u32>)>);
     let run = |dec: &mut Decoder, chunks: &[usize]| -> Out {
         assert_eq!(chunks.iter().sum::<usize>(), np);
         dec.reset().unwrap();
@@ -874,9 +888,9 @@ fn prefill_pad() {
             assert!(dec.prefill_fits(pos as u32, n as u32) && dec.prefill_ready(pos as u32));
             dec.prefill(&c.ids[pos..pos + n], pos as u32, &c.ples(pos, n), true)
                 .unwrap();
-            for t in (0..n).filter(|t| (pos + t) % 7 == 0 || t + 1 == n) {
+            for t in 0..n {
                 let r = dec.prefill_residual(t as u32).unwrap();
-                rows.push((pos + t, r.iter().map(|v| v.to_bits()).collect()));
+                rows.push(r.iter().map(|v| v.to_bits()).collect());
             }
             pos += n;
         }
@@ -894,75 +908,40 @@ fn prefill_pad() {
             .collect();
         (rows, tail)
     };
-    let (rows_a, tail_a) = run(&mut dec, &[1024, 1024, 256]);
-    // PAD_B=<sizes,…> PAD_REPS=<n>: other chunkings, repeated (the first failure of 2026-12-06 was
-    // intermittent); PAD_A likewise for the reference chunking.
     let list = |name: &str, d: &[usize]| -> Vec<usize> {
-        std::env::var(name).ok().map_or(d.to_vec(), |v| {
-            v.split(',').map(|x| x.parse().unwrap()).collect()
-        })
+        std::env::var(name).map_or_else(
+            |_| d.to_vec(),
+            |v| v.split(',').map(|x| x.parse().unwrap()).collect(),
+        )
     };
-    let b_chunks = list("PAD_B", &[1000, 37, 1, 513, 290, 463]);
+    let a = list("PAD_A", &[1024, 1024, 256]);
+    let b = list("PAD_B", &[1000, 37, 1, 513, 290, 463]);
     let reps = list("PAD_REPS", &[1])[0];
-    if std::env::var("PAD_A").is_ok() || reps > 1 {
-        let mut fails = 0;
-        for rep in 0..reps {
-            let (rows_x, tail_x) = if std::env::var("PAD_A").is_ok() {
-                run(&mut dec, &list("PAD_A", &[]))
-            } else {
-                (rows_a.clone(), tail_a.clone())
-            };
-            let (rows_b, tail_b) = run(&mut dec, &b_chunks);
-            let first = rows_x
-                .iter()
-                .filter_map(|(pos, a)| {
-                    let (_, b) = rows_b.iter().find(|(p, _)| p == pos)?;
-                    (a != b).then_some(*pos)
-                })
-                .min();
-            let tails = tail_x.iter().zip(&tail_b).filter(|(a, b)| a != b).count();
-            println!(
-                "rep {rep}: first differing h_nextn {first:?}, tail positions differing {tails}"
-            );
-            fails += (first.is_some() || tails > 0) as usize;
-        }
-        println!("{fails} of {reps} repetitions differ");
-        dec.destroy();
-        dw.free(&g);
-        assert_eq!(fails, 0);
-        return;
-    }
-    let (rows_b, tail_b) = run(&mut dec, &b_chunks);
-    let mut bad = 0usize;
-    // the sampled positions differ where the chunk ends differ: compare the common ones
-    let mut n_rows = 0usize;
-    for (pos, a) in &rows_a {
-        let Some((_, b)) = rows_b.iter().find(|(p, _)| p == pos) else {
-            continue;
-        };
-        n_rows += 1;
-        let d = a.iter().zip(b).filter(|(x, y)| x != y).count();
-        if d > 0 {
-            bad += 1;
-            if bad <= 8 {
-                println!("  h_nextn of token {pos}: {d} of 8192 values differ");
+    assert!(reps > 0);
+    let mut bad = 0;
+    for rep in 0..reps {
+        let (rows_a, tail_a) = run(&mut dec, &a);
+        let (rows_b, tail_b) = run(&mut dec, &b);
+        assert_eq!((rows_a.len(), rows_b.len()), (np, np));
+        let first = rows_a.iter().zip(&rows_b).position(|(a, b)| a != b);
+        let tails = tail_a.iter().zip(&tail_b).filter(|(a, b)| a != b).count();
+        println!(
+            "rep {rep}: {np} rows, first differing h_nextn {first:?}, tail positions differing {tails}"
+        );
+        for (i, (a, b)) in tail_a.iter().zip(&tail_b).enumerate() {
+            if a != b {
+                let d = a.1.iter().zip(&b.1).filter(|(x, y)| x != y).count();
+                println!(
+                    "  position {}: {d} logits differ, drafts {:?} / {:?}",
+                    np + i,
+                    a.0,
+                    b.0
+                );
             }
         }
+        bad += usize::from(first.is_some() || tails > 0);
     }
-    println!("h_nextn: {n_rows} tokens compared, {bad} differ");
-    for (i, (a, b)) in tail_a.iter().zip(&tail_b).enumerate() {
-        let d = a.1.iter().zip(&b.1).filter(|(x, y)| x != y).count();
-        if d > 0 || a.0 != b.0 {
-            bad += 1;
-            println!(
-                "  position {}: {d} logits differ, drafts {:?} / {:?}",
-                np + i,
-                a.0,
-                b.0
-            );
-        }
-    }
-    println!("{ns} following positions: logits and drafts compared");
+    println!("{bad} of {reps} repetitions differ");
     dec.destroy();
     dw.free(&g);
     assert_eq!(bad, 0);
@@ -1092,7 +1071,9 @@ fn vs_llama() {
 #[ignore = "needs the GPU"]
 fn vs_llama_dump() {
     use std::io::Write;
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../refs/q91b");
+    let root = std::env::var_os("Q91B_ROOT")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../refs/q91b"));
     let only: Option<Vec<String>> = std::env::var("Q91B_SETS")
         .ok()
         .map(|v| v.split(',').map(str::to_string).collect());
@@ -1112,10 +1093,20 @@ fn vs_llama_dump() {
             })
             .filter(|s| only.as_ref().is_none_or(|o| o.contains(&s.0)))
             .collect();
+    assert!(!sets.is_empty(), "no 9.1b sets selected");
+    let sys = std::env::var("Q91B_ENGINE_LABEL")
+        .unwrap_or_else(|_| if kv_q8() { "eq8" } else { "ef16" }.into());
+    assert!(!sys.is_empty() && sys.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
+    println!(
+        "{sys}: KV_Q8={}, prefill={}, chunk={}",
+        kv_q8() as u8,
+        engine::decode::prefill_format().name(),
+        engine::decode::pf_max()
+    );
     let mut c = setup(1);
     let vocab = c.w.cfg.vocab;
-    let g = Gpu::new().unwrap();
-    let (dw, _) = load(&g, &c.w.model, 1 << 30).unwrap();
+    let mut g = Gpu::new().unwrap();
+    let (dw, _) = placement::load(&mut g, &c.w.model);
     let mut dec = Decoder::new(
         &g,
         &dw,
@@ -1125,9 +1116,6 @@ fn vs_llama_dump() {
         false,
     )
     .unwrap();
-    let sys = std::env::var("Q91B_ENGINE_LABEL")
-        .unwrap_or_else(|_| if kv_q8() { "eq8" } else { "ef16" }.into());
-    assert!(!sys.is_empty() && sys.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
     let greedy = SampleParams::greedy();
     for (name, corpus, first, count, prefill) in sets {
         c.ids = std::fs::read_to_string(root.join(format!("{corpus}.tok")))
@@ -1136,7 +1124,10 @@ fn vs_llama_dump() {
             .split(',')
             .map(|t| t.parse().unwrap())
             .collect();
-        assert!(first + count < c.ids.len() + 1 && first + count <= c.ids.len());
+        assert!(
+            first + count < c.ids.len(),
+            "missing next-token target for {name}"
+        );
         let t0 = std::time::Instant::now();
         dec.reset().unwrap();
         let mut pos = 0;
