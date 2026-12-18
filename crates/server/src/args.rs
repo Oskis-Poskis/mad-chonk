@@ -1,6 +1,9 @@
 //! The server's command line: usage text, `--help` / `--version`, and the check that every argument
 //! is one the server knows. The values themselves are read in `main`.
 
+mod env;
+pub use env::check_prefill_chunk;
+
 pub const USAGE: &str = "\
 amd-engine-server: Qwen4-35B-A3B (UD-IQ4_XS) on a Radeon RX 7900 XTX behind an OpenAI-compatible endpoint
 
@@ -156,41 +159,86 @@ pub fn check(a: &[String]) -> Result<Early, String> {
     Ok(Early::Serve)
 }
 
-/// `PF_MAX_TOK` as the engine will read it, checked here so that a wrong value is a message at
-/// start and not a panic at the first request.
-pub fn check_prefill_chunk() -> Result<(), String> {
-    let most = engine::decode::BATCH_MAX;
-    if let Ok(v) = std::env::var("PF_BATCH_TOK")
-        && !v.parse::<u32>().is_ok_and(|n| n <= most)
-    {
-        return Err(format!("PF_BATCH_TOK = {v}: 0 (off) to {most}"));
-    }
-    if let Ok(v) = std::env::var("KV_HOT")
-        && !matches!(v.parse::<u32>(),Ok(n) if (engine::attn::HOT_MIN..=262144).contains(&n) && n.is_multiple_of(1024))
-    {
-        return Err(format!(
-            "KV_HOT = {v}: expected a multiple of 1024 from 4096 to 262144"
-        ));
-    }
-    if let Ok(v) = std::env::var("KV_SLOTS")
-        && !matches!(v.parse::<u32>(),Ok(n) if n==0 || (n.is_power_of_two() && (engine::attn::SLOTS_MIN..=131072).contains(&n)))
-    {
-        return Err(format!(
-            "KV_SLOTS = {v}: zero or a power of two from 2048 to 131072"
-        ));
-    }
-    let Ok(v) = std::env::var("PF_MAX_TOK") else {
-        return Ok(());
-    };
-    let max = engine::decode::PF_MAX;
-    match v.parse::<u32>() {
-        Ok(n) if n.is_multiple_of(64) && (64..=max).contains(&n) => Ok(()),
-        _ => Err(format!(
-            "PF_MAX_TOK = {v}: a multiple of 64 from 64 to {max}"
-        )),
+pub fn wait_seconds(
+    key: &str,
+    value: Option<String>,
+) -> Result<Option<std::time::Duration>, String> {
+    let n: u32 = value
+        .as_deref()
+        .unwrap_or("0")
+        .parse()
+        .map_err(|_| format!("{key}: seconds"))?;
+    Ok((n > 0).then(|| std::time::Duration::from_secs(u64::from(n))))
+}
+
+pub fn budget(value: Option<String>) -> Result<Option<usize>, String> {
+    match value.as_deref() {
+        None | Some("-1") => Ok(None),
+        Some(n) => n
+            .parse()
+            .map(Some)
+            .map_err(|_| "--reasoning-budget: -1 or a nonnegative token count".into()),
     }
 }
 
+pub fn address(host: &str, port: &str) -> String {
+    if let Ok(ip) = host.parse::<std::net::Ipv6Addr>() {
+        format!("[{ip}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+pub fn check_ring(ctx: u32, q8: bool, explicit: bool) -> Result<(), String> {
+    use engine::attn::AttnCache;
+    if ctx > 131072 && !explicit && std::env::var_os("KV_HOT").is_none() {
+        let n = engine::attn::kv_slots(ctx, 0);
+        let ring = AttnCache::bytes_hot(ctx, q8, engine::attn::HOT_MIN);
+        if ring + AttnCache::slot_bytes(ctx, q8, n) > AttnCache::bytes(131072, true) {
+            return Err(format!("KV_SLOTS = {n}: no room for an automatic hot ring"));
+        }
+    }
+    Ok(())
+}
+
+pub fn kv_format(ctx: u32, explicit: Option<&str>) -> Result<bool, String> {
+    match explicit {
+        None => Ok(ctx > 65536),
+        Some("q8") => Ok(true),
+        Some("f16") => Ok(false),
+        Some(o) => Err(format!("--kv {o}: q8 or f16")),
+    }
+}
+
+pub fn kv_hot(ctx: u32, value: &str) -> Result<u32, String> {
+    if ctx != 262144 {
+        return Err("--kv-hot requires --ctx 262144".into());
+    }
+    value
+        .parse::<u32>()
+        .ok()
+        .filter(|&n| (engine::attn::HOT_MIN..ctx).contains(&n) && n.is_multiple_of(1024))
+        .ok_or_else(|| format!("--kv-hot {value}: expected a multiple of 1024 from 4096 to 261120"))
+}
+
+/// Validate against the mandatory resident planes before opening the device.
+pub fn host_cache_budget(gib: &str, resident: u64) -> Result<u64, String> {
+    let n = gib
+        .parse::<u64>()
+        .ok()
+        .filter(|v| (1..=1024).contains(v))
+        .ok_or("--host-cache-budget: GiB, 1 to 1024")?
+        << 30;
+    if n < resident {
+        return Err(format!(
+            "--host-cache-budget {gib} GiB cannot fit the resident KV planes ({} MiB required before checkpoints)",
+            resident.div_ceil(1 << 20)
+        ));
+    }
+    Ok(n)
+}
+
+>>>>>>> dce3a28 (Fix clippy clone_on_copy and split files over the 400-line limit)
 #[cfg(test)]
 mod tests {
     use super::*;

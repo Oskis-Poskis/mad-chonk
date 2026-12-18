@@ -1,6 +1,8 @@
 //! What the decoder holds between requests: the live sequence, its checkpoints, parked sequences.
 
 use super::*;
+mod ahead;
+pub(super) use ahead::checkpoint_ahead;
 
 /// What the decoder still holds from the last requests (TODO 7.0 / 7.6): give the same one to every
 /// [`generate_in`] call on a decoder and a request whose prompt starts like an earlier one only decodes
@@ -474,32 +476,6 @@ pub(super) fn checkpoint_pinned(
         let ms = 1e3 * t.elapsed().as_secs_f64();
         crate::decode::trace::emit("ckpt", t0, &format!("len={len} held={held}"), ms);
     }
-    Ok(())
-}
-
-/// [`checkpoint`] for a position inside the expert batch that is decoded next
-/// ([`Decoder::checkpoint_ahead`]): the slot is reserved now and filled while the batch runs.
-pub(super) fn checkpoint_ahead(
-    dec: &mut Decoder,
-    st: &mut Stats,
-    len: usize,
-    mtp: bool,
-    keep: &[usize],
-    pin_prefix: usize,
-) -> Result<()> {
-    let t = Instant::now();
-    let l = dec.checkpoints();
-    if l.len() >= CKPT_SLOTS && !l.contains(&(len as u32)) {
-        if let Some(i) = pick_ckpt_victim(&l, keep, pin_prefix) {
-            dec.checkpoint_drop(l[i]);
-        }
-    }
-    match dec.checkpoint_ahead(len as u32, mtp) {
-        Ok(()) => st.ckpts += 1,
-        Err(gpu::Error::OutOfBudget { .. }) => {}
-        Err(e) => return Err(e),
-    }
-    st.ckpt_s += t.elapsed().as_secs_f64();
     Ok(())
 }
 
