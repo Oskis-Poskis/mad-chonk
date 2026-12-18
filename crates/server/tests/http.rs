@@ -28,6 +28,8 @@ fn weights() -> Option<&'static model::Weights> {
 struct Script {
     /// The answer as text; an end-of-generation token follows it.
     reply: String,
+    /// Explicit IDs for replies mixing ordinary text and protocol tokens.
+    reply_ids: Option<Vec<u32>>,
     /// Pause between groups of tokens.
     pace: Duration,
     /// Tokens per group, as a speculation round hands them over (1 … 4; 0 = 2).
@@ -108,7 +110,14 @@ fn rig_with(
                 s.images
                     .push(req.images.iter().map(|i| (i.at, i.px.grid, i.id)).collect());
                 let round = if s.round == 0 { 2 } else { s.round };
-                (a.tok.encode(&s.reply, true), s.pace, s.fail.clone(), round)
+                (
+                    s.reply_ids
+                        .clone()
+                        .unwrap_or_else(|| a.tok.encode(&s.reply, true)),
+                    s.pace,
+                    s.fail.clone(),
+                    round,
+                )
             };
             if let Some(f) = fail {
                 sink.finish(Err(f));
@@ -1626,4 +1635,177 @@ async fn admission_survives_stream_headers_and_disconnect() {
     assert!(first.cancel.load(Ordering::Relaxed));
     first.sink.finish(Ok(GenStats::default()));
     assert_eq!(post("/v1/messages").await.unwrap().status(), StatusCode::OK);
+}
+
+/// A worker can disappear with a job in hand and several more in its receiver.
+/// Both a disconnected client and a client still reading SSE must stop counting as pending.
+#[tokio::test]
+async fn worker_loss_drains_pending_requests() {
+    let Some(w) = weights() else { return };
+    let (tx, rx) = std::sync::mpsc::channel::<Job>();
+    let mut app = App::new(&w.model, 4096, tx, Arc::new(AtomicBool::new(false))).unwrap();
+    app.stream_wait = Duration::ZERO;
+    let app = Arc::new(app);
+    let service = router(app.clone());
+    let post = || {
+        service.clone().oneshot(
+            Request::post("/v1/chat/completions")
+                .body(Body::from(
+                    json!({"messages":user("hi"), "stream":true}).to_string(),
+                ))
+                .unwrap(),
+        )
+    };
+    let reading = post().await.unwrap();
+    assert_eq!(reading.status(), StatusCode::OK);
+    let active = rx.try_recv().unwrap();
+    for _ in 1..8 {
+        assert_eq!(post().await.unwrap().status(), StatusCode::OK);
+    }
+    assert_eq!(app.metrics.pending.load(Ordering::Relaxed), 8);
+    drop(rx);
+    drop(active);
+    let body = reading.into_body().collect().await.unwrap().to_bytes();
+    assert!(
+        std::str::from_utf8(&body)
+            .unwrap()
+            .contains("engine thread is gone")
+    );
+    assert_eq!(app.metrics.pending.load(Ordering::Relaxed), 0);
+    assert_eq!(app.metrics.failures.load(Ordering::Relaxed), 8);
+
+    // All permits are available again. A new job reaches the dead channel.
+    let response = post().await.unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    assert!(
+        std::str::from_utf8(&body)
+            .unwrap()
+            .contains("engine thread is gone")
+    );
+    assert_eq!(app.metrics.pending.load(Ordering::Relaxed), 0);
+    assert_eq!(app.metrics.failures.load(Ordering::Relaxed), 9);
+}
+
+/// Filling one conversation must never spend another one's context allowance.
+#[tokio::test]
+async fn last_context_position_and_independent_child() {
+    for ctx in [65536, 131072, 262144] {
+        let Some(r) = rig(ctx, "One two three.") else {
+            return;
+        };
+        let request = |n| json!({"messages":user(&" child".repeat(n)), "max_tokens":4096});
+        let (s, short) = chat(&r, request(1)).await;
+        assert_eq!(s, StatusCode::OK);
+        let overhead = short["usage"]["prompt_tokens"].as_u64().unwrap() as usize - 1;
+        let (s, last) = chat(&r, request(ctx - overhead - 1)).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(last["usage"]["prompt_tokens"], ctx - 1);
+        assert_eq!(last["choices"][0]["finish_reason"], "length");
+        let (s, full) = chat(&r, request(ctx - overhead)).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        assert_eq!(full["error"]["type"], "exceed_context_size_error");
+        let (s, child) = chat(&r, request(2)).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(child["usage"]["prompt_tokens"], overhead + 2);
+        assert_eq!(r.script.lock().unwrap().max_tokens, [4096, 1, 4096]);
+    }
+}
+
+/// A fenced example followed by a real call, with literal tags in all three parts.
+/// Check reconstructed SSE arguments too. A spurious closing tag used to truncate them.
+#[tokio::test]
+async fn literal_tags_in_generated_tokens() {
+    let Some(r) = rig(4096, "") else {
+        return eprintln!("model absent, skipped");
+    };
+    let tools = json!([{"type":"function","function":{"name":"lookup","parameters":{
+        "type":"object","properties":{"key":{"type":"string"}}}}}]);
+    let reason = "Quoted </think> here. Still thinking.";
+    let example = "```xml\n<tool_call>\n<function=lookup>\n<parameter=key>\nblue\n</parameter>\n</function>\n</tool_call>\n```";
+    let key = "rød </tool_call> 東京";
+    let tok = &r.app.tok;
+    let mut ids = tok.encode(reason, false);
+    ids.extend(tok.encode("</think>", true));
+    ids.extend(tok.encode(example, false));
+    let literal_only = ids.clone();
+    ids.extend(tok.encode("<tool_call>\n<function=lookup>\n<parameter=key>\n", true));
+    ids.extend(tok.encode(key, false));
+    ids.extend(tok.encode("\n</parameter>\n</function>\n</tool_call>", true));
+    let body = json!({"messages":user("hi"), "tools":tools, "max_tokens":512});
+    for round in [1, 2, 3, 4, ids.len() + 1] {
+        {
+            let mut s = r.script.lock().unwrap();
+            s.round = round;
+            s.reply_ids = Some(ids.clone());
+        }
+        let (status, v) = chat(&r, body.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        let choice = &v["choices"][0];
+        let msg = &choice["message"];
+        assert_eq!(choice["finish_reason"], "tool_calls");
+        assert_eq!(msg["reasoning_content"], reason);
+        assert_eq!(msg["content"], example);
+        let calls = msg["tool_calls"].as_array().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["function"]["name"], "lookup");
+        let args = calls[0]["function"]["arguments"].as_str().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(args).unwrap(),
+            json!({"key":key})
+        );
+
+        let mut stream = body.clone();
+        stream["stream"] = json!(true);
+        let (status, b) = call(&r, "POST", "/v1/chat/completions", Some(stream)).await;
+        assert_eq!(status, StatusCode::OK, "{b}");
+        let (mut text, mut thought, mut name, mut args) =
+            (String::new(), String::new(), String::new(), String::new());
+        let mut ended = false;
+        for data in events(&b).into_iter().filter(|s| *s != "[DONE]") {
+            let ev: Value = serde_json::from_str(&data).unwrap();
+            let c = &ev["choices"][0];
+            let d = &c["delta"];
+            thought += d["reasoning_content"].as_str().unwrap_or_default();
+            text += d["content"].as_str().unwrap_or_default();
+            if let Some(parts) = d["tool_calls"].as_array() {
+                for part in parts {
+                    assert_eq!(part["index"], 0);
+                    name += part["function"]["name"].as_str().unwrap_or_default();
+                    args += part["function"]["arguments"].as_str().unwrap_or_default();
+                }
+            }
+            ended |= c["finish_reason"] == "tool_calls";
+        }
+        assert!(ended);
+        assert_eq!(thought, reason);
+        assert_eq!(text, example);
+        assert_eq!(name, "lookup");
+        assert_eq!(
+            serde_json::from_str::<Value>(&args).unwrap(),
+            json!({"key":key})
+        );
+    }
+
+    r.script.lock().unwrap().reply_ids = Some(literal_only);
+    let (_, v) = chat(&r, body.clone()).await;
+    let c = &v["choices"][0];
+    assert_eq!(c["finish_reason"], "stop");
+    assert_eq!(c["message"]["content"], example);
+    assert!(c["message"].get("tool_calls").is_none());
+    // Text stops still take precedence, even across a genuine tag ID.
+    for special in [false, true] {
+        let mut ids = tok.encode("go</think>okEND", true);
+        ids.extend(tok.encode("<tool_call>ignored", special));
+        let mut req = body.clone();
+        req["stop"] = json!("END<tool_call>");
+        {
+            let mut s = r.script.lock().unwrap();
+            s.reply_ids = Some(ids);
+            s.round = 1;
+        }
+        let (_, v) = chat(&r, req).await;
+        assert_eq!(v["choices"][0]["message"]["content"], "ok");
+        assert_eq!(v["choices"][0]["finish_reason"], "stop");
+    }
 }
