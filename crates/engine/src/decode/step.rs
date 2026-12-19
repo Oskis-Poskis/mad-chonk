@@ -108,8 +108,10 @@ impl<'g> Decoder<'g> {
                         snap_res(&mut r, s.res[cur], pl);
                     }
                     if side == 0 {
-                        if let (Some(df), Some(slot)) = (&self.dflash2, crate::dflash2::target_slot($il)) {
-                            df.record_capture_f32(&mut r, s.mixed, 1, slot, crate::dflash2::FeatSrc::Step);
+                        if self.df_capture {
+                            if let (Some(df), Some(slot)) = (&self.dflash2, crate::dflash2::target_slot($il)) {
+                                df.record_capture_f32(&mut r, s.mixed, 1, slot, crate::dflash2::FeatSrc::Step);
+                            }
                         }
                         mark!(if is_attn($il) { "attention" } else { "GDN" });
                         match &l.mixer {
@@ -370,7 +372,7 @@ impl<'g> Decoder<'g> {
         self.host.write_s += tw.elapsed().as_secs_f64();
         let t = self.gpu.run(self.cmd.as_ref().unwrap())?;
         self.h_src = HSrc::Plain { next: pos + 1 };
-        if self.dflash2.is_some() {
+        if self.df_capture && self.dflash2.is_some() {
             self.df_pending = Some((crate::dflash2::FeatSrc::Step, pos, 1));
         }
         let o = STEP_OUT as usize;
@@ -410,7 +412,7 @@ impl<'g> Decoder<'g> {
         }
         let t = self.gpu.run(self.cmd_quiet.as_ref().unwrap())?;
         self.h_src = HSrc::Plain { next: pos + 1 };
-        if self.dflash2.is_some() {
+        if self.df_capture && self.dflash2.is_some() {
             self.df_pending = Some((crate::dflash2::FeatSrc::Step, pos, 1));
         }
         Ok(t)

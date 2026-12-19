@@ -290,6 +290,8 @@ pub struct Decoder<'g> {
     dflash2: Option<Box<crate::dflash2::Dflash2<'g>>>,
     /// Pending committed target feature rows `(source, pos0, count)` awaiting DFlash2 injection.
     df_pending: Option<(crate::dflash2::FeatSrc, u32, u32)>,
+    /// Whether the recorded trunk kernels include DFlash2 feature-capture hooks for this turn.
+    df_capture: bool,
 }
 
 impl<'g> Decoder<'g> {
@@ -408,12 +410,31 @@ impl<'g> Decoder<'g> {
         self.df_pending = None;
     }
 
+    /// Enables or disables DFlash2 target-feature capture for the next generation turn. Disabled
+    /// turns re-record the trunk without capture hooks so MTP-only traffic pays no DFlash2 cost.
+    pub fn set_dflash2_capture(&mut self, on: bool) -> Result<()> {
+        if self.df_capture == on {
+            return Ok(());
+        }
+        self.df_capture = on;
+        if !on {
+            self.df_pending = None;
+        }
+        if self.dflash2.is_some() {
+            self.rerecord_all()?;
+        }
+        Ok(())
+    }
+
     /// Injects any pending committed step/window feature rows into DFlash2 before their capture
     /// buffer is overwritten or a checkpoint is taken.
     pub(super) fn dflash2_flush_pending(&mut self) -> Result<()> {
         let Some((src, pos0, n)) = self.df_pending.take() else {
             return Ok(());
         };
+        if !self.df_capture {
+            return Ok(());
+        }
         if let Some(df) = self.dflash2.as_mut() {
             df.inject_f32(self.gpu, &self.k.mv, src, pos0, n)?;
         }

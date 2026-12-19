@@ -93,8 +93,10 @@ impl<'g> Decoder<'g> {
                 r.barrier();
                 cur = 1 - cur;
                 if side == 0 {
-                    if let (Some(df), Some(slot)) = (&self.dflash2, crate::dflash2::target_slot(il)) {
-                        df.record_capture_f32(&mut r, s.mixed, cols, slot, crate::dflash2::FeatSrc::Win);
+                    if self.df_capture {
+                        if let (Some(df), Some(slot)) = (&self.dflash2, crate::dflash2::target_slot(il)) {
+                            df.record_capture_f32(&mut r, s.mixed, cols, slot, crate::dflash2::FeatSrc::Win);
+                        }
                     }
                     match &l.mixer {
                         Mixer::Gdn(..) if !on("gdn") => {}
@@ -328,7 +330,7 @@ impl<'g> Decoder<'g> {
                 pos0: self.win_pos,
                 n,
             };
-            if self.dflash2.is_some() {
+            if self.df_capture && self.dflash2.is_some() {
                 self.df_pending = Some((crate::dflash2::FeatSrc::Win, self.win_pos, n));
             }
         }

@@ -233,39 +233,25 @@ impl DflashRouter {
     /// Returns `true` to use DFlash2 for this turn, or `false` to use native MTP (`Depth::SERVING`).
     pub(super) fn choose(&self, np: usize, temp: f32, deep_ctx: usize, temp_thresh: f32) -> bool {
         let r_idx = Self::idx(np, temp, deep_ctx, temp_thresh);
-        let st = self.regimes[r_idx];
-        if r_idx == 0 {
-            // Short context + low temperature: favor DFlash2 unless it underperforms on this model/workload.
-            if st.df_turns == 0 {
-                return true;
-            }
-            if st.mtp_turns == 0 {
-                return st.df_acc >= 1.85;
-            }
-            let prefer_df = st.df_tps >= st.mtp_tps * 0.99;
-            if st.turns_since_probe >= 12 {
-                !prefer_df
-            } else {
-                prefer_df
-            }
+        if r_idx != 0 {
+            // Deep context (>= 16K) or stochastic sampling (temp >= 0.35): native MTP4 is always
+            // faster (full sparse KV visibility + fine-tune-matched MTP weights; DFlash2 drafts lose
+            // acceptance at high temperature).  Keep these regimes entirely on MTP instead of probing.
+            return false;
+        }
+        let st = self.regimes[0];
+        // Short context + low temperature: favor DFlash2 unless it underperforms on this model/workload.
+        if st.df_turns == 0 {
+            return true;
+        }
+        if st.mtp_turns == 0 {
+            return st.df_acc >= 1.85;
+        }
+        let prefer_df = st.df_tps >= st.mtp_tps * 0.99;
+        if st.turns_since_probe >= 12 {
+            !prefer_df
         } else {
-            // Deep context (>= 16K) or stochastic sampling (temp >= 0.35): favor native MTP first
-            // (full 128K sparse KV visibility + fine-tune-matched MTP weights), probing DFlash2 when
-            // acceptance indicates predictable structure.
-            if st.mtp_turns == 0 {
-                return false;
-            }
-            if st.df_turns == 0 {
-                let high_temp = (r_idx & 1) != 0;
-                let probe_acc = if high_temp { 2.6 } else { 2.1 };
-                return st.mtp_acc >= probe_acc;
-            }
-            let prefer_df = st.df_tps >= st.mtp_tps * 1.02;
-            if st.turns_since_probe >= 16 {
-                !prefer_df
-            } else {
-                prefer_df
-            }
+            prefer_df
         }
     }
 
@@ -880,15 +866,22 @@ mod tests {
         let mut rt = DflashRouter::default();
         // Short + greedy starts on DFlash2
         assert!(rt.choose(512, 0.0, 16384, 0.35));
-        // High temp or deep context starts on MTP
+        // High temp or deep context always stays on MTP (no probing)
         assert!(!rt.choose(512, 0.7, 16384, 0.35));
         assert!(!rt.choose(49000, 0.0, 16384, 0.35));
         assert!(!rt.choose(64000, 0.7, 16384, 0.35));
-        // On a deep deterministic coding chat where MTP gets high acceptance, turn 2 probes DFlash2
-        rt.observe(49000, 0.0, 16384, 0.35, false, 400, 1.4, 120, 280);
-        assert!(rt.choose(49000, 0.0, 16384, 0.35));
-        // If DFlash2 turns out slower than MTP (e.g. Huihui-Swift), router locks back to MTP
-        rt.observe(49000, 0.0, 16384, 0.35, true, 400, 1.6, 140, 260);
-        assert!(!rt.choose(49000, 0.0, 16384, 0.35));
+        for _ in 0..32 {
+            rt.observe(49000, 0.0, 16384, 0.35, false, 400, 1.4, 120, 280);
+            assert!(!rt.choose(49000, 0.0, 16384, 0.35));
+            rt.observe(512, 0.7, 16384, 0.35, false, 400, 1.4, 120, 280);
+            assert!(!rt.choose(512, 0.7, 16384, 0.35));
+        }
+        // Short + greedy still adapts when DFlash2 is slower than MTP on a model/workload
+        let mut rt = DflashRouter::default();
+        assert!(rt.choose(512, 0.0, 16384, 0.35));
+        rt.observe(512, 0.0, 16384, 0.35, true, 400, 1.6, 140, 100);
+        assert!(!rt.choose(512, 0.0, 16384, 0.35));
+        rt.observe(512, 0.0, 16384, 0.35, false, 400, 1.4, 120, 280);
+        assert!(!rt.choose(512, 0.0, 16384, 0.35));
     }
 }

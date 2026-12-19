@@ -78,6 +78,7 @@ pub fn generate_in(
     } else {
         true
     };
+    dec.set_dflash2_capture(use_dflash2 && turn_use_df)?;
     let need_mtp_prefill = spec && (!use_dflash2 || df_hybrid || df_fallback);
     let need_mtp_decode = spec && (!turn_use_df || df_fallback);
     let base_mtp_depth = if use_dflash2 {
@@ -213,7 +214,7 @@ pub fn generate_in(
             let next = (next_pos, next_n);
             let is_pin_chunk = pin_prefix > 0 && next_pos == pin_prefix;
             let tail_start = (np - 1).saturating_sub(crate::dflash2::WINDOW as usize);
-            let df_take = if use_dflash2 {
+            let df_take = if use_dflash2 && turn_use_df {
                 if is_pin_chunk {
                     call_n as u32
                 } else if next_pos > tail_start {
