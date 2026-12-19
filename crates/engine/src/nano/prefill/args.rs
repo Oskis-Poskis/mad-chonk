@@ -186,7 +186,6 @@ pub(super) struct Bufs {
     pub(super) items: u64,
     pub(super) wts: u64,
     pub(super) x16p: u64,
-    pub(super) eu: u64,
     pub(super) eh16: u64,
     pub(super) eys: u64,
     pub(super) score: u64,
@@ -245,7 +244,6 @@ impl Bufs {
             items: base + self.items,
             wts: base + self.wts,
             x16p: base + self.x16p,
-            eu: base + self.eu,
             eh16: base + self.eh16,
             eys: base + self.eys,
             score: base + self.score,
@@ -257,36 +255,59 @@ impl Bufs {
     }
 }
 
-/// The six routed-expert GEMM pipelines, one per GGUF expert type the trunk uses.
-pub(super) fn exp_kernels(gpu: &Gpu) -> Result<Vec<(GgmlType, Kernel)>> {
-    let mut exp = Vec::new();
-    for (ty, name, spv) in [
+/// Routed-expert GEMM pipelines: `up` fuses relu^2 and writes packed f16 tiles (the down input),
+/// `down` writes the f32 expert outputs. One pipeline per GGUF expert type the trunk uses.
+pub(super) fn exp_kernels(gpu: &Gpu) -> Result<(Vec<(GgmlType, Kernel)>, Vec<(GgmlType, Kernel)>)> {
+    let mut up = Vec::new();
+    let mut down = Vec::new();
+    for (ty, name, spv, r2p, r2p_spv) in [
         (
             GgmlType::IQ4_XS,
             "gemm_exp_iq4_xs",
             kernels::GEMM_EXP_IQ4_XS,
+            "gemm_exp_r2p_iq4_xs",
+            kernels::GEMM_EXP_R2P_IQ4_XS,
         ),
-        (GgmlType::IQ3_S, "gemm_exp_iq3_s", kernels::GEMM_EXP_IQ3_S),
+        (
+            GgmlType::IQ3_S,
+            "gemm_exp_iq3_s",
+            kernels::GEMM_EXP_IQ3_S,
+            "gemm_exp_r2p_iq3_s",
+            kernels::GEMM_EXP_R2P_IQ3_S,
+        ),
         (
             GgmlType::IQ3_XXS,
             "gemm_exp_iq3_xxs",
             kernels::GEMM_EXP_IQ3_XXS,
+            "gemm_exp_r2p_iq3_xxs",
+            kernels::GEMM_EXP_R2P_IQ3_XXS,
         ),
-        (GgmlType::IQ2_S, "gemm_exp_iq2_s", kernels::GEMM_EXP_IQ2_S),
+        (
+            GgmlType::IQ2_S,
+            "gemm_exp_iq2_s",
+            kernels::GEMM_EXP_IQ2_S,
+            "gemm_exp_r2p_iq2_s",
+            kernels::GEMM_EXP_R2P_IQ2_S,
+        ),
         (
             GgmlType::IQ2_XS,
             "gemm_exp_iq2_xs",
             kernels::GEMM_EXP_IQ2_XS,
+            "gemm_exp_r2p_iq2_xs",
+            kernels::GEMM_EXP_R2P_IQ2_XS,
         ),
         (
             GgmlType::IQ2_XXS,
             "gemm_exp_iq2_xxs",
             kernels::GEMM_EXP_IQ2_XXS,
+            "gemm_exp_r2p_iq2_xxs",
+            kernels::GEMM_EXP_R2P_IQ2_XXS,
         ),
     ] {
-        exp.push((ty, gpu.kernel(name, spv, 32, &[0, 4, 0])?));
+        up.push((ty, gpu.kernel(r2p, r2p_spv, 32, &[4])?));
+        down.push((ty, gpu.kernel(name, spv, 32, &[0, 4, 0])?));
     }
-    Ok(exp)
+    Ok((up, down))
 }
 
 impl super::NanoPrefill<'_> {
@@ -317,7 +338,7 @@ impl super::NanoPrefill<'_> {
         ] {
             gpu.destroy_kernel(k);
         }
-        for (_, k) in self.exp {
+        for (_, k) in self.exp_up.into_iter().chain(self.exp_down) {
             gpu.destroy_kernel(k);
         }
     }

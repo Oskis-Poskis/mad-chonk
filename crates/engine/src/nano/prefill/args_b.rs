@@ -28,8 +28,6 @@ unsafe impl Args for GdnRingBArgs {}
 #[derive(Clone, Copy)]
 pub(super) struct GdnPrepBArgs {
     pub(super) conv: u64,
-    pub(super) qn: u64,
-    pub(super) kn: u64,
     pub(super) vn: u64,
 }
 unsafe impl Args for GdnPrepBArgs {}
@@ -47,6 +45,8 @@ pub(super) struct GdnDeltaBArgs {
     pub(super) a: u64,
     pub(super) o: u64,
     pub(super) n: u32,
+    pub(super) q_stride: u32,
+    pub(super) k_stride: u32,
 }
 unsafe impl Args for GdnDeltaBArgs {}
 

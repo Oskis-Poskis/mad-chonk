@@ -68,8 +68,6 @@ impl NanoPrefill<'_> {
             [GDN_H, 4, n],
             &GdnPrepBArgs {
                 conv: b.conv,
-                qn: b.qn,
-                kn: b.kn,
                 vn: b.vn,
             },
         );
@@ -89,6 +87,8 @@ impl NanoPrefill<'_> {
                 a: g.a,
                 o: b.go,
                 n,
+                q_stride: GDN_CH / 4,
+                k_stride: GDN_CH / 4,
             },
         );
         r.barrier();

@@ -656,6 +656,79 @@ fn f32_buf(a: &mut Arena, n: u32) -> Result<u64> {
     Ok(a.alloc(n as u64 * 4)?.addr)
 }
 
+/// Bytes of one layer's scratch block (mixer + FFN, 256-byte alignment), as the decoder lays it out.
+fn layer_scratch_bytes(cfg: &model::nano::NanoConfig, il: usize, ctx: u32) -> u64 {
+    fn need(total: &mut u64, n: u64) {
+        *total += n.next_multiple_of(256);
+    }
+    let mut t = 0u64;
+    if !cfg.attn[il] {
+        for n in [
+            GDN_CH as u64 * 4,
+            GDN_CH as u64 * 4,
+            E as u64 * 4,
+            GDN_H as u64 * GDN_D as u64 * GDN_R as u64 * 4,
+            GDN_H as u64 * GDN_D as u64 * GDN_R as u64 * 4,
+            (GDN_H * GDN_V) as u64 * 4,
+            (GDN_H * GDN_V) as u64 * 4,
+            (GDN_H * GDN_V) as u64 * 4,
+            GDN_R as u64 * GDN_H as u64 * 4,
+            GDN_H as u64 * 4,
+        ] {
+            need(&mut t, n);
+        }
+    } else {
+        for n in [
+            (NH * HD) as u64 * 4,
+            HD as u64 * 4,
+            HD as u64 * 4,
+            IHD as u64 * 4,
+            (IH * IHD) as u64 * 4,
+            IH as u64 * 4,
+            (IH * IHD) as u64 * 4,
+            ctx as u64 * 4,
+            IDX_TOP as u64 * 4,
+            4,
+            NH as u64 * N_ATTN_CHUNKS as u64 * 258 * 4,
+            (NH * HD) as u64 * 4,
+        ] {
+            need(&mut t, n);
+        }
+    }
+    if cfg.moe[il] {
+        for n in [
+            NE as u64 * 4,
+            NU as u64 * 4,
+            NU as u64 * 4,
+            LAT as u64 * 4,
+            NU as u64 * SHFF as u64 * 4,
+            NU as u64 * SHFF as u64 * 4,
+            NU as u64 * LAT as u64 * 4,
+            LAT as u64 * 4,
+            LAT as u64 * 4,
+            SHFF as u64 * 4,
+            SHFF as u64 * 4,
+            E as u64 * 4,
+            E as u64 * 4,
+            E as u64 * 4,
+        ] {
+            need(&mut t, n);
+        }
+    } else if cfg.dense_ffn[il] {
+        for n in [DFF as u64 * 4, DFF as u64 * 4, E as u64 * 4] {
+            need(&mut t, n);
+        }
+    }
+    t
+}
+
+fn bump_layer(cur: &mut u64, bytes: u64) -> u64 {
+    *cur = cur.next_multiple_of(256);
+    let a = *cur;
+    *cur += bytes;
+    a
+}
+
 impl<'g> NanoDecoder<'g> {
     pub fn new(
         gpu: &'g Gpu,
@@ -668,8 +741,9 @@ impl<'g> NanoDecoder<'g> {
         let k = NanoKernels::new(gpu)?;
         let eps = cfg.rms_eps as f32;
 
-        // scratch arena: per-token buffers + per-layer scratch. Every sub-allocation starts at a
-        // 256-byte boundary, so the total is the sum of each size rounded up to that alignment.
+        // scratch arena: per-token buffers + one shared per-layer scratch block. Every
+        // sub-allocation starts at a 256-byte boundary. All layers reuse the same block: the
+        // decode step and prefill run one layer at a time with barriers between layers.
         const ALIGN: u64 = 256;
         fn need(total: &mut u64, n: u64) {
             *total += n.next_multiple_of(ALIGN);
@@ -686,71 +760,11 @@ impl<'g> NanoDecoder<'g> {
         ] {
             need(&mut scratch_bytes, n);
         }
-        for il in 0..cfg.n_layer {
-            if !cfg.attn[il] {
-                // GDN
-                for n in [
-                    GDN_CH as u64 * 4,                              // qkv
-                    GDN_CH as u64 * 4,                              // conv
-                    E as u64 * 4,                                   // qn
-                    GDN_H as u64 * GDN_D as u64 * GDN_R as u64 * 4, // kn
-                    GDN_H as u64 * GDN_D as u64 * GDN_R as u64 * 4, // vn
-                    (GDN_H * GDN_V) as u64 * 4,                     // o
-                    (GDN_H * GDN_V) as u64 * 4,                     // wg
-                    (GDN_H * GDN_V) as u64 * 4,                     // y
-                    GDN_R as u64 * GDN_H as u64 * 4,                // beta
-                    GDN_H as u64 * 4,                               // alpha
-                ] {
-                    need(&mut scratch_bytes, n);
-                }
-            } else {
-                // attn
-                for n in [
-                    (NH * HD) as u64 * 4,                       // q
-                    HD as u64 * 4,                              // kf
-                    HD as u64 * 4,                              // vf
-                    IHD as u64 * 4,                             // kraw
-                    (IH * IHD) as u64 * 4,                      // iqf
-                    IH as u64 * 4,                              // wproj
-                    (IH * IHD) as u64 * 4,                      // iq
-                    ctx as u64 * 4,                             // score
-                    IDX_TOP as u64 * 4,                         // sel
-                    4,                                          // nsel
-                    NH as u64 * N_ATTN_CHUNKS as u64 * 258 * 4, // part
-                    (NH * HD) as u64 * 4,                       // o
-                ] {
-                    need(&mut scratch_bytes, n);
-                }
-            }
-            if cfg.moe[il] {
-                for n in [
-                    NE as u64 * 4,               // logits
-                    NU as u64 * 4,               // ids
-                    NU as u64 * 4,               // wts
-                    LAT as u64 * 4,              // latent
-                    NU as u64 * SHFF as u64 * 4, // up
-                    NU as u64 * SHFF as u64 * 4, // h
-                    NU as u64 * LAT as u64 * 4,  // ys
-                    LAT as u64 * 4,              // moe_out
-                    LAT as u64 * 4,              // lat2
-                    SHFF as u64 * 4,             // sh_up
-                    SHFF as u64 * 4,             // sh_h
-                    E as u64 * 4,                // sh
-                    E as u64 * 4,                // lu
-                    E as u64 * 4,                // out
-                ] {
-                    need(&mut scratch_bytes, n);
-                }
-            } else if cfg.dense_ffn[il] {
-                for n in [
-                    DFF as u64 * 4, // up
-                    DFF as u64 * 4, // h
-                    E as u64 * 4,   // out
-                ] {
-                    need(&mut scratch_bytes, n);
-                }
-            }
-        }
+        let max_layer = (0..cfg.n_layer)
+            .map(|il| layer_scratch_bytes(cfg, il, ctx))
+            .max()
+            .unwrap_or(0);
+        need(&mut scratch_bytes, max_layer);
         let mut scratch = gpu.arena(Heap::Device, scratch_bytes.max(ALIGN))?;
 
         let res = f32_buf(&mut scratch, DW)?;
@@ -760,9 +774,11 @@ impl<'g> NanoDecoder<'g> {
         let head = f32_buf(&mut scratch, E)?;
         let mo = f32_buf(&mut scratch, E)?;
         let cand = scratch.alloc(cand_bytes(NANO_VOCAB))?.addr;
+        let layer_base = scratch.alloc(max_layer)?.addr;
 
         let mut layer_scratch = Vec::with_capacity(cfg.n_layer);
         for il in 0..cfg.n_layer {
+            let mut c = layer_base;
             let mut ls = LayerScratch {
                 gdn: None,
                 attn: None,
@@ -770,57 +786,92 @@ impl<'g> NanoDecoder<'g> {
                 dense: None,
             };
             if !cfg.attn[il] {
+                let qkv = bump_layer(&mut c, GDN_CH as u64 * 4);
+                let conv = bump_layer(&mut c, GDN_CH as u64 * 4);
+                let qn = bump_layer(&mut c, E as u64 * 4);
+                let kn = bump_layer(&mut c, GDN_H as u64 * GDN_D as u64 * GDN_R as u64 * 4);
+                let vn = bump_layer(&mut c, GDN_H as u64 * GDN_D as u64 * GDN_R as u64 * 4);
+                let o = bump_layer(&mut c, (GDN_H * GDN_V) as u64 * 4);
+                let wg = bump_layer(&mut c, (GDN_H * GDN_V) as u64 * 4);
+                let y = bump_layer(&mut c, (GDN_H * GDN_V) as u64 * 4);
+                let beta = bump_layer(&mut c, GDN_R as u64 * GDN_H as u64 * 4);
+                let alpha = bump_layer(&mut c, GDN_H as u64 * 4);
                 ls.gdn = Some(GdnScratch {
-                    qkv: f32_buf(&mut scratch, GDN_CH)?,
-                    conv: f32_buf(&mut scratch, GDN_CH)?,
-                    qn: f32_buf(&mut scratch, E)?,
-                    kn: f32_buf(&mut scratch, GDN_H * GDN_D * GDN_R)?,
-                    vn: f32_buf(&mut scratch, GDN_H * GDN_D * GDN_R)?,
-                    o: f32_buf(&mut scratch, GDN_H * GDN_V)?,
-                    wg: f32_buf(&mut scratch, GDN_H * GDN_V)?,
-                    y: f32_buf(&mut scratch, GDN_H * GDN_V)?,
-                    beta: f32_buf(&mut scratch, GDN_R * GDN_H)?,
-                    alpha: f32_buf(&mut scratch, GDN_H)?,
+                    qkv,
+                    conv,
+                    qn,
+                    kn,
+                    vn,
+                    o,
+                    wg,
+                    y,
+                    beta,
+                    alpha,
                 });
             } else {
+                let q = bump_layer(&mut c, (NH * HD) as u64 * 4);
+                let kf = bump_layer(&mut c, HD as u64 * 4);
+                let vf = bump_layer(&mut c, HD as u64 * 4);
+                let kraw = bump_layer(&mut c, IHD as u64 * 4);
+                let iqf = bump_layer(&mut c, (IH * IHD) as u64 * 4);
+                let wproj = bump_layer(&mut c, IH as u64 * 4);
+                let iq = bump_layer(&mut c, (IH * IHD) as u64 * 4);
+                let score = bump_layer(&mut c, ctx as u64 * 4);
+                let sel = bump_layer(&mut c, IDX_TOP as u64 * 4);
+                let nsel = bump_layer(&mut c, 4);
+                let part = bump_layer(&mut c, NH as u64 * N_ATTN_CHUNKS as u64 * 258 * 4);
+                let o = bump_layer(&mut c, (NH * HD) as u64 * 4);
                 ls.attn = Some(AttnScratch {
-                    q: f32_buf(&mut scratch, NH * HD)?,
-                    kf: f32_buf(&mut scratch, HD)?,
-                    vf: f32_buf(&mut scratch, HD)?,
-                    kraw: f32_buf(&mut scratch, IHD)?,
-                    iqf: f32_buf(&mut scratch, IH * IHD)?,
-                    wproj: f32_buf(&mut scratch, IH)?,
-                    iq: f32_buf(&mut scratch, IH * IHD)?,
-                    score: f32_buf(&mut scratch, ctx)?,
-                    sel: scratch.alloc(IDX_TOP as u64 * 4)?.addr,
-                    nsel: scratch.alloc(4)?.addr,
-                    part: f32_buf(&mut scratch, NH * N_ATTN_CHUNKS * 258)?,
-                    o: f32_buf(&mut scratch, NH * HD)?,
+                    q,
+                    kf,
+                    vf,
+                    kraw,
+                    iqf,
+                    wproj,
+                    iq,
+                    score,
+                    sel,
+                    nsel,
+                    part,
+                    o,
                 });
             }
             if cfg.moe[il] {
+                let logits = bump_layer(&mut c, NE as u64 * 4);
+                let ids = bump_layer(&mut c, NU as u64 * 4);
+                let wts = bump_layer(&mut c, NU as u64 * 4);
+                let latent = bump_layer(&mut c, LAT as u64 * 4);
+                let up = bump_layer(&mut c, NU as u64 * SHFF as u64 * 4);
+                let h = bump_layer(&mut c, NU as u64 * SHFF as u64 * 4);
+                let ys = bump_layer(&mut c, NU as u64 * LAT as u64 * 4);
+                let moe_out = bump_layer(&mut c, LAT as u64 * 4);
+                let lat2 = bump_layer(&mut c, LAT as u64 * 4);
+                let sh_up = bump_layer(&mut c, SHFF as u64 * 4);
+                let sh_h = bump_layer(&mut c, SHFF as u64 * 4);
+                let sh = bump_layer(&mut c, E as u64 * 4);
+                let lu = bump_layer(&mut c, E as u64 * 4);
+                let out = bump_layer(&mut c, E as u64 * 4);
                 ls.moe = Some(MoeScratch {
-                    logits: f32_buf(&mut scratch, NE)?,
-                    ids: scratch.alloc(NU as u64 * 4)?.addr,
-                    wts: f32_buf(&mut scratch, NU)?,
-                    latent: f32_buf(&mut scratch, LAT)?,
-                    up: f32_buf(&mut scratch, NU * SHFF)?,
-                    h: f32_buf(&mut scratch, NU * SHFF)?,
-                    ys: f32_buf(&mut scratch, NU * LAT)?,
-                    moe_out: f32_buf(&mut scratch, LAT)?,
-                    lat2: f32_buf(&mut scratch, LAT)?,
-                    sh_up: f32_buf(&mut scratch, SHFF)?,
-                    sh_h: f32_buf(&mut scratch, SHFF)?,
-                    sh: f32_buf(&mut scratch, E)?,
-                    lu: f32_buf(&mut scratch, E)?,
-                    out: f32_buf(&mut scratch, E)?,
+                    logits,
+                    ids,
+                    wts,
+                    latent,
+                    up,
+                    h,
+                    ys,
+                    moe_out,
+                    lat2,
+                    sh_up,
+                    sh_h,
+                    sh,
+                    lu,
+                    out,
                 });
             } else if cfg.dense_ffn[il] {
-                ls.dense = Some(DenseScratch {
-                    up: f32_buf(&mut scratch, DFF)?,
-                    h: f32_buf(&mut scratch, DFF)?,
-                    out: f32_buf(&mut scratch, E)?,
-                });
+                let up = bump_layer(&mut c, DFF as u64 * 4);
+                let h = bump_layer(&mut c, DFF as u64 * 4);
+                let out = bump_layer(&mut c, E as u64 * 4);
+                ls.dense = Some(DenseScratch { up, h, out });
             }
             layer_scratch.push(ls);
         }
@@ -1051,7 +1102,7 @@ impl<'g> NanoDecoder<'g> {
                     r.barrier();
                     r.dispatch(
                         &self.k.gdn_delta,
-                        [4, GDN_H, 1],
+                        [32, GDN_H, 1],
                         &GdnDeltaArgs {
                             s: st.s,
                             qn: gs.qn,

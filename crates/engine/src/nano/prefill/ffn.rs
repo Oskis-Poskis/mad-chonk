@@ -103,16 +103,16 @@ impl NanoPrefill<'_> {
             },
         );
         r.barrier();
-        // up: LAT -> SHFF per expert, relu² in place, packed to f16 tiles
+        // up: LAT -> SHFF per expert, relu² and f16 packing in the GEMM epilogue
         r.dispatch(
-            self.exp_kernel(m.up.ty),
+            self.exp_up_kernel(m.up.ty),
             [items, SHFF / 64, 1],
             &PfExpArgs {
                 w: m.up.addr,
                 w_stride: m.up.stride,
                 items: b.items,
                 b: b.x16p,
-                c: b.eu,
+                c: b.eh16,
                 row_bytes: m.up.ty.row_bytes(LAT as u64) as u32,
                 k: LAT,
                 c_stride: SHFF,
@@ -122,23 +122,9 @@ impl NanoPrefill<'_> {
             },
         );
         r.barrier();
-        let cnt = pairs * SHFF;
-        r.dispatch(
-            &k.relu2,
-            [cnt / 256, 1, 1],
-            &Relu2Args {
-                u: b.eu,
-                h: b.eu,
-                n: cnt,
-                pad: 0,
-            },
-        );
-        r.barrier();
-        self.gemm.record_pack(r, b.eu, SHFF, SHFF, pairs, b.eh16, 0);
-        r.barrier();
         // down: SHFF -> LAT per expert
         r.dispatch(
-            self.exp_kernel(m.down.ty),
+            self.exp_down_kernel(m.down.ty),
             [items, LAT / 64, 1],
             &PfExpArgs {
                 w: m.down.addr,

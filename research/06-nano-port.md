@@ -95,6 +95,27 @@ the `load_experts` host-streaming path must carry ~4–6 layers' experts (or bui
   AHEAD=4 (`&[0,4,0]`), dense GEMM AHEAD=4. Warm 5406-token prompt: 3337 → 2408 ms, 1620 → 2245 tok/s
   (`--host-expert-layers 9 --ctx 32768`); cold-first-request 2417 ms (2236 tok/s) with no lazy pipeline
   compile penalty. Parity unchanged: 21-token KL 8.66e-5, snapshot restore bit-identical, 2-chunk KL 1.57e-3.
+- N3 prefill + VRAM (on top of `b201a12`): fused expert up-GEMM epilogue (`inc/gemm_exp_r2p.glsl`, six
+  `gemm_exp_r2p_*.comp` wrappers): relu² `(16·tanh(x/16))²` and packed-f16 output are written straight
+  from the shared-memory accumulator tile (the weight LDS is reused; a subgroup barrier follows
+  `coopMatStore`), removing the separate relu² + pack16 dispatches and the f32 expert buffer; expert
+  kernels split into `exp_up` (AHEAD=4, `&[4]`) and `exp_down` (`&[0,4,0]`). FFN arena overlay: `eh16`
+  overlays the dense `mm`/`mh` (unused in MoE layers), and `x16p` overlays `eys` + the late MoE buffers
+  by lifetime; GDN `qn`/`kn` are L2-normalized in place inside `conv` (delta_b strides `GDN_CH/4`) and
+  `gy` overwrites `go`. Prefill arena 698.8 → 390.3 MB (mixer 214.7, FFN 226.7). Decode scratch now
+  shares one per-layer block across all 40 layers (`layer_scratch_bytes`/`bump_layer`), saving 24.96 MB;
+  hl9 ctx32768 post-request VRAM is 24.83 GB used / 923 MB free (arena request 1.15 → 0.82 GB). Warm
+  5406-token prompt (hl9 ctx32768): 2408 → 2188 ms, 2245 → 2470 tok/s. Parity: 21-token KL 1.00e-5,
+  two-chunk (1032) KL 4.21e-3, snapshot restore bit-identical (max diff 0), long-context (2100) KL 3.4e-6.
+  hl8 still does not fit at `PF_CHUNK=1024` under the 256 MiB `DEVICE_KEEP` check (needs 0.613 GiB, free
+  0.429 GiB); UD-IQ2_XXS (1.35 GiB smaller) is the path to hl8.
+- N3 decode tuning: fast rows-walking IQ kernels for the Nano expert shapes — K=768 (`mvr_iq2_xxs_768_fast`,
+  `mvr_iq2_xs_768_fast`, `mvr_iq3_xxs_768_fast`, 32 lanes/row, 24 active) and K=4096
+  (`mvr_iq2_xxs_4096_fast`, 128 lanes/row, 2 streams), sharing `inc/mvr_iq_fast_common.glsl`; enabled for
+  Nano shapes by default (`AMD_ENGINE_MVR_IQ_NANO=0` disables; `MVR_IQ_RPG_768/4096` tune rows/workgroup).
+  `nano_hc_read` 256 → 1024 threads (0.68 → 0.40 ms/step), `nano_gdn_delta` grid [4,24] → [32,24]
+  (0.41 → 0.17 ms). Expert matvec time 4.32 → 3.81 ms/step, average step 10.40 → 9.70 ms; server decode
+  200 tokens hl9: 98.6 → 105.5 tok/s. Decode e2e 16/16 argmax, worst KL 1.4e-9; MTP KL 2.3e-12 (hl16).
 - N3 MTP draft: `matvec` MXFP4 (`mv_mxfp4.comp`, `inc/unit_mxfp4.glsl`, unit = 128 weights = 68 B) and
   `engine::nano::NanoMtpDecoder` (block 40 of the separate GGUF, reuses the attention/MoE/norm kernels).
   `tests/nano_mtp.rs`: catch-up pairing parity vs `reference::nano::forward_mtp` — worst KL 1.5e-10,

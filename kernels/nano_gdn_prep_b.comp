@@ -1,14 +1,12 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
-// Nano GDN prep, batched: L2-normalise the conv output's q (per head, 128) and k (per step-head, 128),
-// pad v (per step-head, 64 -> 128). conv_out[t] = [q 3072 | k 9216 | v 4608]. Grid [24, 4, n]: x = head,
-// y = 0 -> q, y = 1..3 -> step r = y - 1 (k and v), z = token. 128 threads per workgroup.
+// Nano GDN prep, batched: L2-normalise the conv output's q (per head, 128) and k (per step-head, 128)
+// in place, pad v (per step-head, 64 -> 128). conv[t] = [q 3072 | k 9216 | v 4608]. Grid [24, 4, n]:
+// x = head, y = 0 -> q, y = 1..3 -> step r = y - 1 (k and v), z = token. 128 threads per workgroup.
 #include "common.glsl"
 layout(local_size_x = 128) in;
 layout(push_constant, scalar) uniform P {
-    F32Buf conv; // f32[n][16896] conv output (q | k | v), token-major
-    F32Buf qn;   // out f32[n][3072] L2-normed q
-    F32Buf kn;   // out f32[n][9216] L2-normed k per step
+    F32Buf conv; // f32[n][16896] conv output (q | k | v), token-major; q and k normalized in place
     F32Buf vn;   // out f32[n][9216] v per step, padded to 128
 } p;
 shared float red[4];
@@ -28,13 +26,13 @@ void main() {
         // q head h: conv[t][h * 128 + i]
         float x = p.conv.v[cb + h * 128u + i];
         float inv = 1.0 / sqrt(group_sum(x * x) + 1e-6);
-        p.qn.v[t * 3072u + h * 128u + i] = x * inv;
+        p.conv.v[cb + h * 128u + i] = x * inv;
     } else {
         uint r = y - 1u;
         // k step r head h: conv[t][3072 + r * 3072 + h * 128 + i]
         float x = p.conv.v[cb + 3072u + r * 3072u + h * 128u + i];
         float inv = 1.0 / sqrt(group_sum(x * x) + 1e-6);
-        p.kn.v[t * 9216u + (r * 24u + h) * 128u + i] = x * inv;
+        p.conv.v[cb + 3072u + r * 3072u + h * 128u + i] = x * inv;
         // v step r head h: conv[t][12288 + r * 1536 + h * 64 + i] for i < 64, else 0
         float v = i < 64u ? p.conv.v[cb + 12288u + r * 1536u + h * 64u + i] : 0.0;
         p.vn.v[t * 9216u + (r * 24u + h) * 128u + i] = v;

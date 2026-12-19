@@ -60,18 +60,18 @@ pub(super) fn layout(
     let head = cur; // read after the layer loop
     let prefix = m.cur;
 
-    // GDN rows
+    // GDN rows: qn and kn are normalized in place inside conv ([q | k | v]); gy overwrites go
     let mut g = Region::new();
     let qkv = g.alloc(tb(GDN_CH));
     let conv = g.alloc(tb(GDN_CH));
-    let qn = g.alloc(tb(E));
-    let kn = g.alloc(tb(GDN_H * GDN_D * GDN_R));
     let vn = g.alloc(tb(GDN_H * GDN_D * GDN_R));
     let gbeta = g.alloc(tb(128));
     let galpha = g.alloc(tb(64));
     let gor = g.alloc(tb(GDN_H * GDN_V));
     let go = g.alloc(tb(GDN_H * GDN_V));
-    let gy = g.alloc(tb(GDN_H * GDN_V));
+    let qn = conv;
+    let kn = conv + E as u64 * 4;
+    let gy = go;
 
     // attention rows (overlay the GDN block)
     let mut a = Region::new();
@@ -87,32 +87,44 @@ pub(super) fn layout(
     let nsel = a.alloc(tb(1));
     let mixer_bytes = (prefix + g.cur).max(prefix + a.cur);
 
-    // FFN scratch: rows that overlap routed-expert work, then grouped-expert metadata and tiles
+    // FFN scratch: early rows, then two overlay regions:
+    //   A: eh16 (packed f16 relu^2 expert activations, MoE down input) overlays the dense FFN
+    //      up/relu buffers (mm, mh), which are unused in MoE layers;
+    //   B: x16p (MoE up input, dead after the up GEMM) overlays eys (down output) and the late
+    //      MoE outputs (rmsnorm / shared expert / add), written only after eys is consumed.
     let mut f = Region::new();
     let mlogits = f.alloc(tb(NE));
     let mlat = f.alloc(tb(LAT));
-    let mlat2 = f.alloc(tb(LAT));
-    let mlu = f.alloc(tb(E));
-    let mshup = f.alloc(tb(SHFF));
-    let mshh = f.alloc(tb(SHFF));
-    let msh = f.alloc(tb(E));
     let ids = f.alloc(slots as u64 * 4);
     let pair_of_slot = f.alloc(slots as u64 * 4);
     let slot_of_pair = f.alloc(pairs as u64 * 4);
     let items_o = f.alloc(items as u64 * 16);
     let wts = f.alloc(t as u64 * NU as u64 * 4);
-    let x16p = f.alloc(gemm::x_bytes(pairs, LAT));
-    let eu_o = f.alloc(pairs as u64 * SHFF as u64 * 4);
-    let eu_bytes = f.cur - eu_o;
-    let eh16 = f.alloc(gemm::x_bytes(pairs, SHFF));
-    // eys (written after eu is dead) and the dense buffers (unused by MoE layers) overlay eu
-    let eys = eu_o;
-    let mm = eu_o;
-    let mh = mm + tb(DFF);
-    let mout = mh + tb(DFF);
-    assert!(eys + pairs as u64 * LAT as u64 * 4 <= eu_o + eu_bytes);
-    assert!(mout + tb(E) <= eu_o + eu_bytes);
-    let ffn_bytes = f.cur;
+    let a_off = f.cur.next_multiple_of(256);
+    let eh16_s = gemm::x_bytes(pairs, SHFF);
+    let mm_s = tb(DFF);
+    let mh_s = tb(DFF);
+    let a_size = eh16_s.max(mm_s + mh_s);
+    let b_off = (a_off + a_size).next_multiple_of(256);
+    let x16p_s = gemm::x_bytes(pairs, LAT);
+    let eys_s = pairs as u64 * LAT as u64 * 4;
+    let late_s = (tb(LAT) + tb(SHFF) + tb(SHFF) + tb(E) + tb(E) + tb(E)).next_multiple_of(256);
+    let b_size = late_s.max(eys_s).max(x16p_s);
+    let ffn_bytes = (b_off + b_size).next_multiple_of(256);
+    let eh16 = a_off;
+    let mm = a_off;
+    let mh = mm + mm_s;
+    let x16p = b_off;
+    let eys = b_off;
+    let mlat2 = b_off;
+    let mshup = mlat2 + tb(LAT);
+    let mshh = mshup + tb(SHFF);
+    let msh = mshh + tb(SHFF);
+    let mlu = msh + tb(E);
+    let mout = mlu + tb(E);
+    assert!(late_s <= b_size && mout + tb(E) <= b_off + b_size);
+    assert!(eys_s <= b_size && x16p_s <= b_size);
+    assert!(mh + mh_s <= a_off + a_size && eh16_s <= a_size);
 
     let shared = pers.next_multiple_of(256);
     let total = shared + mixer_bytes.max(ffn_bytes);
@@ -157,7 +169,6 @@ pub(super) fn layout(
         items: mix(items_o),
         wts: mix(wts),
         x16p: mix(x16p),
-        eu: mix(eu_o),
         eh16: mix(eh16),
         eys: mix(eys),
         score: mix(prefix + score),

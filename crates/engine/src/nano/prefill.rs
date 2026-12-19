@@ -48,7 +48,8 @@ pub(super) struct NanoPrefill<'g> {
     attn_score_b: Kernel,
     attn_topk_b: Kernel,
     attn_sparse_b: Kernel,
-    exp: Vec<(GgmlType, Kernel)>,
+    exp_up: Vec<(GgmlType, Kernel)>,
+    exp_down: Vec<(GgmlType, Kernel)>,
     #[allow(dead_code)]
     arena: Arena,
 }
@@ -67,7 +68,7 @@ impl<'g> NanoPrefill<'g> {
         let b = offs.at(arena.buffer.addr);
         let emb = gpu.buffer(Heap::Bar, t * E as u64 * 4)?;
         let pos = gpu.buffer(Heap::Bar, t * 4)?;
-        let exp = exp_kernels(gpu)?;
+        let (exp_up, exp_down) = exp_kernels(gpu)?;
         Ok(NanoPrefill {
             gpu,
             gemm,
@@ -97,17 +98,27 @@ impl<'g> NanoPrefill<'g> {
                 32,
                 &[],
             )?,
-            exp,
+            exp_up,
+            exp_down,
             arena,
         })
     }
 
-    fn exp_kernel(&self, ty: GgmlType) -> &Kernel {
+    fn exp_up_kernel(&self, ty: GgmlType) -> &Kernel {
         &self
-            .exp
+            .exp_up
             .iter()
             .find(|e| e.0 == ty)
-            .unwrap_or_else(|| panic!("nano prefill: no expert GEMM for {ty:?}"))
+            .unwrap_or_else(|| panic!("nano prefill: no expert up GEMM for {ty:?}"))
+            .1
+    }
+
+    fn exp_down_kernel(&self, ty: GgmlType) -> &Kernel {
+        &self
+            .exp_down
+            .iter()
+            .find(|e| e.0 == ty)
+            .unwrap_or_else(|| panic!("nano prefill: no expert down GEMM for {ty:?}"))
             .1
     }
 

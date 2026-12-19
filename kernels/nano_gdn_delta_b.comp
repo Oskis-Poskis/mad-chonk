@@ -12,8 +12,8 @@ layout(local_size_x = 128) in;
 layout(buffer_reference, scalar, buffer_reference_align = 16) buffer V4Buf { vec4 v[]; };
 layout(push_constant, scalar) uniform P {
     V4Buf s;      // f32[24 * 128 * 128] state (read once, written once)
-    V4Buf qn;     // f32[n][24 * 128] L2-normed q, token-major
-    V4Buf kn;     // f32[n][3 * 24 * 128] L2-normed k per step, token-major
+    V4Buf qn;     // L2-normed q (stride q_stride vec4s; the conv buffer's q region)
+    V4Buf kn;     // L2-normed k (stride k_stride vec4s; the conv buffer's k region)
     F32Buf vn;    // f32[n][3 * 24 * 128] v per step (padded), token-major
     F32Buf beta;  // f32[n][3 * 24] beta logits, token-major
     F32Buf alpha; // f32[n][24] alpha logits, token-major
@@ -21,6 +21,8 @@ layout(push_constant, scalar) uniform P {
     F32Buf a;     // f32[24]
     F32Buf o;     // out f32[n][24 * 64], token-major
     uint n;       // tokens in the chunk
+    uint q_stride; // vec4s between tokens in qn (in-place inside the conv buffer)
+    uint k_stride; // vec4s between tokens in kn (in-place inside the conv buffer)
 } p;
 const uint R = 2u;
 void main() {
@@ -31,8 +33,8 @@ void main() {
         s[rr] = p.s.v[(h * 128u + r0 + rr) * 32u + lane];
     }
     for (uint t = 0u; t < p.n; t++) {
-        uint qb = t * 768u;   // qn row in vec4 units (24*128/4)
-        uint kb = t * 2304u;  // kn row in vec4 units (3*24*128/4)
+        uint qb = t * p.q_stride;
+        uint kb = t * p.k_stride;
         uint vb = t * 9216u;  // vn row in f32
         uint bb = t * 128u;   // beta row
         uint ab = t * 64u;    // alpha row

@@ -1,9 +1,9 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
 // Nano hyper-connection read, one token: cur[i] = rmsnorm(sum_s read[s] * res[s * 3072 + i], gamma[i]).
-// res is [3][3072] (three streams). One workgroup of 256 threads over the 3072 elements (12 per thread).
+// res is [3][3072] (three streams). One workgroup of 1024 threads over the 3072 elements (3 per thread).
 #include "common.glsl"
-layout(local_size_x = 256) in;
+layout(local_size_x = 1024) in;
 layout(push_constant, scalar) uniform P {
     F32Buf res;    // f32[3 * 3072] residual streams
     F32Buf read;   // f32[3] stream weights
@@ -11,13 +11,13 @@ layout(push_constant, scalar) uniform P {
     F32Buf o;    // out f32[3072]
     float eps;
 } p;
-shared float red[8];
+shared float red[32];
 float group_sum(float v) {
     v = subgroupAdd(v);
     if (subgroupElect()) red[gl_SubgroupID] = v;
     barrier();
     float s = 0.0;
-    for (uint i = 0u; i < 8u; i++) s += red[i];
+    for (uint i = 0u; i < 32u; i++) s += red[i];
     barrier();
     return s;
 }
@@ -25,16 +25,16 @@ void main() {
     uint i = gl_LocalInvocationIndex;
     float r0 = p.read.v[0], r1 = p.read.v[1], r2 = p.read.v[2];
     float ss = 0.0;
-    float x[12];
-    for (uint j = 0u; j < 12u; j++) {
-        uint k = i + 256u * j;
+    float x[3];
+    [[unroll]] for (uint j = 0u; j < 3u; j++) {
+        uint k = i + 1024u * j;
         float v = r0 * p.res.v[k] + r1 * p.res.v[3072u + k] + r2 * p.res.v[6144u + k];
         x[j] = v;
         ss += v * v;
     }
     float inv = 1.0 / sqrt(group_sum(ss) / 3072.0 + p.eps);
-    for (uint j = 0u; j < 12u; j++) {
-        uint k = i + 256u * j;
+    [[unroll]] for (uint j = 0u; j < 3u; j++) {
+        uint k = i + 1024u * j;
         p.o.v[k] = x[j] * inv * p.gamma.v[k];
     }
 }

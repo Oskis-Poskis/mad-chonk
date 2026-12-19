@@ -1,0 +1,6 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Nano up-projection expert GEMM with fused relu^2 + packed f16 output (inc/gemm_exp_r2p.glsl).
+#include "common.glsl"
+#include "gemm_exp_r2p.glsl"
+#include "w16_iq2_xs.glsl"
