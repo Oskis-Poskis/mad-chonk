@@ -108,5 +108,13 @@ the `load_experts` host-streaming path must carry ~4–6 layers' experts (or bui
   non-stream + stream chat (reasoning + content deltas), tool call (`finish_reason: tool_calls`),
   266-token prompt = 2 prefill chunks (476 tok/s prompt, ~80-98 tok/s decode), error paths (xhigh 400,
   empty messages 400), clean unload on exit.
+- N3/N8 prefix caching: `NanoDecoder::snapshot(len)` / `restore(&snap)` (`engine::nano::snapshot`) save
+  the GDN state + conv rings and the `0..len` attention KV planes (k, v, indexer k) in host memory; the
+  worker keeps an LRU set of recent finished sequences (token ids + snapshot, 8 entries / 1 GiB host
+  budget) and restores the longest one that prefixes the new prompt, prefilling only the suffix.
+  `tests/nano_prefill.rs` `prefill_snapshot_restore`: restored state gives bit-identical logits (max
+  diff 0). Server smoke on the 5406-token prompt: turn 2 (5413 tokens, 5406 cached) TTFT 3350 ms cold
+  → 89 ms warm even with an auxiliary title request in between (prompt_n 7, prompt_s 72 ms including
+  the first decode step); warm and cold turn-2 responses identical.
 - TODO: host-expert placement + ngram prefetch oracle, spec decode loop wiring (MTP drafts + trunk verify;
   `--mtp` accepted but ignored), compare rendered prompts against live llama-server `/apply-template`.

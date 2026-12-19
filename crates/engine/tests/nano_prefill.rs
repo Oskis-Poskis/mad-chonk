@@ -195,3 +195,47 @@ fn prefill_two_chunks_vs_reference() {
     assert!(k < TOL_KL, "two-chunk prefill KL {k}");
     c.dw.free(c.g);
 }
+
+#[test]
+#[ignore = "needs the GPU"]
+fn prefill_snapshot_restore() {
+    let Some(mp) = std::env::var_os("NANO_MODEL") else {
+        eprintln!("skip: set NANO_MODEL");
+        return;
+    };
+    let mut c = open(&mp);
+    let tok = tokenizer::Tokenizer::from_gguf(&c.w.model).expect("tokenizer");
+    let prompt = "The quick brown fox jumps over the lazy dog. ".repeat(120);
+    let ids = tok.encode(&prompt, true);
+    let split = 600.min(ids.len() / 2);
+    assert!(ids.len() > split + 200);
+
+    c.dec.prefill(&embs(&c.w, &ids[..split]), 0).unwrap();
+    let snap = c.dec.snapshot(split as u32).unwrap();
+    assert_eq!(snap.len(), split as u32);
+
+    // Reference continuation from the live state.
+    c.dec
+        .prefill(&embs(&c.w, &ids[split..]), split as u32)
+        .unwrap();
+    let want = c.dec.logits().to_vec();
+
+    // Restore from the host snapshot and prefill the same suffix.
+    c.dec.restore(&snap).unwrap();
+    c.dec
+        .prefill(&embs(&c.w, &ids[split..]), split as u32)
+        .unwrap();
+    let got = c.dec.logits().to_vec();
+    let max_diff = want
+        .iter()
+        .zip(&got)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0f32, f32::max);
+    println!(
+        "snapshot restore: len {split}, {} tokens snapshot, max logit diff {max_diff:.2e}",
+        snap.data_len()
+    );
+    assert_eq!(argmax(&want), argmax(&got), "argmax after restore");
+    assert!(max_diff < 1e-3, "max logit diff {max_diff}");
+    c.dw.free(c.g);
+}

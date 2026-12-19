@@ -2,7 +2,7 @@
 //! at a time on one `NanoDecoder` (reset, chunked prefill, decode steps), unloads after `idle` or
 //! when the job channel closes.
 
-use engine::nano::{NanoDecoder, PF_CHUNK};
+use engine::nano::{NanoDecoder, NanoSnapshot, PF_CHUNK};
 use engine::sample::{MAX_HIST, Mt19937, SampleParams};
 use engine::weights::load_experts;
 use gpu::Gpu;
@@ -115,6 +115,10 @@ fn serve(
     loaded.store(true, Ordering::Relaxed);
     let mut load_s = t_load.elapsed().as_secs_f64();
     let mut result = Ok(());
+    // State snapshots of recent sequences: token ids plus the GDN state and KV cache prefix of
+    // each, reused when a later request's prompt starts with those tokens. More than one entry
+    // keeps auxiliary requests (title generation etc.) from evicting the conversation's snapshot.
+    let mut prefix = PrefixCaches::new();
     loop {
         let job = match next.take() {
             Some(j) => j,
@@ -133,7 +137,17 @@ fn serve(
             continue;
         }
         sink.started(req.prompt.len());
-        let r = generate(w, tok, &mut dec, eog, &req, &cancel, sink.as_mut(), load_s);
+        let r = generate(
+            w,
+            tok,
+            &mut dec,
+            eog,
+            &req,
+            &cancel,
+            sink.as_mut(),
+            &mut prefix,
+            load_s,
+        );
         load_s = 0.0;
         match r {
             Ok(stats) => sink.finish(Ok(stats)),
@@ -151,6 +165,73 @@ fn serve(
     dec.destroy();
     dw.free(&g);
     result
+}
+
+struct PrefixCache {
+    /// Tokens whose processing produced the state in `snap` (positions `0..tokens.len()`).
+    tokens: Vec<u32>,
+    snap: NanoSnapshot,
+    /// Last use tick (least recently used entries are evicted first).
+    used: u64,
+}
+
+const PREFIX_CACHE_MAX_ENTRIES: usize = 8;
+const PREFIX_CACHE_MAX_BYTES: usize = 1 << 30;
+
+#[derive(Default)]
+struct PrefixCaches {
+    entries: Vec<PrefixCache>,
+    clock: u64,
+}
+
+impl PrefixCaches {
+    fn new() -> PrefixCaches {
+        PrefixCaches::default()
+    }
+
+    /// Longest cached token sequence that is a prefix of `prompt` and fits before its last token.
+    fn best(&mut self, prompt: &[u32], pre: usize) -> Option<usize> {
+        let i = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.tokens.len() <= pre && prompt.starts_with(&e.tokens))
+            .max_by_key(|(_, e)| e.tokens.len())
+            .map(|(i, _)| i)?;
+        self.clock += 1;
+        self.entries[i].used = self.clock;
+        Some(i)
+    }
+
+    fn bytes(&self) -> usize {
+        self.entries.iter().map(|e| e.snap.data_len()).sum()
+    }
+
+    fn insert(&mut self, tokens: Vec<u32>, snap: NanoSnapshot) {
+        if tokens.is_empty() {
+            return;
+        }
+        self.entries.retain(|e| e.tokens != tokens);
+        self.clock += 1;
+        self.entries.push(PrefixCache {
+            tokens,
+            snap,
+            used: self.clock,
+        });
+        while self.entries.len() > 1
+            && (self.entries.len() > PREFIX_CACHE_MAX_ENTRIES
+                || self.bytes() > PREFIX_CACHE_MAX_BYTES)
+        {
+            let i = self
+                .entries
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, e)| e.used)
+                .map(|(i, _)| i)
+                .unwrap();
+            self.entries.remove(i);
+        }
+    }
 }
 
 fn with_hist(mut p: SampleParams, rnd: f64, seq: &[u32]) -> SampleParams {
@@ -177,10 +258,10 @@ fn generate(
     req: &GenRequest,
     cancel: &AtomicBool,
     sink: &mut dyn Sink,
+    prefix: &mut PrefixCaches,
     load_s: f64,
 ) -> Result<GenStats, Failure> {
     let t_req = Instant::now();
-    dec.reset().map_err(failure)?;
     let seed = req.seed.unwrap_or_else(|| {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -205,12 +286,26 @@ fn generate(
     let mut ctx: Vec<u32> = Vec::with_capacity(t_n + req.max_tokens);
     ctx.extend_from_slice(prompt);
 
-    // Prompt pass: prefill the prompt tokens before the last in chunks, then one step for the last
-    // prompt token (whose sample is the first generated token).
-    let t_pre = Instant::now();
+    // Reuse the saved state when the new prompt starts with the cached sequence (the cached state
+    // must end before the last prompt token, which the first decode step still processes).
     let pre = t_n - 1;
-    let mut done = 0usize;
-    let mut pos = 0u32;
+    let mut cache_n = 0usize;
+    let mut restored = false;
+    if let Some(i) = prefix.best(prompt, pre) {
+        let pc = &prefix.entries[i];
+        dec.restore(&pc.snap).map_err(failure)?;
+        cache_n = pc.tokens.len();
+        restored = true;
+    }
+    if !restored {
+        dec.reset().map_err(failure)?;
+    }
+
+    // Prompt pass: prefill the remaining prompt tokens before the last in chunks, then one step
+    // for the last prompt token (whose sample is the first generated token).
+    let t_pre = Instant::now();
+    let mut done = cache_n;
+    let mut pos = cache_n as u32;
     while done < pre {
         if cancel.load(Ordering::Relaxed) {
             return Ok(GenStats::default());
@@ -260,10 +355,16 @@ fn generate(
         }
         tok_cur = next_tok;
     }
+    // Save the sequence state (tokens processed into the decoder are ctx[..pos]) for the next
+    // request's prefix reuse.
+    if pos > 0 {
+        let snap = dec.snapshot(pos).map_err(failure)?;
+        prefix.insert(ctx[..pos as usize].to_vec(), snap);
+    }
     let total_s = t_req.elapsed().as_secs_f64();
     Ok(GenStats {
-        prompt_n: t_n,
-        cache_n: 0,
+        prompt_n: t_n - cache_n,
+        cache_n,
         predicted_n: generated,
         prompt_s,
         predicted_s,

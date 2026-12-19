@@ -16,8 +16,10 @@ use gpu::{Arena, Args, Buffer, Gpu, Heap, Kernel, Recorder, Result, Staging, ker
 
 mod mtp;
 mod prefill;
+mod snapshot;
 pub use mtp::{NanoMtpDecoder, NanoMtpW};
 pub use prefill::PF_CHUNK;
+pub use snapshot::NanoSnapshot;
 
 pub const E: u32 = 3072;
 pub const HC: u32 = 3;
