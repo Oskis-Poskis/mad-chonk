@@ -1438,12 +1438,14 @@ impl<'g> NanoDecoder<'g> {
     /// Zeroes the GDN state and conv rings (a fresh sequence starts at position 0; the attention
     /// caches are overwritten as the new sequence is written).
     pub fn reset(&mut self) -> Result<()> {
-        self.cmd = None;
         let mut r = self.gpu.record(false)?;
         r.fill(&self.states.buffer, 0, self.states.buffer.size, 0);
         r.barrier();
         let cmd = r.finish()?;
         self.gpu.run(&cmd)?;
+        if self.cmd.is_none() {
+            self.rerecord()?;
+        }
         Ok(())
     }
 

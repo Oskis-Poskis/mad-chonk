@@ -97,7 +97,10 @@ the `load_experts` host-streaming path must carry ~4–6 layers' experts (or bui
   `/v1/chat/completions` (stream + non-stream, `reasoning_content`, tool calls), `/v1/models`, `/health`,
   `/tokenize`, `/detokenize`, `/apply-template`, `/slots`, `/metrics`; worker thread with lazy load/unload,
   `NanoDecoder::reset()/destroy()`, chunked prefill + decode steps with the GPU sampler (mt19937/penalties),
-  Nano marker parser (`[THINK]`/`[/THINK]`/`[TOOL_CALLS]NAME[ARGS]{json}`). CPU tests pass (10);
-  **not yet smoke-tested as a server** (needs the card / user go-ahead).
+  Nano marker parser (`[THINK]`/`[/THINK]`/`[TOOL_CALLS]NAME[ARGS]{json}`). Smoke-tested on port 8091
+  (`--ctx 32768 --host-expert-layers 16`): `/health`, `/v1/models`, `/apply-template`, `/tokenize`,
+  non-stream + stream chat (reasoning + content deltas), tool call (`finish_reason: tool_calls`),
+  266-token prompt = 2 prefill chunks (476 tok/s prompt, ~80-98 tok/s decode), error paths (xhigh 400,
+  empty messages 400), clean unload on exit.
 - TODO: host-expert placement + ngram prefetch oracle, spec decode loop wiring (MTP drafts + trunk verify;
   `--mtp` accepted but ignored), compare rendered prompts against live llama-server `/apply-template`.
