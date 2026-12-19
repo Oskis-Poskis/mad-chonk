@@ -3,7 +3,8 @@
 // Nano indexer top-k: the k (= 2048) best of nkv = pos + 1 token scores, larger score first and the lower
 // index on ties, written in ascending token order. If nkv <= k every token is taken. One workgroup of
 // 1024 threads, memory-based radix select (3 passes of 11 / 11 / 10 bits) since nkv can reach the context.
-// Scores are >= 0, so their f32 bits order like u32.
+// Scores can be negative (the indexer weights are), so the f32 bits are mapped to an order-preserving
+// u32: positives get the sign bit set, negatives are inverted.
 #include "common.glsl"
 #extension GL_KHR_shader_subgroup_shuffle : require
 layout(local_size_x = 1024) in;
@@ -18,6 +19,11 @@ shared uint hist[2048];
 shared uint sh_prefix;
 shared uint sh_remain;
 shared uint wsum[32];
+
+uint fkey(float f) {
+    uint u = floatBitsToUint(f);
+    return u ^ ((u >> 31) == 0u ? 0x80000000u : 0xFFFFFFFFu);
+}
 
 uint scan_excl(uint v) {
     uint inc = subgroupInclusiveAdd(v);
@@ -49,7 +55,7 @@ void main() {
         hist[lid + 1024u] = 0u;
         barrier();
         for (uint j = 0u; j < n; j++) {
-            uint key = floatBitsToUint(p.score.v[b0 + j]);
+            uint key = fkey(p.score.v[b0 + j]);
             if ((key & mask) == prefix) atomicAdd(hist[(key >> shift) & (nb - 1u)], 1u);
         }
         barrier();
@@ -70,7 +76,7 @@ void main() {
     // prefix = the k-th largest key T; take every key > T and the first `remain` keys == T by index.
     uint ne = 0u, ng = 0u;
     for (uint j = 0u; j < n; j++) {
-        uint key = floatBitsToUint(p.score.v[b0 + j]);
+        uint key = fkey(p.score.v[b0 + j]);
         ne += key == prefix ? 1u : 0u;
         ng += key > prefix ? 1u : 0u;
     }
@@ -79,7 +85,7 @@ void main() {
     uint off = (pk >> 16u) + min(er, remain);
     uint e = er;
     for (uint j = 0u; j < n; j++) {
-        uint key = floatBitsToUint(p.score.v[b0 + j]);
+        uint key = fkey(p.score.v[b0 + j]);
         bool take = key > prefix;
         if (key == prefix) {
             take = e < remain;

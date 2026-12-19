@@ -138,3 +138,78 @@ fn greedy_vs_reference() {
     assert_eq!(bad, 0, "{bad} steps with a real argmax mismatch");
     dw.free(&g);
 }
+
+/// Selection path: a prompt longer than IDX_TOP (2048) makes the indexer pick the top-2048 tokens per
+/// query instead of the full causal range; the GPU radix select must agree with the reference's
+/// score sort (ties by index). The oracle computes only the last row's logits (NanoLogits::Last), so
+/// the comparison is on the final generated token.
+///
+/// Env: `NANO_MODEL`, `NANO_LONG` (prompt tokens, 2100), `NANO_GEN` (generated tokens, 4).
+#[test]
+#[ignore = "needs the GPU"]
+fn greedy_vs_reference_long() {
+    let Some(mp) = std::env::var_os("NANO_MODEL") else {
+        eprintln!("skip: set NANO_MODEL");
+        return;
+    };
+    let n_prompt: usize = std::env::var("NANO_LONG").map_or(2100, |s| s.parse().unwrap());
+    let n_gen: usize = std::env::var("NANO_GEN").map_or(4, |s| s.parse().unwrap());
+    let host_layers: usize = std::env::var("NANO_HOST_LAYERS").map_or(16, |s| s.parse().unwrap());
+    assert!(
+        n_prompt > 2048,
+        "NANO_LONG must exceed IDX_TOP to exercise selection"
+    );
+    let w = NanoWeights::open(&mp).expect("open Nano");
+
+    let g = Gpu::new().unwrap();
+    let (dw, _) = load_experts(&g, &w.model, 256 << 20, host_layers).unwrap();
+    let mut dec = NanoDecoder::new(&g, &dw, &w.cfg, 4096, false).unwrap();
+
+    // deterministic prompt tokens (LCG), away from the special-token ids
+    let mut seq: Vec<u32> = Vec::with_capacity(n_prompt + n_gen);
+    let mut s = 0x9E37_79B9_7F4A_7C15u64;
+    for _ in 0..n_prompt {
+        s = s
+            .wrapping_mul(6364_1362_2384_6793_005)
+            .wrapping_add(1442_6950_4088_8963_407);
+        seq.push((s >> 33) as u32 % 260_000 + 100);
+    }
+
+    let mut gl: Vec<f32> = Vec::new();
+    for t in 0..n_prompt + n_gen - 1 {
+        let emb = w.token_embd.dequant_rows(&w.model, seq[t] as u64, 1);
+        let (o, _) = dec
+            .step(seq[t], t as u32, &emb, &SampleParams::greedy())
+            .unwrap();
+        if t == n_prompt + n_gen - 2 {
+            gl = dec.logits().to_vec();
+        }
+        seq.push(o.token);
+    }
+
+    let r = NanoReference::new(
+        &w,
+        NanoOpts {
+            act: Act::F32,
+            kv_f16: true,
+        },
+    );
+    let out = r.forward(
+        &mut NanoState::new(&w),
+        &seq[..n_prompt + n_gen - 1],
+        NanoLogits::Last,
+        &mut Trace::off(),
+    );
+    let lc = &out.logits[..V];
+    let gt = *seq.last().unwrap() as usize;
+    let ct = argmax(lc);
+    let k = kl(&softmax(lc), &softmax(&gl));
+    let l2 = rel_l2(&gl, lc);
+    println!(
+        "nano e2e long: {n_prompt} prompt tokens, {n_gen} generated: last token GPU {gt}, oracle {ct}, \
+         KL {k:.1e}, rel-L2 {l2:.1e}"
+    );
+    assert!(k < 0.05, "worst KL {k}");
+    assert_eq!(ct, gt, "argmax mismatch on the selection path");
+    dw.free(&g);
+}
