@@ -19,10 +19,11 @@ pub use cells::*;
 mod gdn;
 mod moe;
 mod mtp;
+pub mod nano;
 mod ple;
 pub use mtp::*;
 
-use model::{looped::LoopAdapter, Attn, Gdn, HcMixer, Layer, Mixer, Moe, Ple, View, Weights};
+use model::{Attn, Gdn, HcMixer, Layer, Mixer, Moe, Ple, View, Weights, looped::LoopAdapter};
 use ops::{Act, matmul, matmul_st, mrope_cache, rms_norm, rope_apply, sigmoid, silu, softplus};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap};
@@ -228,12 +229,20 @@ fn vecf(w: &Weights, v: &View) -> Vec<f32> {
 
 impl<'w> Reference<'w> {
     pub fn new(w: &'w Weights, opts: Opts) -> Self {
-        Reference { w, opts, looped: None }
+        Reference {
+            w,
+            opts,
+            looped: None,
+        }
     }
 
     /// [`Reference::new`] with the looped adapter loaded (T core passes).
     pub fn with_loop(w: &'w Weights, opts: Opts, looped: LoopAdapter) -> Self {
-        Reference { w, opts, looped: Some(looped) }
+        Reference {
+            w,
+            opts,
+            looped: Some(looped),
+        }
     }
 
     fn mm(&self, v: &View, x: &[f32]) -> Vec<f32> {
@@ -338,7 +347,12 @@ impl<'w> Reference<'w> {
                 for il in c0..c1 {
                     if let Some(m) = l.mixer(il) {
                         for t in 0..t_n {
-                            l.mix(m, p, &mprev[t * DW..(t + 1) * DW], &mut res[t * DW..(t + 1) * DW]);
+                            l.mix(
+                                m,
+                                p,
+                                &mprev[t * DW..(t + 1) * DW],
+                                &mut res[t * DW..(t + 1) * DW],
+                            );
                         }
                     }
                     let layer = &w.layers[il];
@@ -386,6 +400,7 @@ impl<'w> Reference<'w> {
     /// attention) on the pass's state slot, HC FFN mix, MoE. Core layers of a looped run keep one
     /// state slot per pass (`pass`); layers outside the core ignore it and use their own state.
     /// PLE only exists at layer 1, outside the core, so it runs on pass 0 only.
+    #[allow(clippy::too_many_arguments)]
     fn layer_body(
         &self,
         st: &mut State,
@@ -410,8 +425,7 @@ impl<'w> Reference<'w> {
         let a = match &layer.mixer {
             Mixer::Gdn(g) => {
                 let slot: &mut GdnState = match core {
-                    Some(l) => st
-                        .loop_gdn[(il - l.core_start) * l.passes + pass]
+                    Some(l) => st.loop_gdn[(il - l.core_start) * l.passes + pass]
                         .as_mut()
                         .unwrap(),
                     None => st.gdn[il].as_mut().unwrap(),
@@ -421,8 +435,7 @@ impl<'w> Reference<'w> {
             Mixer::Attn(at) => {
                 let pos = &st.pos;
                 let slot: &mut AttnCache = match core {
-                    Some(l) => st
-                        .loop_attn[(il - l.core_start) * l.passes + pass]
+                    Some(l) => st.loop_attn[(il - l.core_start) * l.passes + pass]
                         .as_mut()
                         .unwrap(),
                     None => st.attn[il].as_mut().unwrap(),

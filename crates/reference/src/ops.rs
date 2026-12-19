@@ -113,9 +113,13 @@ pub fn round_act(act: Act, ty: GgmlType, x: &[f32]) -> Cow<'_, [f32]> {
     let mut y = vec![0f32; x.len()];
     match ty {
         GgmlType::Q8_0 | GgmlType::IQ4_NL => round_q8_0(x, &mut y),
-        GgmlType::Q4_K | GgmlType::Q5_K | GgmlType::Q6_K | GgmlType::IQ4_XS => {
-            round_q8_k(x, &mut y)
-        }
+        GgmlType::Q4_K
+        | GgmlType::Q5_K
+        | GgmlType::Q6_K
+        | GgmlType::IQ4_XS
+        | GgmlType::IQ2_XXS
+        | GgmlType::IQ2_XS
+        | GgmlType::IQ3_XXS => round_q8_k(x, &mut y),
         GgmlType::BF16 => {
             for (a, b) in x.iter().zip(&mut y) {
                 *b = f32_to_bf16_round(*a);

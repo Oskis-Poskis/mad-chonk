@@ -49,12 +49,21 @@ the `load_experts` host-streaming path must carry ~4–6 layers' experts (or bui
 
 ## Phases
 
-- **N1 model layer** (this branch): `model::nano` — `NanoConfig`, `NanoWeights`, `NanoLayer`, `NanoMtp` views + tests.
-- **N2 CPU reference** (`crates/reference/src/nano.rs`) validated against llama.cpp CPU logits (tensor-dump built against
-  llama.cpp-master CPU build). First correct output = milestone.
+- **N1 model layer** (done, `a9073bd`): `model::nano` — `NanoConfig`, `NanoWeights`, `NanoLayer`, `NanoMtp` views + tests.
+- **N2 CPU reference** (done, `11f6ce3`): `crates/reference/src/nano.rs` validated against llama.cpp CPU. Trunk:
+  logits KL 0.0038 (argmax matches), MoE exact (~1e-7), attention reproduced via the flash_attn f16-dot path
+  (~1.2e-5/layer floor, compounding to ~3-5e-2 at depth). MTP head (block 40, MXFP4 experts): logits KL ~0,
+  kqv 1.6e-5, probs 2.7e-7, weights 4e-7, draft chain exact. Catch-up pairing: token k is fed the target hidden
+  of position k-1 (zeros at k=0). Adds MXFP4 (ggml type 39) to gguf/quant and the `nano-mtp-dump` oracle.
 - **N3 GPU decode**: reuse `matvec`/`gemm` skeletons for all projections; new structural kernels for HC×3, GDN r=3
   (groups 24, v 64), sparse attention (16:1, top-2048 token indexer), MoE 512/top-10 latent, dense relu², RMSNorm.
   Then prefill, MTP draft (separate GGUF; MXFP4 or BF16), tekken tokenizer + Mistral-v15 template, server route, host-expert placement.
+  Host-expert placement is a footprint fix, not a pass-count fix: ~24 GiB of experts cannot fit a 24 GiB card beside
+  prod's 22.3 GiB, so ~4–6 layers' experts stream from host RAM. Qwen4's ngram-in-RAM trick does not transfer as a
+  speculation win (Nano's problem is footprint, not pass count), but it maps as a **prefetch oracle**: an ngram draft
+  over repeated prompt spans predicts the next few tokens, so their top-10-of-512 routing is known ahead; pull those
+  expert blocks host→VRAM over PCIe during the current token's compute to hide the transfer. Speculation in RAM +
+  speculative expert staging.
 - **N4 tuning**: spec window/verify, DFlash2 not applicable (no NemoChonk drafter built into crimson).
 
 ## Reused from crimson

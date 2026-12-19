@@ -113,11 +113,15 @@ impl NanoConfig {
             .unwrap_or(0);
         // `expert_feed_forward_length` and `feed_forward_length` are per-layer arrays; the shared
         // expert width has no metadata key (the tensor `ffn_up_shexp` has it as its row count).
+        // The MTP head GGUF only carries block 40's tensors, so scan every block that the metadata
+        // says is MoE and take the first one whose shared-expert tensor is actually present.
         let expert_ff = eff.iter().copied().find(|&v| v != 0).unwrap_or(0) as usize;
-        let first_moe = eff.iter().position(|&v| v != 0).unwrap_or(0);
-        let shared_ff = m
-            .tensor(&format!("blk.{first_moe}.ffn_up_shexp.weight"))
-            .map(|t| t.dims[1] as usize)
+        let shared_ff = (0..block_count)
+            .filter(|&i| eff.get(i).copied().unwrap_or(0) != 0)
+            .find_map(|i| {
+                m.tensor(&format!("blk.{i}.ffn_up_shexp.weight"))
+                    .map(|t| t.dims[1] as usize)
+            })
             .unwrap_or(0);
         let c = NanoConfig {
             n_embd: a("embedding_length")?,
@@ -311,6 +315,7 @@ pub enum NanoMixer {
 }
 
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)] // both variants hold Views; the size difference is a few hundred bytes
 pub enum NanoFfn {
     Moe(NanoMoe),
     Dense(NanoDenseFfn),
@@ -752,11 +757,19 @@ impl NanoMtp {
         // The MTP block has no hyper-connections: placeholder empty views are never read
         // (the Nano path checks `il >= N_LAYER` before touching hc fields).
         let t = attn_norm.t.clone();
-        let empty = View { t, row0: 0, rows: 0 };
+        let empty = View {
+            t,
+            row0: 0,
+            rows: 0,
+        };
         let layer = NanoLayer {
             il,
             attn_norm,
-            hc_attn: NanoHc { read: empty.clone(), write: empty.clone(), mix: empty },
+            hc_attn: NanoHc {
+                read: empty.clone(),
+                write: empty.clone(),
+                mix: empty,
+            },
             mixer,
             hc_ffn: None,
             ffn_norm: Some(ffn_norm),

@@ -32,6 +32,7 @@ pub enum GgmlType {
     F64,
     IQ1_M,
     BF16,
+    MXFP4,
 }
 
 use GgmlType::*;
@@ -66,6 +67,7 @@ const TABLE: &[(GgmlType, u32, u64, u64, &str)] = &[
     (F64, 28, 1, 8, "F64"),
     (IQ1_M, 29, 256, 56, "IQ1_M"),
     (BF16, 30, 1, 2, "BF16"),
+    (MXFP4, 39, 32, 17, "MXFP4"),
 ];
 
 impl GgmlType {

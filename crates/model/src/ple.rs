@@ -98,7 +98,7 @@ pub fn rows_for_sequence(cfg: &Config, toks: &[u32]) -> Vec<[u64; N_HEADS]> {
 /// Gathers the embedding of one position directly into `out` (`16 * ple_dim` floats, head-major),
 /// avoiding per-head heap allocations.
 pub fn embedding_into(w: &Weights, rows: &[u64; N_HEADS], out: &mut [f32]) {
-    let d = w.cfg.ple_dim as usize;
+    let d = w.cfg.ple_dim;
     assert_eq!(out.len(), N_HEADS * d);
     if ple_cache_enabled() {
         let table_id = w.model.rows(&w.ple_table.t, 0, 1).as_ptr() as usize;
@@ -122,7 +122,7 @@ pub fn embedding_into(w: &Weights, rows: &[u64; N_HEADS], out: &mut [f32]) {
 
 /// The gathered embedding of one position: 16 heads × 128 = 2048 floats, head-major (`emb[128 h + j]`).
 pub fn embedding(w: &Weights, rows: &[u64; N_HEADS]) -> Vec<f32> {
-    let d = w.cfg.ple_dim as usize;
+    let d = w.cfg.ple_dim;
     let mut out = vec![0f32; N_HEADS * d];
     embedding_into(w, rows, &mut out);
     out

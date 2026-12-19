@@ -31,11 +31,11 @@ use crate::{Error, Result};
 #[derive(Debug, Clone)]
 pub struct LoopMixer {
     pub il: usize,
-    pub norm: Vec<f32>,      // [hc*D]
-    pub a: Vec<f32>,         // [rank, hc*D]
-    pub b: Vec<f32>,         // [hc*D, rank]
-    pub g: Vec<Vec<f32>>,    // [T-1][hc*D], tanh-folded gamma
-    pub dk: Vec<Vec<f32>>,   // [T-1][hc*D], tanh-folded delta_kappa
+    pub norm: Vec<f32>,    // [hc*D]
+    pub a: Vec<f32>,       // [rank, hc*D]
+    pub b: Vec<f32>,       // [hc*D, rank]
+    pub g: Vec<Vec<f32>>,  // [T-1][hc*D], tanh-folded gamma
+    pub dk: Vec<Vec<f32>>, // [T-1][hc*D], tanh-folded delta_kappa
 }
 
 /// The loaded adapter with the per-pass gates folded.
@@ -52,12 +52,12 @@ pub struct LoopAdapter {
     pub rank_entry: usize,
     pub rank_mix: usize,
     // the workspace entry
-    pub norm_s: Vec<f32>,    // [hc*D]
-    pub norm_a: Vec<f32>,    // [hc*D]
-    pub entry_a: Vec<f32>,   // [rank_entry, 2*hc*D]
-    pub entry_b: Vec<f32>,   // [hc*D, rank_entry]
-    pub gs: Vec<Vec<f32>>,   // [T-1][hc*D], tanh-folded state gate
-    pub gm: Vec<Vec<f32>>,   // [T-1][hc*D], tanh-folded mix gate
+    pub norm_s: Vec<f32>,  // [hc*D]
+    pub norm_a: Vec<f32>,  // [hc*D]
+    pub entry_a: Vec<f32>, // [rank_entry, 2*hc*D]
+    pub entry_b: Vec<f32>, // [hc*D, rank_entry]
+    pub gs: Vec<Vec<f32>>, // [T-1][hc*D], tanh-folded state gate
+    pub gm: Vec<Vec<f32>>, // [T-1][hc*D], tanh-folded mix gate
     // the mixers, in ascending layer order
     pub mixers: Vec<LoopMixer>,
 }
@@ -79,11 +79,8 @@ impl LoopAdapter {
         if !(2..=8).contains(&passes) {
             return Err(Error("--loop-passes must be 2..=8 for a v3 adapter".into()));
         }
-        let u = |k: &str| -> Result<u64> {
-            model
-                .kv_u64(k)
-                .map_err(|e| Error(format!("{k}: {e}")))
-        };
+        let u =
+            |k: &str| -> Result<u64> { model.kv_u64(k).map_err(|e| Error(format!("{k}: {e}"))) };
         let hc = u("loop.hc_count")? as usize;
         let d = u("loop.hidden_size")? as usize;
         let c0 = u("loop.core_start")? as usize;
@@ -95,23 +92,42 @@ impl LoopAdapter {
             return Err(Error("loop: only mode gated_workspace is supported".into()));
         }
         if model.kv_str("loop.mixer_source")? != "core_exit" {
-            return Err(Error("loop: only mixer_source core_exit is supported".into()));
+            return Err(Error(
+                "loop: only mixer_source core_exit is supported".into(),
+            ));
         }
-        if model.kv("loop.cd_omega").and_then(|v| v.as_f64()).unwrap_or(0.0) != 0.0 {
-            return Err(Error("loop: LoopCD (loop.cd_omega != 0) is not supported".into()));
+        if model
+            .kv("loop.cd_omega")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0)
+            != 0.0
+        {
+            return Err(Error(
+                "loop: LoopCD (loop.cd_omega != 0) is not supported".into(),
+            ));
         }
-        let s_hat_rms = model.kv("loop.s_hat_rms").and_then(|v| v.as_bool()).unwrap_or(false);
-        let delta_rms = model.kv("loop.delta_rms_match").and_then(|v| v.as_bool()).unwrap_or(false);
+        let s_hat_rms = model
+            .kv("loop.s_hat_rms")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let delta_rms = model
+            .kv("loop.delta_rms_match")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let mixer_layers: Vec<usize> = model
             .kv("loop.mixer_layers")
             .and_then(|v| v.as_array())
             .map(|a| a.iter().map(|x| x.as_u64().unwrap_or(0) as usize).collect())
             .unwrap_or_default();
         if hc != 4 || d != 2048 {
-            return Err(Error(format!("loop: adapter is for hc {hc} x D {d}, this engine runs 4 x 2048")));
+            return Err(Error(format!(
+                "loop: adapter is for hc {hc} x D {d}, this engine runs 4 x 2048"
+            )));
         }
         if c0 < 1 || c1 <= c0 || c1 > n_layer {
-            return Err(Error(format!("loop: core [{c0}, {c1}) does not fit {n_layer} layers")));
+            return Err(Error(format!(
+                "loop: core [{c0}, {c1}) does not fit {n_layer} layers"
+            )));
         }
         if !mixer_layers.iter().all(|&l| l >= c0 && l < c1) {
             return Err(Error("loop: a mixer layer is outside the core".into()));
@@ -129,13 +145,17 @@ impl LoopAdapter {
             let dims: Vec<usize> = t.dims.iter().map(|&x| x as usize).collect();
             let check: Vec<Option<usize>> = want.to_vec();
             if dims.len() != check.len() {
-                return Err(Error(format!("loop: {name} rank {} , expected {}", dims.len(), check.len())));
+                return Err(Error(format!(
+                    "loop: {name} rank {} , expected {}",
+                    dims.len(),
+                    check.len()
+                )));
             }
             for (i, (dd, w)) in dims.iter().zip(check.iter()).enumerate() {
-                if let Some(w) = w {
-                    if *dd != *w {
-                        return Err(Error(format!("loop: {name} dim {i} is {dd}, expected {w}")));
-                    }
+                if let Some(w) = w
+                    && *dd != *w
+                {
+                    return Err(Error(format!("loop: {name} dim {i} is {dd}, expected {w}")));
                 }
             }
             let bytes = model.data(t);
@@ -159,10 +179,8 @@ impl LoopAdapter {
         let g_mix_rem = read("workspace_entry.g_mix_rem", &[None, Some(hd)])?;
 
         // slot clamp: idx clamped to [0, min(n - 1, T_max - 2)] (Strata load_v3)
-        let max_slot = if t_max >= 2 { t_max - 2 } else { 0usize };
-        let slot = |idx: usize, n: usize| -> usize {
-            idx.min(n.saturating_sub(1)).min(max_slot)
-        };
+        let max_slot = t_max.saturating_sub(2);
+        let slot = |idx: usize, n: usize| -> usize { idx.min(n.saturating_sub(1)).min(max_slot) };
         // fold(base, pass, rem) for extra pass p: tanh(base + pass[slot(p-1)] + rem[slot(T-1-p)])
         let fold = |base: &[f32], pass: &[f32], rem: &[f32], p: usize, th: bool| -> Vec<f32> {
             let pi = slot(p - 1, pass.len() / hd);
@@ -289,7 +307,8 @@ impl LoopAdapter {
             };
             for i in 0..d {
                 let idx = off + i;
-                h[idx] = anchor[idx] + gs[i] * (ns[idx] * sh - anchor[idx]) + gm[i] * delta[idx] * ds;
+                h[idx] =
+                    anchor[idx] + gs[i] * (ns[idx] * sh - anchor[idx]) + gm[i] * delta[idx] * ds;
             }
         }
     }

@@ -153,7 +153,13 @@ impl StateByteDiff {
 }
 
 fn diff_f32_bytes(a: &[f32], b: &[f32]) -> (usize, usize) {
-    assert_eq!(a.len(), b.len(), "slice length mismatch: {} vs {}", a.len(), b.len());
+    assert_eq!(
+        a.len(),
+        b.len(),
+        "slice length mismatch: {} vs {}",
+        a.len(),
+        b.len()
+    );
     let mut diff = 0usize;
     for (&x, &y) in a.iter().zip(b.iter()) {
         let bx = x.to_le_bytes();
@@ -290,13 +296,13 @@ impl TwoLevelCache {
             .filter(|(s, _)| s.toks.len() < prompt.len() && prompt[..s.toks.len()] == s.toks[..])
             .map(|(s, _)| s.toks.len());
 
-        if let Some(plen) = pinned_len {
-            if best_shelf.map_or(true, |(_, slen)| plen >= slen) {
-                self.clock += 1;
-                let entry = self.pinned.as_mut().unwrap();
-                entry.1 = self.clock;
-                return Some(&entry.0);
-            }
+        if let Some(plen) = pinned_len
+            && best_shelf.is_none_or(|(_, slen)| plen >= slen)
+        {
+            self.clock += 1;
+            let entry = self.pinned.as_mut().unwrap();
+            entry.1 = self.clock;
+            return Some(&entry.0);
         }
         if let Some((i, _)) = best_shelf {
             self.clock += 1;
