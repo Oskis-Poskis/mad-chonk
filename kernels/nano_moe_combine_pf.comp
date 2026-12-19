@@ -1,0 +1,26 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Nano MoE combine for the prefill: o[t][i] = sum_{n < nu} wts[t][n] * ys[map[t * nu + n]][i], where
+// ys is in expert (pair) order and map holds pair_of_slot. Grid [cols / 256, tokens, 1].
+#include "common.glsl"
+layout(local_size_x = 256) in;
+layout(push_constant, scalar) uniform P {
+    F32Buf ys;    // f32[pairs][stride_y] per-expert down projections (expert order)
+    F32Buf wts;   // f32[tokens][nu] routing weights
+    U32Buf map;   // u32[tokens][nu] pair_of_slot
+    F32Buf o;     // out f32[tokens][stride_o]
+    uint cols;
+    uint nu;
+    uint stride_y;
+    uint stride_o;
+} p;
+void main() {
+    uint i = gl_WorkGroupID.x * 256u + gl_LocalInvocationIndex;
+    uint t = gl_WorkGroupID.y;
+    float acc = 0.0;
+    for (uint n = 0u; n < p.nu; n++) {
+        uint q = p.map.v[t * p.nu + n];
+        acc += p.wts.v[t * p.nu + n] * p.ys.v[q * p.stride_y + i];
+    }
+    p.o.v[t * p.stride_o + i] = acc;
+}

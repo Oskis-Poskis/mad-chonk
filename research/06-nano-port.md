@@ -70,3 +70,17 @@ the `load_experts` host-streaming path must carry ~4–6 layers' experts (or bui
 
 `gpu` (Vulkan layer, kernel registry), `quant`, `gguf`, `engine::matvec` + `engine::gemm` (shape-generic),
 `engine::sample`, `server` framework, `template` (minijinja).
+
+## Progress (branch `nano-20261219`)
+
+- N1 (`a9073bd`), N2 (`64cd3a3`): model layer, CPU reference + llama.cpp parity.
+- N3 GPU decode (`0d8b1c6`, parity `d58fc7b`): `nano_e2e` 16/16 argmax, worst KL 3.5e-10; selection path
+  (nkv > 2048) parity `4322b19` (nano_attn_topk sign + placement fixes, KL 5.5e-6 on a 2049-token prompt).
+- N3 tokenizer (`6e4bb45`): tekken-num3 pre-tokenizer (llama.cpp regex engine port) + add_bos; parity on
+  42 cases vs `nano-tok` (`tests/vs_nano.rs`).
+- N3 prefill: `engine::nano::prefill` — `NanoDecoder::prefill(embs, pos0)`, chunks of 256 tokens: f16 GEMMs
+  for dense products, grouped expert GEMMs (512 experts, top-10, latent 768), batched elementwise kernels
+  (`nano_*_b`), per-token GDN/attention kernels on token-major buffers. `tests/nano_prefill.rs`: 21-token
+  prompt KL 1.1e-5 + 4 decode continuation steps match the oracle; 282-token (2 chunks) KL 1.1e-3.
+- TODO: MTP draft (separate GGUF), Mistral-v15 / NemoChonk template (`mistralai-NemoChonk.jinja` in llama.cpp
+  master), server route, host-expert placement + ngram prefetch oracle.

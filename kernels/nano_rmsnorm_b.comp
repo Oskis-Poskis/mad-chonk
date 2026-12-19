@@ -1,0 +1,44 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Nano RMSNorm with gamma over n values, chunk: for every token t,
+//   y[t][i] = x[t][i] / sqrt(mean(x[t]^2) + eps) * gamma[i].
+// One workgroup of 256 threads per token, ceil(n / 256) elements per thread. Grid [tokens, 1, 1].
+#include "common.glsl"
+layout(local_size_x = 256) in;
+layout(push_constant, scalar) uniform P {
+    F32Buf x;      // f32[tokens][stride_x]
+    F32Buf gamma;  // f32[n]
+    F32Buf y;      // out f32[tokens][stride_y]
+    uint n;
+    float eps;
+    uint stride_x;
+    uint stride_y;
+} p;
+shared float red[8];
+float group_sum(float v) {
+    v = subgroupAdd(v);
+    if (subgroupElect()) red[gl_SubgroupID] = v;
+    barrier();
+    float s = 0.0;
+    for (uint i = 0u; i < 8u; i++) s += red[i];
+    barrier();
+    return s;
+}
+void main() {
+    uint t = gl_WorkGroupID.x, i = gl_LocalInvocationIndex;
+    uint xb = t * p.stride_x, yb = t * p.stride_y;
+    float ss = 0.0;
+    float x[12];
+    uint cnt = (p.n + 255u) / 256u;
+    for (uint j = 0u; j < cnt; j++) {
+        uint k = i + 256u * j;
+        float v = k < p.n ? p.x.v[xb + k] : 0.0;
+        x[j] = v;
+        ss += v * v;
+    }
+    float inv = 1.0 / sqrt(group_sum(ss) / float(p.n) + p.eps);
+    for (uint j = 0u; j < cnt; j++) {
+        uint k = i + 256u * j;
+        if (k < p.n) p.y.v[yb + k] = x[j] * inv * p.gamma.v[k];
+    }
+}

@@ -14,6 +14,9 @@ use crate::weights::{DeviceTensor, DeviceWeights};
 use gguf::GgmlType;
 use gpu::{Arena, Args, Buffer, Gpu, Heap, Kernel, Recorder, Result, Staging, kernels};
 
+mod prefill;
+pub use prefill::PF_CHUNK;
+
 pub const E: u32 = 3072;
 pub const HC: u32 = 3;
 pub const DW: u32 = 9216; // 3 * 3072
@@ -615,6 +618,7 @@ pub struct NanoDecoder<'g> {
     step: Buffer,
     cmd: Option<gpu::Commands<'g>>,
     timed: bool,
+    pre: Option<Box<prefill::NanoPrefill<'g>>>,
 }
 
 fn f32_buf(a: &mut Arena, n: u32) -> Result<u64> {
@@ -867,6 +871,7 @@ impl<'g> NanoDecoder<'g> {
             step,
             cmd: None,
             timed,
+            pre: None,
         };
         dec.rerecord()?;
         Ok(dec)
@@ -1399,6 +1404,57 @@ impl<'g> NanoDecoder<'g> {
             self.step.addr + STEP_OUT,
             true,
         );
+    }
+
+    /// Chunked prefill of `embs` (`n * 3072` f32 row-major token embeddings) at positions
+    /// `pos0 .. pos0 + n`, advancing the GDN state and attention caches exactly as `step` would; the
+    /// BAR logits buffer holds the last token's logits afterwards. Chunks of [`PF_CHUNK`] tokens.
+    pub fn prefill(&mut self, embs: &[f32], pos0: u32) -> Result<()> {
+        assert_eq!(
+            embs.len() % E as usize,
+            0,
+            "prefill embeddings must be n * {E}"
+        );
+        let total = embs.len() / E as usize;
+        if total == 0 {
+            return Ok(());
+        }
+        assert!(
+            pos0 as usize + total <= self.ctx as usize,
+            "prefill beyond ctx {}",
+            self.ctx
+        );
+        if self.pre.is_none() {
+            self.pre = Some(Box::new(prefill::NanoPrefill::new(self.gpu, self.ctx)?));
+        }
+        let Self {
+            w,
+            k,
+            attn_cache,
+            gdn_state,
+            logits_buf,
+            eps,
+            pre,
+            ..
+        } = self;
+        let pre = pre.as_mut().unwrap();
+        let mut done = 0usize;
+        while done < total {
+            let n = (total - done).min(PF_CHUNK as usize);
+            let chunk = &embs[done * E as usize..(done + n) * E as usize];
+            pre.record_chunk(
+                w,
+                k,
+                attn_cache,
+                gdn_state,
+                logits_buf.addr,
+                chunk,
+                pos0 + done as u32,
+                *eps,
+            )?;
+            done += n;
+        }
+        Ok(())
     }
 
     /// One decode step: write pos / token / embedding / sampler params to the step buffer, run, read back.

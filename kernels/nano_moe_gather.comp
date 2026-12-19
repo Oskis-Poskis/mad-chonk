@@ -1,0 +1,36 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Nano prefill MoE: the experts' inputs in expert order as f16 tiles. Pair q takes the activations of
+// token slot_of_pair[q] / nu (zeros for padding pairs); layout as pack16:
+// [pair tile of 64][K / 16][pair within 16][16]. Thread = one (pair, group of 16 columns).
+#include "common.glsl"
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+layout(local_size_x = 256) in;
+layout(buffer_reference, scalar, buffer_reference_align = 16) writeonly buffer D128 { uvec4 v[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer XV4 { vec4 v[]; };
+layout(push_constant, scalar) uniform P {
+    uint64_t x;          // f32[tokens][stride]
+    U32Buf slot_of_pair;
+    D128 dst;
+    uint stride;
+    uint pairs;
+    uint kg;             // K / 16
+    uint nu;
+} p;
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    uint q = idx / p.kg, g = idx % p.kg;
+    if (q >= p.pairs) return;
+    uint slot = p.slot_of_pair.v[q];
+    uint e = ((q >> 6) * p.kg + g) * 64u + (q & 63u);
+    uvec4 h0 = uvec4(0u), h1 = uvec4(0u);
+    if (slot != 0xFFFFFFFFu) {
+        uint t = slot / p.nu;
+        XV4 x = XV4(p.x + uint64_t(t) * uint64_t(4u * p.stride));
+        vec4 a = x.v[4u * g], b = x.v[4u * g + 1u], c = x.v[4u * g + 2u], d = x.v[4u * g + 3u];
+        h0 = uvec4(pack_f16v4(a), pack_f16v4(b));
+        h1 = uvec4(pack_f16v4(c), pack_f16v4(d));
+    }
+    p.dst.v[2u * e] = h0;
+    p.dst.v[2u * e + 1u] = h1;
+}

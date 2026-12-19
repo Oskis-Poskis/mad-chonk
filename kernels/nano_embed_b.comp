@@ -1,0 +1,15 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Nano embed, chunk: broadcast the token embeddings e[t][3072] into the three residual streams
+// res[t][s][i] = e[t][i]. Grid [36, tokens, 1] (9216 / 256 per token).
+#include "common.glsl"
+layout(local_size_x = 256) in;
+layout(push_constant, scalar) uniform P {
+    F32Buf e;    // f32[tokens][3072]
+    F32Buf res;  // out f32[tokens][3 * 3072]
+} p;
+void main() {
+    uint k = gl_WorkGroupID.x * 256u + gl_LocalInvocationIndex;
+    uint t = gl_WorkGroupID.y;
+    p.res.v[t * 9216u + k] = p.e.v[t * 3072u + k % 3072u];
+}

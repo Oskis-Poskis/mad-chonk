@@ -1,0 +1,31 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Nano hyper-connection write, chunk: for every token t,
+//   res'[t][s][i] = sum_r mix[r][s] * res[t][r][i] + write[s] * update[t][i].
+// mix is [3,3] stored flat mix[r + 3 * s]. Grid [3, tokens * 12, 1]: (stream s, token * 12 + chunk).
+#include "common.glsl"
+layout(local_size_x = 256) in;
+layout(push_constant, scalar) uniform P {
+    F32Buf res;     // f32[tokens][stride_res] residual streams (in place)
+    F16Buf mix;     // f16[3 * 3] mix[r + 3 * s]
+    F32Buf write;   // f32[3] write weights
+    F32Buf update;  // f32[tokens][stride_upd] mixer outputs
+    uint stride_res;
+    uint stride_upd;
+} p;
+void main() {
+    uint s = gl_WorkGroupID.x, y = gl_WorkGroupID.y;
+    uint t = y / 12u, chunk = y % 12u;
+    uint i = chunk * 256u + gl_LocalInvocationIndex;
+    uint rb = t * p.stride_res;
+    float w = p.write.v[s];
+    float m0 = float(p.mix.v[0 * 3u + s]);
+    float m1 = float(p.mix.v[1 * 3u + s]);
+    float m2 = float(p.mix.v[2 * 3u + s]);
+    float u = p.update.v[t * p.stride_upd + i];
+    float acc = w * u
+        + m0 * p.res.v[rb + i]
+        + m1 * p.res.v[rb + 3072u + i]
+        + m2 * p.res.v[rb + 6144u + i];
+    p.res.v[rb + s * 3072u + i] = acc;
+}
