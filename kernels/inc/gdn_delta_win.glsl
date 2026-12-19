@@ -16,11 +16,11 @@ layout(local_size_x = 128) in;
 layout(buffer_reference, scalar, buffer_reference_align = 16) buffer V4Buf { vec4 v[]; };
 layout(push_constant, scalar) uniform P {
     V4Buf s;        // f32[32 × 128 × 128]
-    U32Buf step;    // u32[2] = columns of the previous window to commit (0..4)
+    U32Buf step;    // u32[2] = columns of the previous window to commit (0..12)
     V4Buf qkv;      // f32[cols][8192] conv output of this window: q | k | v
     F32Buf ba;      // f32[cols][64]
-    V4Buf st_qkv;   // f32[4][8192] conv output of the previous window
-    F32Buf st_ba;   // f32[4][64]
+    V4Buf st_qkv;   // f32[12][8192] conv output of the previous window
+    F32Buf st_ba;   // f32[12][64]
     F32Buf dt_bias; // f32[32]
     F32Buf a;       // f32[32]
     F32Buf o;       // out f32[cols][4096]
@@ -35,9 +35,9 @@ void gate(F32Buf ba, uint col, uint j, out float beta, out float decay) {
 }
 void main() {
     uint j = gl_WorkGroupID.y, h = j % 16u, lane = gl_SubgroupInvocationID;
-    uint n = min(p.step.v[2], 4u);
-    float beta_c[4], decay_c[4], beta_n[4], decay_n[4];
-    vec4 k_c[4], k_n[4], q_n[4];
+    uint n = min(p.step.v[2], 12u);
+    float beta_c[12], decay_c[12], beta_n[12], decay_n[12];
+    vec4 k_c[12], k_n[12], q_n[12];
     for (uint i = 0u; i < n; i++) {
         gate(p.st_ba, i, j, beta_c[i], decay_c[i]);
         k_c[i] = p.st_qkv.v[2048u * i + 512u + h * 32u + lane];

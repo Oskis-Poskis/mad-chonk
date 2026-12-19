@@ -181,6 +181,116 @@ impl SuffixIndex {
         }
         None
     }
+
+    /// Read-only DraftBridge lookup (arXiv:2612.23924): searches for an earlier occurrence of the
+    /// virtual suffix formed by appending unverified MTP draft tokens `extra` to the committed
+    /// sequence `self.toks`, without mutating `self.toks` or polluting `self.maps`.
+    ///
+    /// When `allow_gap` is true and the contiguous match length `exact_k` is below `threshold`,
+    /// verifies whether a small 1-to-2 token edit gap immediately precedes the matched gram with
+    /// at least 4 contiguous pre-edit tokens (`pre_k >= 4`) anchored inside the prompt/history
+    /// (`e < gap_max_e`), enabling single-round re-entry into context copying right after an
+    /// edited symbol or literal while preventing false-positive self-matches during pure generation.
+    pub fn propose_bridged(
+        &mut self,
+        extra: &[u32],
+        max: usize,
+        threshold: usize,
+        allow_gap: bool,
+        gap_max_e: usize,
+    ) -> Option<Proposal> {
+        let n = self.toks.len();
+        let m = extra.len();
+        if m == 0 || n < KMIN + 1 || max == 0 {
+            return None;
+        }
+        // Only index committed grams ending strictly before `n - 1` so every hit has at least one
+        // committed continuation token in `self.toks[e + 1..n]`.
+        self.catch_up(n - 1);
+        let vlen = n + m;
+        let k_hi = KMAX.min(vlen).min(n - 1);
+        let vtok = |idx: usize| -> u32 {
+            if idx < n {
+                self.toks[idx]
+            } else {
+                extra[idx - n]
+            }
+        };
+        const GAPS: [(usize, usize); 6] = [
+            (1, 1),
+            (2, 2),
+            (1, 2),
+            (2, 1),
+            (0, 1),
+            (1, 0),
+        ];
+        // Require at least 4 contiguous pre-edit tokens before a 1-2 token edit gap so random
+        // short phrases in free-form prose/math never trigger false-positive W12 bridges.
+        const GAP_MIN_PRE: usize = 4;
+        let mut best: Option<Proposal> = None;
+        let mut gram = [0u32; KMAX];
+        for k in (KMIN..=k_hi).rev() {
+            let start = vlen - k;
+            for (slot, i) in gram[..k].iter_mut().zip(start..vlen) {
+                *slot = vtok(i);
+            }
+            if let Some(&e) = self.maps[k - KMIN].get(&hash(&gram[..k])) {
+                let e = e as usize;
+                if e + 1 < n && self.toks[e + 1 - k..=e] == gram[..k] {
+                    let mut exact_k = k;
+                    if k == KMAX {
+                        while exact_k < threshold
+                            && exact_k <= e
+                            && exact_k < vlen
+                            && self.toks[e - exact_k] == vtok(vlen - 1 - exact_k)
+                        {
+                            exact_k += 1;
+                        }
+                    }
+                    let mut eff_k = exact_k;
+                    if allow_gap && eff_k < threshold && e < gap_max_e {
+                        for (ge, gv) in GAPS {
+                            if exact_k + ge > e || exact_k + gv >= vlen {
+                                continue;
+                            }
+                            let pe = e - exact_k - ge;
+                            let pv = vlen - 1 - exact_k - gv;
+                            // Strictly earlier position prevents self-alignment on indels.
+                            if pe >= pv {
+                                continue;
+                            }
+                            let mut pre_k = 0usize;
+                            while exact_k + pre_k < threshold
+                                && pre_k <= pe
+                                && pre_k <= pv
+                                && self.toks[pe - pre_k] == vtok(pv - pre_k)
+                            {
+                                pre_k += 1;
+                            }
+                            if pre_k >= GAP_MIN_PRE {
+                                eff_k = eff_k.max(exact_k + pre_k);
+                                if eff_k >= threshold {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    let end = (e + 1 + max).min(n);
+                    let cand = Proposal {
+                        k: eff_k,
+                        tokens: self.toks[e + 1..end].to_vec(),
+                    };
+                    if eff_k >= threshold {
+                        return Some(cand);
+                    }
+                    if best.as_ref().is_none_or(|b| cand.k > b.k) {
+                        best = Some(cand);
+                    }
+                }
+            }
+        }
+        best
+    }
 }
 
 /// Where the next token falls (TODO C4): copies pay off inside tool calls, rarely in thinking.
@@ -201,6 +311,38 @@ impl Region {
     }
 }
 
+
+/// DraftBridge policy (arXiv:2612.23924): extends MTP drafts with a read-only suffix-index
+/// continuation into the remaining columns of the verify window (`MAX_COLS - 1`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BridgePolicy {
+    /// Minimum effective match length per [`Region`] (thinking, answer, tool call); `None` = off.
+    pub min_k: [Option<usize>; 3],
+    /// Minimum extra continuation tokens required to widen an MTP window (`>= 1`).
+    pub min_ext: usize,
+    /// Rounds to pause bridging after a bridged tail gets 0 extra accepted tokens.
+    pub reject_cooldown: u8,
+    /// Allow corroborating borderline MTP drafts past `Depth::verify` when they align with an
+    /// exact context match (`k >= min_k`).
+    pub corroborate: bool,
+    /// Allow gapped 1-to-3 token post-edit anchor verification (`pre_k >= 3`).
+    pub allow_gap: bool,
+}
+
+impl BridgePolicy {
+    /// Default RX 7900 XT tuned DraftBridge policy: off in thinking, `k >= 8` in answer text
+    /// (matching `SuffixPolicy::AUTO`), `k >= 6` in tool calls, requiring at least 3 extra
+    /// continuation tokens so we only pay a wide verify window (`W6..W12`) when the expected
+    /// speedup decisively beats `W4` (`s256x4`) with near-zero spurious triggers on pure prose.
+    pub const DEFAULT: BridgePolicy = BridgePolicy {
+        min_k: [None, Some(8), Some(6)],
+        min_ext: 3,
+        reject_cooldown: 2,
+        corroborate: true,
+        allow_gap: true,
+    };
+}
+
 /// When a suffix proposal replaces the MTP drafts of a round (TODO C4 / K-289).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SuffixPolicy {
@@ -219,6 +361,8 @@ pub struct SuffixPolicy {
     /// Rounds to fall back to MTP after a suffix round with 0 accepted drafts (`0` = stock `sc117`;
     /// `2` in K-289 `hybrid` mode to avoid repeated misses across an edit hunk).
     pub reject_cooldown: u8,
+    /// Optional DraftBridge policy extending MTP drafts via the suffix index (`None` = off).
+    pub bridge: Option<BridgePolicy>,
 }
 
 /// Parsed CLI / `AMD_ENGINE_SUFFIX` specification (K-289).
@@ -284,6 +428,7 @@ impl SuffixPolicy {
             call_depth: None,
             min_draft: 0,
             reject_cooldown: 0,
+            bridge: None,
         }
     }
 
@@ -300,6 +445,7 @@ impl SuffixPolicy {
             call_depth: Some(super::Depth::Margins3(Self::CALL_MARGINS)),
             min_draft: 0,
             reject_cooldown: 0,
+            bridge: None,
         }
     }
 
@@ -315,7 +461,14 @@ impl SuffixPolicy {
             call_depth: Some(super::Depth::Margins3(Self::CALL_MARGINS)),
             min_draft: 3,
             reject_cooldown: 2,
+            bridge: None,
         }
+    }
+
+    /// Enables DraftBridge on top of this suffix policy.
+    pub fn with_bridge(mut self, bridge: BridgePolicy) -> SuffixPolicy {
+        self.bridge = Some(bridge);
+        self
     }
 
     /// Decides whether `p` should replace MTP given window draft capacity `cap` and active cooldown.

@@ -164,7 +164,9 @@ fn cache_append_equals_full() {
                 eog: &eog,
                 tamper: Some(&mut spoil),
                 first_logits: false,
-                prompt_window: true,
+                // MAX_COLS=12 prompt windows use the packed-F16 W5..W12 path, which is not
+                // bit-exact; keep this cache-parity check on the bit-exact W<=4 path.
+                prompt_window: false,
                 prefill: false,
                 ckpt_every: 0,
                 ckpt_gen: 0,

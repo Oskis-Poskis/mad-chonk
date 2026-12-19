@@ -33,6 +33,10 @@ fn window_vs_steps() {
     let n: usize = std::env::var("WIN_N")
         .ok()
         .map_or(2400, |v| v.parse().unwrap());
+    let max_cols: usize = std::env::var("WIN_MAX_COLS")
+        .ok()
+        .map_or(4, |v| v.parse().unwrap());
+    assert!((1..=engine::decode::MAX_COLS).contains(&max_cols));
     let mp = gguf::locate::model_path();
     let w = model::Weights::open(&mp).unwrap();
     let tok = tokenizer::Tokenizer::from_gguf(&w.model).unwrap();
@@ -87,7 +91,7 @@ fn window_vs_steps() {
     };
     let (mut pos, mut windows, mut cols_run, mut rejected, mut empty) =
         (0usize, 0usize, 0usize, 0usize, 0usize);
-    let mut by_cols = [(0usize, 0f64); 4];
+    let mut by_cols = vec![(0usize, 0f64); max_cols];
     let (mut bad, mut plain) = (0usize, 0usize);
     while pos < n {
         // WIN_ONES (debug): only 1-column windows, all accepted
@@ -95,7 +99,7 @@ fn window_vs_steps() {
         let cols = if ones {
             1
         } else {
-            (1 + rnd(4) as usize).min(n - pos)
+            (1 + rnd(max_cols as u32) as usize).min(n - pos)
         };
         // accepted prefix: usually 1..=cols, sometimes nothing
         let acc = if ones {
@@ -173,13 +177,15 @@ fn window_vs_steps() {
         "{n} tokens: {windows} windows, {cols_run} columns, {rejected} rejected ({empty} windows rejected whole), \
          {plain} plain steps in between (flush); positions differing from plain decoding: {bad}"
     );
+    let per_cols: Vec<String> = by_cols
+        .iter()
+        .enumerate()
+        .map(|(i, &(cnt, secs))| format!("{} col {:.2} ms", i + 1, 1e3 * secs / cnt.max(1) as f64))
+        .collect();
     println!(
-        "wall per plain step {:.2} ms (incl. 2 downloads); per window (excl. downloads) 1 col {:.2} ms, 2 col {:.2}, 3 col {:.2}, 4 col {:.2}",
+        "wall per plain step {:.2} ms (incl. 2 downloads); per window (excl. downloads) {}",
         1e3 * t_plain / n as f64,
-        1e3 * by_cols[0].1 / by_cols[0].0.max(1) as f64,
-        1e3 * by_cols[1].1 / by_cols[1].0.max(1) as f64,
-        1e3 * by_cols[2].1 / by_cols[2].0.max(1) as f64,
-        1e3 * by_cols[3].1 / by_cols[3].0.max(1) as f64,
+        per_cols.join(", "),
     );
     dec.destroy();
     dw.free(&g);

@@ -55,6 +55,13 @@ pub struct Stats {
     /// (TODO C3; included in `rounds`, `drafted`, `accepted`).
     pub suffix_rounds: usize,
     pub suffix_accepted: usize,
+    /// Rounds where DraftBridge extended MTP drafts with a suffix-index continuation, and how many
+    /// extra bridged suffix tokens beyond the MTP prefix were accepted.
+    pub bridge_rounds: usize,
+    pub bridge_accepted: usize,
+    /// What the generation has measured of its draft positions' acceptance, and the depth cap it
+    /// follows (only read with an adaptive [`Depth`], where it cannot change the tokens).
+    pub adapt: Ctrl,
     /// Every round and plain step of the generation phase, with [`Config::round_log`] (TODO B6).
     pub log: Vec<RoundLog>,
     /// Where the prompt started (TODO DC2).
@@ -101,6 +108,8 @@ pub enum DraftSource {
     Mtp,
     /// The request-local suffix index (TODO C3).
     Suffix,
+    /// MTP drafts extended into the verify window by DraftBridge (arXiv:2612.23924).
+    Bridge,
 }
 
 impl DraftSource {
@@ -109,6 +118,7 @@ impl DraftSource {
             DraftSource::None => "none",
             DraftSource::Mtp => "mtp",
             DraftSource::Suffix => "suffix",
+            DraftSource::Bridge => "bridge",
         }
     }
 }

@@ -11,7 +11,7 @@ amd-engine-server: Qwen4-35B-A3B (UD-IQ4_XS) on a Radeon RX 7900 XTX behind an O
       [--device INDEX|NAME] [--host-expert-layers N] [--list-devices]
       [--mmproj FILE [--image-min-tokens 1024] [--image-max-tokens 1024] [--vision-reserve 256]]
       [--preload] [--idle-unload SECONDS] [--kv q8|f16] [--spec 2] [--margins 0.5,1[,m3] | --no-margins] [--call-margins 0.5,1,2 | --no-call-margins]
-      [--suffix auto|hybrid[:K]|K | --no-suffix] [--shortlist 40960] [--draft-vocab stock|q4x-pl|FILE] [--prefix-cache-mb 0] [--prefill f16|dense|split]
+      [--suffix auto|hybrid[:K]|K | --no-suffix] [--draft-bridge | --no-draft-bridge] [--shortlist 40960] [--draft-vocab stock|q4x-pl|FILE] [--prefix-cache-mb 0] [--prefill f16|dense|split]
       [--round-log FILE] [--alias NAME] [--temp N] [--top-p N] [--top-k N] [--presence-penalty N]
       [--reasoning-budget N] [--no-tools-note] [--loop-adapter FILE --loop-passes 3]
 
@@ -48,11 +48,15 @@ Requests (both off by default)
 
 Generation (the defaults are the measured configuration)
   --kv q8|f16          format of the K/V cache (q8 above a context of 65536, f16 at 65536)
-  --spec N             draft tokens per round, 0 to 3 (2)
+  --spec N             draft tokens per round, 0 to 11 (2)
+  --spec-adaptive      cap each MTP draft position by its measured EMA acceptance, probing to recover
+                       (100% lossless; cannot change produced tokens, only reduces wasted drafts)
   --margins A,B[,C]    acceptance margins of the drafts (0.5,1); --no-margins: none
   --call-margins A,B,C inside tool calls: 3 MTP drafts verified by these margins (0.5,1,2 with --suffix
                        auto); --no-call-margins: the --spec / --margins policy there too
   --suffix SPEC        prompt copying: auto, hybrid[:K] (long match + cooldown), K >= 3, or off
+  --draft-bridge       extend MTP drafts via the suffix index into the verify window (arXiv:2612.23924; 100% lossless)
+  --no-draft-bridge    disable DraftBridge even when AMD_ENGINE_DRAFT_BRIDGE=1
   --shortlist N        size of the draft vocabulary (40960)
   --draft-vocab SPEC   draft shortlist source: stock (default), q4x-pl, or .u32 file
   --prefix-cache-mb N  two-level VRAM+RAM prefix cache budget in MiB with system+tools pinning (0 = off)
@@ -71,7 +75,9 @@ Environment
   AMD_ENGINE_LOOP      looped adapter GGUF (see --loop-adapter); AMD_ENGINE_LOOP_PASSES: its passes
   AMD_ENGINE_DRAFT_VOCAB  draft shortlist source (see --draft-vocab; unset = stock)
   AMD_ENGINE_SUFFIX    default when --suffix and --no-suffix are absent (auto)
+  AMD_ENGINE_DRAFT_BRIDGE  1 = enable --draft-bridge MTP-to-suffix bridging (default off)
   AMD_ENGINE_ADAPT_MTP 1 = shorten gated MTP3 on low first-draft acceptance (default off)
+  AMD_ENGINE_SPEC_ADAPTIVE  1 = enable --spec-adaptive online EMA depth cap (default off)
   AMD_ENGINE_CKPT_EVERY  prompt checkpoint interval in tokens (default 2048; CKPT_EVERY alias)
   AMD_ENGINE_PLE_CACHE 1 = thread-local direct-mapped PLE row cache (opt-in; default off)
   AMD_ENGINE_PREFIX_CACHE_MB  L2 host-RAM prefix cache budget in MiB (see --prefix-cache-mb; 0 = off)
@@ -119,12 +125,15 @@ const VALUES: [&str; 29] = [
     "--loop-passes",
 ];
 /// Options without one.
-const FLAGS: [&str; 6] = [
+const FLAGS: [&str; 9] = [
     "--no-tools-note",
     "--no-margins",
     "--no-suffix",
-    "--preload",
     "--no-call-margins",
+    "--spec-adaptive",
+    "--draft-bridge",
+    "--no-draft-bridge",
+    "--preload",
     "--list-devices",
 ];
 

@@ -250,3 +250,104 @@ fn rollback_two_marks() {
         assert!(SuffixSpec::parse("hybrid:2").is_err());
         assert!(SuffixSpec::parse("bad").is_err());
     }
+
+#[test]
+fn bridged_contiguous_and_no_mutation() {
+    let mut s = SuffixIndex::default();
+    // Original passage: 100..120, followed by separator, then first 5 tokens committed
+    let passage: Vec<u32> = (100..120).collect();
+    let mut seq = passage.clone();
+    seq.extend([999, 998, 997]);
+    seq.extend(&passage[..5]); // only 5 tokens committed -> below AUTO k=8
+    s.feed(&seq);
+    let len_before = s.len();
+    assert_eq!(s.propose_until(8, 8).unwrap().k, 5);
+
+    // MTP predicts the next 3 tokens [105, 106, 107]: contiguous match reaches k=8 and extends!
+    let p = s
+        .propose_bridged(&[105, 106, 107], 8, 8, false, s.len())
+        .expect("contiguous bridge across committed+draft boundary");
+    assert_eq!(p.k, 8);
+    assert_eq!(p.tokens, vec![108, 109, 110, 111, 112, 113, 114, 115]);
+    // Index must NOT have been mutated with unverified draft tokens
+    assert_eq!(s.len(), len_before);
+    assert_eq!(s.tokens(), seq.as_slice());
+
+    // Match extending beyond KMAX=8 up to threshold=10
+    let mut s2 = SuffixIndex::default();
+    let mut seq2 = passage.clone();
+    seq2.extend([999, 998, 997]);
+    seq2.extend(&passage[..7]);
+    s2.feed(&seq2);
+    let p2 = s2
+        .propose_bridged(&[107, 108, 109], 5, 10, false, s2.len())
+        .expect("bridge past KMAX");
+    assert_eq!(p2.k, 10);
+    assert_eq!(p2.tokens, vec![110, 111, 112, 113, 114]);
+}
+
+#[test]
+fn bridged_post_edit_gap_and_no_self_alignment() {
+    let mut s = SuffixIndex::default();
+    // Original code (prompt len = 14): [10, 11, 12, 13, 50, 20, 21, 22, 23, 24, 25, 26, 900, 901]
+    // Output replaces 50 -> 77 (1-token rename) and MTP predicts [20, 21, 22]
+    s.feed(&[
+        10, 11, 12, 13, 50, 20, 21, 22, 23, 24, 25, 26, // original (indices 0..12)
+        900, 901, // separator (prompt ends at 14)
+        10, 11, 12, 13, 77, // edited prefix committed
+    ]);
+    // Without gap, only the 3-gram [20, 21, 22] matches -> k=3
+    let p_nogap = s
+        .propose_bridged(&[20, 21, 22], 4, 7, false, 14)
+        .expect("3-gram match");
+    assert_eq!(p_nogap.k, 3);
+    // With gap enabled (anchored inside prompt 0..14), pre-edit [10, 11, 12, 13] adds pre_k=4 -> eff_k=7!
+    let p_gap = s
+        .propose_bridged(&[20, 21, 22], 4, 7, true, 14)
+        .expect("gapped post-edit bridge");
+    assert_eq!(p_gap.k, 7);
+    assert_eq!(p_gap.tokens, vec![23, 24, 25, 26]);
+    // When the earlier occurrence is outside the prompt (e >= gap_max_e), gapped match stays disabled!
+    let p_gen_only = s
+        .propose_bridged(&[20, 21, 22], 4, 7, true, 5)
+        .expect("3-gram outside prompt gap bound");
+    assert_eq!(p_gen_only.k, 3, "gapped match must only anchor inside prompt (e < gap_max_e)");
+
+    // Only 3 pre-edit tokens before gap must NOT trigger (requires GAP_MIN_PRE = 4)
+    let mut s_short_pre = SuffixIndex::default();
+    s_short_pre.feed(&[
+        11, 12, 13, 50, 20, 21, 22, 23, 24, 25, 26, // only 3 pre-edit tokens
+        900, 901,
+        11, 12, 13, 77,
+    ]);
+    let p_short = s_short_pre
+        .propose_bridged(&[20, 21, 22], 4, 7, true, 13)
+        .expect("bare 3-gram without 4-token pre-edit anchor");
+    assert_eq!(p_short.k, 3);
+
+    // Unrelated 3-gram without pre-edit anchor must NOT get boosted
+    let mut s_noise = SuffixIndex::default();
+    s_noise.feed(&[
+        10, 11, 12, 13, 50, 20, 21, 22, 23, 24, 25, 26, // original
+        900, 901, 902, 903, 904, 905, // unrelated context
+    ]);
+    let p_noise = s_noise
+        .propose_bridged(&[20, 21, 22], 4, 7, true, 14)
+        .expect("bare 3-gram");
+    assert_eq!(p_noise.k, 3, "no pre-edit anchor must stay k=3");
+
+    // Guard against indel self-alignment when e is right next to the tail
+    let mut s_self = SuffixIndex::default();
+    s_self.feed(&[1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    assert_eq!(s_self.propose_bridged(&[9], 4, 7, true, 9), None);
+    // Repeated short tail at end: [5, 5, 5, 5] + [5] -> only 1 committed token after e=2
+    let mut s_rep = SuffixIndex::default();
+    s_rep.feed(&[1, 2, 3, 4, 5, 6, 7, 20, 21, 22, 99]);
+    // Only one occurrence of [20, 21, 22], at e=9 (end=10 -> token [99]);
+    // gv=1 would align pv with pe if pe < pv guard were missing!
+    let p_self = s_rep.propose_bridged(&[20, 21, 22], 4, 7, true, 11);
+    assert!(
+        p_self.as_ref().is_none_or(|p| p.k == 3),
+        "must never self-align pre-gap tokens: got {p_self:?}"
+    );
+}
