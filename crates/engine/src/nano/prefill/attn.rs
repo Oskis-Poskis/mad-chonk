@@ -15,13 +15,14 @@ impl NanoPrefill<'_> {
         pos0: u32,
     ) {
         let b = self.b;
-        self.dense(r, &a.q, E, NH * HD, b.cur, E, n, b.aq, NH * HD);
-        self.dense(r, &a.k, E, HD, b.cur, E, n, b.ak, HD);
-        self.dense(r, &a.v, E, HD, b.cur, E, n, b.av, HD);
-        self.dense(r, &a.idx_k, E, IHD, b.cur, E, n, b.aik, IHD);
-        self.dense(r, &a.idx_q_b, E, IH * IHD, b.cur, E, n, b.aiqb, IH * IHD);
+        self.pack_act(r, b.cur, E, E, n);
+        self.dense_packed(r, &a.q, E, NH * HD, n, b.aq, NH * HD);
+        self.dense_packed(r, &a.k, E, HD, n, b.ak, HD);
+        self.dense_packed(r, &a.v, E, HD, n, b.av, HD);
+        self.dense_packed(r, &a.idx_k, E, IHD, n, b.aik, IHD);
+        self.dense_packed(r, &a.idx_q_b, E, IH * IHD, n, b.aiqb, IH * IHD);
         // indexer.proj has 4 rows; its GEMM pads to 64 rows (row stride 64, first 4 used)
-        self.dense(r, &a.idx_proj, E, IH, b.cur, E, n, b.awp, 64);
+        self.dense_packed(r, &a.idx_proj, E, IH, n, b.awp, 64);
         r.barrier();
         let scale = 1.0 / (IH as f32 * IHD as f32).sqrt();
         let kq = 1.0 / (HD as f32).sqrt();
@@ -74,10 +75,10 @@ impl NanoPrefill<'_> {
             },
         );
         r.barrier();
-        // fused sparse attention + online-softmax combine, one workgroup per (head, token)
+        // fused sparse attention + online-softmax combine, 8 q heads per workgroup
         r.dispatch(
             &self.attn_sparse_b,
-            [NH, n, 1],
+            [NH / 8, n, 1],
             &AttnSparseBArgs {
                 sel: b.sel,
                 nsel: b.nsel,

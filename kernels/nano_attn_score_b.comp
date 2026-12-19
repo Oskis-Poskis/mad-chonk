@@ -2,8 +2,9 @@
 #extension GL_GOOGLE_include_directive : require
 // Nano indexer scores, batched: score[t][ik] = scale * sum_h max(iq[t][h] . ikc[ik], 0), ik <= pos (causal),
 // -inf beyond. iq is f32[n][512] (4 LN'd heads, in aiqb), ikc is f16 [ctx][128], scale = 1/sqrt(4*128).
-// Grid [ceil((pos0+n)/256), n, 1], one token per thread (y), one ik per thread (x). pos = step.v[t].
-// score row stride = nkv (= ctx).
+// Grid [ceil((pos0+n)/256), n, 1], one token per workgroup (y) and one ik per thread (x). iq is staged
+// in shared memory once per workgroup; each thread reads its ikc row once and computes the 4 head dots
+// together (4 independent accumulators). score row stride = nkv (= ctx).
 #include "common.glsl"
 layout(local_size_x = 256) in;
 layout(push_constant, scalar) uniform P {
@@ -15,22 +16,32 @@ layout(push_constant, scalar) uniform P {
     float scale;
     uint nkv;     // score row length (= ctx)
 } p;
+shared float sq[512];
+shared float sw[4];
 void main() {
-    uint t = gl_WorkGroupID.y, ik = gl_WorkGroupID.x * 256u + gl_LocalInvocationIndex;
+    uint t = gl_WorkGroupID.y, lid = gl_LocalInvocationIndex;
+    uint ik = gl_WorkGroupID.x * 256u + lid;
+    uint qb = t * 512u, wb = t * 64u;
+    sq[lid] = p.iq.v[qb + lid];
+    sq[lid + 256u] = p.iq.v[qb + lid + 256u];
+    if (lid < 4u) sw[lid] = p.wproj.v[wb + lid] * p.scale;
+    barrier();
     if (ik >= p.nkv) return;
     uint pos = p.step.v[t];
     if (ik > pos) {
         p.score.v[t * p.nkv + ik] = -1.0 / 0.0;
         return;
     }
-    uint qb = t * 512u, wb = t * 64u;
-    float s = 0.0;
-    for (uint h = 0u; h < 4u; h++) {
-        float d = 0.0;
-        for (uint i = 0u; i < 128u; i++) {
-            d += p.iq.v[qb + h * 128u + i] * float(p.ikc.v[ik * 128u + i]);
-        }
-        s += max(d, 0.0) * p.wproj.v[wb + h];
+    uint ib = ik * 128u;
+    float d0 = 0.0, d1 = 0.0, d2 = 0.0, d3 = 0.0;
+    for (uint i = 0u; i < 128u; i++) {
+        float kv = float(p.ikc.v[ib + i]);
+        d0 += sq[i] * kv;
+        d1 += sq[i + 128u] * kv;
+        d2 += sq[i + 256u] * kv;
+        d3 += sq[i + 384u] * kv;
     }
-    p.score.v[t * p.nkv + ik] = s * p.scale;
+    float s = max(d0, 0.0) * sw[0] + max(d1, 0.0) * sw[1]
+            + max(d2, 0.0) * sw[2] + max(d3, 0.0) * sw[3];
+    p.score.v[t * p.nkv + ik] = s;
 }

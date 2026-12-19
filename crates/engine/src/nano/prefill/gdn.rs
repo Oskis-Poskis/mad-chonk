@@ -19,23 +19,23 @@ impl NanoPrefill<'_> {
         let b = self.b;
         let nk = GDN_H * GDN_D * GDN_R;
         let nv = GDN_H * GDN_V;
-        // q | k | v projections into one token-major qkv buffer (row stride GDN_CH floats)
-        self.dense(r, &g.q, E, E, b.cur, E, n, b.qkv, GDN_CH);
-        self.dense(r, &g.k, E, nk, b.cur, E, n, b.qkv + E as u64 * 4, GDN_CH);
-        self.dense(
+        // q | k | v projections into one token-major qkv buffer (row stride GDN_CH floats); all use
+        // the same packed activation row of cur
+        self.pack_act(r, b.cur, E, E, n);
+        self.dense_packed(r, &g.q, E, E, n, b.qkv, GDN_CH);
+        self.dense_packed(r, &g.k, E, nk, n, b.qkv + E as u64 * 4, GDN_CH);
+        self.dense_packed(
             r,
             &g.v,
             E,
             GDN_H * GDN_V * GDN_R,
-            b.cur,
-            E,
             n,
             b.qkv + (E + nk) as u64 * 4,
             GDN_CH,
         );
-        self.dense(r, &g.beta, E, GDN_R * GDN_H, b.cur, E, n, b.gbeta, 128);
-        self.dense(r, &g.alpha, E, GDN_H, b.cur, E, n, b.galpha, 64);
-        self.dense(r, &g.gate, E, nv, b.cur, E, n, b.gor, nv);
+        self.dense_packed(r, &g.beta, E, GDN_R * GDN_H, n, b.gbeta, 128);
+        self.dense_packed(r, &g.alpha, E, GDN_H, n, b.galpha, 64);
+        self.dense_packed(r, &g.gate, E, nv, n, b.gor, nv);
         r.barrier();
         // causal conv + silu over the chunk, then refresh the ring with the last min(n, 4) tokens
         r.dispatch(
@@ -77,7 +77,7 @@ impl NanoPrefill<'_> {
         // delta rule, persistent over the chunk (state in registers, one dispatch)
         r.dispatch(
             &self.gdn_delta_b,
-            [4, GDN_H, 1],
+            [16, GDN_H, 1],
             &GdnDeltaBArgs {
                 s: st.s,
                 qn: b.qn,

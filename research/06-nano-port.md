@@ -88,6 +88,13 @@ the `load_experts` host-streaming path must carry ~4–6 layers' experts (or bui
   free after prefill) or 1575 tok/s with host layers 10 at ctx 65536 (1.0 GiB free); 8 host layers does
   not leave room for the decoder allocations. KV cache is already in VRAM (`Heap::Device`, ~10,240 B/token
   across the 8 attention layers: 320 MiB at 32k ctx, 640 MiB at 64k).
+- N3 prefill tuning (on top of `5265fbd`): sparse attention fused kernel with 8 q heads per workgroup
+  (`nano_attn_sparse_h8.comp`, one KV read per group; 176 → 38 ms/chunk), indexer score rewritten with
+  shared iq staging and 4 head dots per thread (57 → 24 ms), GDN delta persistent at 2 rows/wave
+  (64 → 35 ms), activations packed once per projection group (`pack_act`/`dense_packed`), expert GEMM
+  AHEAD=4 (`&[0,4,0]`), dense GEMM AHEAD=4. Warm 5406-token prompt: 3337 → 2408 ms, 1620 → 2245 tok/s
+  (`--host-expert-layers 9 --ctx 32768`); cold-first-request 2417 ms (2236 tok/s) with no lazy pipeline
+  compile penalty. Parity unchanged: 21-token KL 8.66e-5, snapshot restore bit-identical, 2-chunk KL 1.57e-3.
 - N3 MTP draft: `matvec` MXFP4 (`mv_mxfp4.comp`, `inc/unit_mxfp4.glsl`, unit = 128 weights = 68 B) and
   `engine::nano::NanoMtpDecoder` (block 40 of the separate GGUF, reuses the attention/MoE/norm kernels).
   `tests/nano_mtp.rs`: catch-up pairing parity vs `reference::nano::forward_mtp` — worst KL 1.5e-10,

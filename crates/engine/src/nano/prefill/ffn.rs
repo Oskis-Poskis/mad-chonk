@@ -47,8 +47,9 @@ impl NanoPrefill<'_> {
         let pairs = pairs_bound(n);
         let items = max_items();
         // router logits and latent (both from the ffn-pre-exp shortcut)
-        self.dense(r, &m.router, E, NE, b.shortcut, E, n, b.mlogits, NE);
-        self.dense(r, &m.latent_down, E, LAT, b.shortcut, E, n, b.mlat, LAT);
+        self.pack_act(r, b.shortcut, E, E, n);
+        self.dense_packed(r, &m.router, E, NE, n, b.mlogits, NE);
+        self.dense_packed(r, &m.latent_down, E, LAT, n, b.mlat, LAT);
         r.barrier();
         r.dispatch(
             &self.route_b,

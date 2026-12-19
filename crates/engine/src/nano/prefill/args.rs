@@ -284,7 +284,7 @@ pub(super) fn exp_kernels(gpu: &Gpu) -> Result<Vec<(GgmlType, Kernel)>> {
             kernels::GEMM_EXP_IQ2_XXS,
         ),
     ] {
-        exp.push((ty, gpu.kernel(name, spv, 32, &[0, 1, 0])?));
+        exp.push((ty, gpu.kernel(name, spv, 32, &[0, 4, 0])?));
     }
     Ok(exp)
 }

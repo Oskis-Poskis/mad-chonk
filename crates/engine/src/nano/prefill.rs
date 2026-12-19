@@ -56,6 +56,10 @@ pub(super) struct NanoPrefill<'g> {
 impl<'g> NanoPrefill<'g> {
     pub(super) fn new(gpu: &'g Gpu, ctx: u32) -> Result<NanoPrefill<'g>> {
         let gemm = Gemm::new(gpu, false)?;
+        gemm.form.set(crate::gemm::Form {
+            ahead: 4,
+            ..Default::default()
+        });
         let t = PF_CHUNK as u64;
         let (offs, total) =
             layout::layout(&gemm, PF_CHUNK, ctx, max_slots(), max_pairs(), max_items());
@@ -88,8 +92,8 @@ impl<'g> NanoPrefill<'g> {
             attn_score_b: gpu.kernel("nano_attn_score_b", kernels::NANO_ATTN_SCORE_B, 32, &[])?,
             attn_topk_b: gpu.kernel("nano_attn_topk_b", kernels::NANO_ATTN_TOPK_B, 32, &[])?,
             attn_sparse_b: gpu.kernel(
-                "nano_attn_sparse_b",
-                kernels::NANO_ATTN_SPARSE_B,
+                "nano_attn_sparse_h8",
+                kernels::NANO_ATTN_SPARSE_H8,
                 32,
                 &[],
             )?,
@@ -123,6 +127,31 @@ impl<'g> NanoPrefill<'g> {
     ) {
         self.gemm.record_decode(r, m.ty, m.addr, k, rows, self.b.wd);
         self.gemm.record_pack(r, x, x_stride, k, n, self.b.x16, 0);
+        r.barrier();
+        self.gemm
+            .record_mul(r, self.b.wd, rows, k, self.b.x16, 0, n, c, c_stride);
+        r.barrier();
+    }
+
+    /// Packs the activation rows shared by a group of dense products into the f16 tiles once
+    /// (a following [`NanoPrefill::dense_packed`] decodes each weight matrix and multiplies them).
+    fn pack_act(&self, r: &mut Recorder<'_>, x: u64, x_stride: u32, k: u32, n: u32) {
+        self.gemm.record_pack(r, x, x_stride, k, n, self.b.x16, 0);
+    }
+
+    /// Dense product using the already packed activation tiles (same `k`), without repacking.
+    #[allow(clippy::too_many_arguments)]
+    fn dense_packed(
+        &self,
+        r: &mut Recorder<'_>,
+        m: &Mat,
+        k: u32,
+        rows: u32,
+        n: u32,
+        c: u64,
+        c_stride: u32,
+    ) {
+        self.gemm.record_decode(r, m.ty, m.addr, k, rows, self.b.wd);
         r.barrier();
         self.gemm
             .record_mul(r, self.b.wd, rows, k, self.b.x16, 0, n, c, c_stride);

@@ -1,0 +1,131 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Nano sparse attention, batched + fused sparse/combine, 8 q heads per workgroup so the shared KV
+// cache (16:1 GQA, NoPE, kq_scale = 1/16) is read once for eight heads. Grid [NH / 8, n, 1], 256
+// threads: x = head group (8 heads), y = token. Selected tokens (sel[t][0..nsel[t]], ascending) are
+// split over chunks of 64; online softmax merges the chunks into o[t][h][dim].
+// Score phase: 64 tokens x 4 lanes; each lane reads 64 dims of k once and dots them with the 8 q
+// heads staged transposed in shared memory. Softmax: each thread holds two (head, token-in-chunk)
+// pairs (head i/64 and head i/64 + 4); the two subgroups of each head combine max/sum. Value phase:
+// thread i owns output dim i for all 8 heads, reads v[tok][i] once and updates 8 accumulators.
+#include "common.glsl"
+#extension GL_KHR_shader_subgroup_shuffle : require
+layout(local_size_x = 256) in;
+layout(push_constant, scalar) uniform P {
+    U32Buf sel;  // u32[n][2048] selected token indices, ascending, token-major
+    U32Buf nsel; // u32[n] number selected
+    F32Buf q;    // f32[n][4096] queries (NoPE), token-major
+    F16Buf kc;   // f16 [ctx][256] k cache
+    F16Buf vc;   // f16 [ctx][256] v cache
+    F32Buf o;    // out f32[n][4096], token-major
+    float scale; // kq_scale
+    uint nch;    // = 32
+} p;
+shared float sq[8 * 256];
+shared float sl[8 * 64];
+shared float el[8 * 64];
+shared float red[16];
+shared float redl[16];
+void main() {
+    uint g = gl_WorkGroupID.x, t = gl_WorkGroupID.y, i = gl_LocalInvocationIndex;
+    uint h0 = g * 8u;
+    uint n = p.nsel.v[t];
+    uint qb = t * 4096u, sb = t * 2048u;
+    // stage the 8 q heads transposed: sq[h * 256 + j * 4 + lane4] = q[h][lane4 * 64 + j]
+    [[unroll]] for (uint hh = 0u; hh < 8u; hh++) {
+        sq[hh * 256u + (i & 63u) * 4u + (i >> 6u)] =
+            p.q.v[qb + (h0 + hh) * 256u + i];
+    }
+    barrier();
+    uint t4 = i >> 2u, lane4 = i & 3u;
+    uint d0 = lane4 * 64u;
+    uint head = i >> 6u, jj = i & 63u;
+    float m[8], l[8], acc[8];
+    [[unroll]] for (uint hh = 0u; hh < 8u; hh++) {
+        m[hh] = -1.0 / 0.0;
+        l[hh] = 0.0;
+        acc[hh] = 0.0;
+    }
+    for (uint c = 0u; c < p.nch; c++) {
+        uint base = c * 64u;
+        if (base >= n) break;
+        // phase 1: scores of the chunk's 64 tokens for the 8 heads
+        float d[8];
+        [[unroll]] for (uint hh = 0u; hh < 8u; hh++) d[hh] = 0.0;
+        if (base + t4 < n) {
+            uint tok = p.sel.v[sb + base + t4];
+            uint kb = tok * 256u + d0;
+            for (uint j = 0u; j < 64u; j++) {
+                float kv = float(p.kc.v[kb + j]);
+                uint sj = j * 4u + lane4;
+                [[unroll]] for (uint hh = 0u; hh < 8u; hh++)
+                    d[hh] += sq[hh * 256u + sj] * kv;
+            }
+        }
+        [[unroll]] for (uint hh = 0u; hh < 8u; hh++) {
+            d[hh] += subgroupShuffleXor(d[hh], 1u);
+            d[hh] += subgroupShuffleXor(d[hh], 2u);
+        }
+        if (lane4 == 0u) {
+            bool ok = base + t4 < n;
+            [[unroll]] for (uint hh = 0u; hh < 8u; hh++)
+                sl[hh * 64u + t4] = ok ? d[hh] * p.scale : -1.0 / 0.0;
+        }
+        barrier();
+        // phase 2: chunk max + exp per head; thread i handles head and head + 4 at token jj
+        float sv0 = sl[head * 64u + jj];
+        float sv1 = sl[(head + 4u) * 64u + jj];
+        float wm0 = subgroupMax(sv0), wm1 = subgroupMax(sv1);
+        if (gl_SubgroupInvocationID == 0u) {
+            red[gl_SubgroupID] = wm0;
+            red[8u + gl_SubgroupID] = wm1;
+        }
+        barrier();
+        float mx0 = max(red[2u * head], red[2u * head + 1u]);
+        float mx1 = max(red[8u + 2u * head], red[8u + 2u * head + 1u]);
+        if (mx0 == -1.0 / 0.0) mx0 = 0.0;
+        if (mx1 == -1.0 / 0.0) mx1 = 0.0;
+        float ee0 = exp(sv0 - mx0), ee1 = exp(sv1 - mx1);
+        el[head * 64u + jj] = ee0;
+        el[(head + 4u) * 64u + jj] = ee1;
+        float wl0 = subgroupAdd(ee0), wl1 = subgroupAdd(ee1);
+        if (gl_SubgroupInvocationID == 0u) {
+            redl[gl_SubgroupID] = wl0;
+            redl[8u + gl_SubgroupID] = wl1;
+        }
+        barrier();
+        float so[8], sc[8];
+        [[unroll]] for (uint hh = 0u; hh < 4u; hh++) {
+            float mx = max(red[2u * hh], red[2u * hh + 1u]);
+            if (mx == -1.0 / 0.0) mx = 0.0;
+            float lc = redl[2u * hh] + redl[2u * hh + 1u];
+            float nm = max(m[hh], mx);
+            so[hh] = exp(m[hh] - nm);
+            sc[hh] = exp(mx - nm);
+            l[hh] = l[hh] * so[hh] + lc * sc[hh];
+            m[hh] = nm;
+            float mx4 = max(red[8u + 2u * hh], red[8u + 2u * hh + 1u]);
+            if (mx4 == -1.0 / 0.0) mx4 = 0.0;
+            float lc4 = redl[8u + 2u * hh] + redl[8u + 2u * hh + 1u];
+            float nm4 = max(m[hh + 4u], mx4);
+            so[hh + 4u] = exp(m[hh + 4u] - nm4);
+            sc[hh + 4u] = exp(mx4 - nm4);
+            l[hh + 4u] = l[hh + 4u] * so[hh + 4u] + lc4 * sc[hh + 4u];
+            m[hh + 4u] = nm4;
+        }
+        // phase 3: thread i owns dim i for the 8 heads; v is loaded once per selected token
+        uint cnt = min(64u, n - base);
+        float ac[8];
+        [[unroll]] for (uint hh = 0u; hh < 8u; hh++) ac[hh] = 0.0;
+        for (uint j = 0u; j < cnt; j++) {
+            uint tok = p.sel.v[sb + base + j];
+            float vv = float(p.vc.v[tok * 256u + i]);
+            [[unroll]] for (uint hh = 0u; hh < 8u; hh++)
+                ac[hh] += el[hh * 64u + j] * vv;
+        }
+        [[unroll]] for (uint hh = 0u; hh < 8u; hh++)
+            acc[hh] = acc[hh] * so[hh] + ac[hh] * sc[hh];
+    }
+    [[unroll]] for (uint hh = 0u; hh < 8u; hh++)
+        p.o.v[qb + (h0 + hh) * 256u + i] = acc[hh] / l[hh];
+}

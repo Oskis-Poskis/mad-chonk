@@ -1,8 +1,8 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
-// Nano GDN delta rule, persistent over a chunk of n tokens, three householder steps per token, state in
-// registers. Grid [4, 24, 1]: y = head h, x = block of 32 rows. 128 threads = 4 waves x 8 rows. State
-// S_h[i][r] (128 x 128) loaded once into 8 vec4 registers per thread, stored once at the end.
+// Nano GDN delta rule, persistent over a chunk of n tokens, three householder steps per token.
+// Grid [16, 24, 1]: y = head h, x = block of 8 rows; 128 threads = 4 waves x 2 rows, state in
+// registers (2 rows x 1 vec4). Four times the workgroups of the 8-row version, for occupancy.
 //   gate = softplus(alpha[t][h] + dt_bias[h]) * a[h];  decay = exp(gate) on step 0, else 1
 //   beta = sigmoid(beta_raw[t][r * 24 + h])
 //   s = decay * S_r;  d = (v_r - s.k) * beta;  S_r = s + k d;  on step 2: o[t][r] = (S_r . q) / sqrt(128)
@@ -22,12 +22,12 @@ layout(push_constant, scalar) uniform P {
     F32Buf o;     // out f32[n][24 * 64], token-major
     uint n;       // tokens in the chunk
 } p;
+const uint R = 2u;
 void main() {
     uint h = gl_WorkGroupID.y, lane = gl_SubgroupInvocationID;
-    uint r0 = gl_WorkGroupID.x * 32u + gl_SubgroupID * 8u;
-    // load state into registers
-    vec4 s[8];
-    [[unroll]] for (uint rr = 0u; rr < 8u; rr++) {
+    uint r0 = gl_WorkGroupID.x * 8u + gl_SubgroupID * R;
+    vec4 s[R];
+    [[unroll]] for (uint rr = 0u; rr < R; rr++) {
         s[rr] = p.s.v[(h * 128u + r0 + rr) * 32u + lane];
     }
     for (uint t = 0u; t < p.n; t++) {
@@ -44,7 +44,7 @@ void main() {
             float decay = step == 0u ? decay0 : 1.0;
             float beta = 1.0 / (1.0 + exp(-p.beta.v[bb + step * 24u + h]));
             vec4 k = p.kn.v[kb + (step * 24u + h) * 32u + lane];
-            [[unroll]] for (uint rr = 0u; rr < 8u; rr++) {
+            [[unroll]] for (uint rr = 0u; rr < R; rr++) {
                 uint r = r0 + rr;
                 vec4 sv = s[rr] * decay;
                 float kv = subgroupAdd(dot(sv, k));
@@ -59,8 +59,7 @@ void main() {
             }
         }
     }
-    // store state once
-    [[unroll]] for (uint rr = 0u; rr < 8u; rr++) {
+    [[unroll]] for (uint rr = 0u; rr < R; rr++) {
         p.s.v[(h * 128u + r0 + rr) * 32u + lane] = s[rr];
     }
 }
