@@ -1,0 +1,64 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Nano attention prep, batched: LN the indexer keys into the cache, write k / v to the cache as f16, LN
+// the indexer queries per head (in place into the aiqb row). Grid [7, n, 1], 256 threads:
+//   0..3 indexer q head hh: LN iqf[t][hh * 128 ..] in place -> aiqb[t][hh * 128 ..]
+//   4     k: kc[pos] = f16(kf[t])      5  v: vc[pos] = f16(vf[t])
+//   6     indexer k: ikc[pos] = f16(LN(kraw[t], eps 1e-6, knw, knb))
+// pos = step.v[t]. kf/vf row stride 256, kraw 128, iqf/aiqb 512.
+#include "common.glsl"
+layout(local_size_x = 256) in;
+layout(push_constant, scalar) uniform P {
+    U32Buf step; // u32[n] positions
+    F32Buf kf;   // f32[n][256] k projection
+    F32Buf vf;   // f32[n][256] v projection
+    F32Buf kraw; // f32[n][128] indexer key projection
+    F32Buf iqf;  // f32[n][512] indexer query projection (4 heads x 128), LN'd in place
+    F32Buf knw;  // f32[128] indexer k norm weight
+    F32Buf knb;  // f32[128] indexer k norm bias
+    F32Buf qnw;  // f32[3072] indexer q norm weight (first 128 used per head)
+    F32Buf qnb;  // f32[3072] indexer q norm bias (first 128 used per head)
+    F16Buf kc;   // f16 [ctx][256] k cache
+    F16Buf vc;   // f16 [ctx][256] v cache
+    F16Buf ikc;  // f16 [ctx][128] indexer key cache
+} p;
+shared float red[8];
+float group_sum(float v) {
+    v = subgroupAdd(v);
+    if (subgroupElect()) red[gl_SubgroupID] = v;
+    barrier();
+    float s = 0.0;
+    for (uint i = 0u; i < 8u; i++) s += red[i];
+    barrier();
+    return s;
+}
+float ln(float x, float w, float b, uint n, uint i) {
+    float ss = group_sum(x * x);
+    float m = group_sum(x) / float(n);
+    float d = i < n ? x - m : 0.0;
+    float var = group_sum(d * d) / float(n);
+    float sc = 1.0 / sqrt(var + 1e-6);
+    return (x - m) * sc * w + b;
+}
+void main() {
+    uint g = gl_WorkGroupID.x, t = gl_WorkGroupID.y, i = gl_LocalInvocationIndex;
+    uint pos = p.step.v[t];
+    uint kb = t * 256u, rb = t * 128u, qb = t * 512u;
+    if (g < 4u) {
+        float x = i < 128u ? p.iqf.v[qb + 128u * g + i] : 0.0;
+        float w = i < 128u ? p.qnw.v[i] : 0.0;
+        float b = i < 128u ? p.qnb.v[i] : 0.0;
+        float y = ln(x, w, b, 128u, i);
+        if (i < 128u) p.iqf.v[qb + 128u * g + i] = y;
+    } else if (g == 4u) {
+        p.kc.v[pos * 256u + i] = float16_t(p.kf.v[kb + i]);
+    } else if (g == 5u) {
+        p.vc.v[pos * 256u + i] = float16_t(p.vf.v[kb + i]);
+    } else {
+        float x = i < 128u ? p.kraw.v[rb + i] : 0.0;
+        float w = i < 128u ? p.knw.v[i] : 0.0;
+        float b = i < 128u ? p.knb.v[i] : 0.0;
+        float y = ln(x, w, b, 128u, i);
+        if (i < 128u) p.ikc.v[pos * 128u + i] = float16_t(y);
+    }
+}

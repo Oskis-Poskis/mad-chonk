@@ -1,22 +1,26 @@
 //! Nano chunked prefill (N3): run a batch of prompt tokens through the trunk layer by layer on the
 //! decode state (attention caches, GDN state), like the decode step but with the dense products as
 //! f16 WMMA GEMMs ([`crate::gemm`], single f16) and the routed experts as grouped expert GEMMs
-//! (`gemm_exp_*`). Elementwise / norm ops are batched kernels (`nano_*_b`); the sequential per-token
-//! kernels of the decode step (GDN, attention prep/score/topk/sparse/combine) run token by token on
-//! token-major buffers, each token's position coming from its own slot of the BAR position array.
+//! (`gemm_exp_*`). Elementwise / norm ops and the GDN / attention sublayers are batched kernels
+//! (`nano_*_b`): a persistent delta kernel keeps the GDN state in registers over the chunk and the
+//! sparse attention kernel fuses sparse attention with online-softmax combine. Each token's position
+//! comes from its own slot of the BAR position array.
 //!
 //! f16 GEMM differs from the decode path (f32 mat-vecs), so a prefill + decode continuation is gated
 //! against the CPU reference (`--test nano_prefill`), not assumed equal to token-by-token decoding.
 //! Chunks are [`PF_CHUNK`] tokens; a chunk is always part of the sequence.
 
 use super::*;
-use crate::gemm::{self, Gemm};
+use crate::gemm::Gemm;
 
 /// Tokens per prefill chunk (multiple of 64, the GEMM tile).
-pub const PF_CHUNK: u32 = 256;
+pub const PF_CHUNK: u32 = 1024;
 
 mod args;
 use args::*;
+mod args_b;
+use args_b::*;
+mod layout;
 
 pub(super) struct NanoPrefill<'g> {
     gpu: &'g Gpu,
@@ -35,6 +39,15 @@ pub(super) struct NanoPrefill<'g> {
     combine_pf: Kernel,
     sort: Kernel,
     gather: Kernel,
+    gdn_conv_b: Kernel,
+    gdn_ring_b: Kernel,
+    gdn_prep_b: Kernel,
+    gdn_delta_b: Kernel,
+    gdn_norm_b: Kernel,
+    attn_prep_b: Kernel,
+    attn_score_b: Kernel,
+    attn_topk_b: Kernel,
+    attn_sparse_b: Kernel,
     exp: Vec<(GgmlType, Kernel)>,
     #[allow(dead_code)]
     arena: Arena,
@@ -44,129 +57,13 @@ impl<'g> NanoPrefill<'g> {
     pub(super) fn new(gpu: &'g Gpu, ctx: u32) -> Result<NanoPrefill<'g>> {
         let gemm = Gemm::new(gpu, false)?;
         let t = PF_CHUNK as u64;
-        let slots = max_slots();
-        let pairs = max_pairs();
-        let items = max_items();
-        // largest decoded weight: dense up (12288 rows x 3072) or down (3072 x 12288); largest packed
-        // activation: dense down (PF_CHUNK tokens x 12288)
-        let wd = gemm
-            .w_scratch(DFF, E)
-            .max(gemm.w_scratch(E, DFF))
-            .max(gemm.w_scratch(GDN_H * GDN_D * GDN_R, E))
-            .max(gemm.w_scratch(NH * HD, E));
-        let x16 = gemm::x_bytes(PF_CHUNK, DFF);
-        let mut total: u64 = 0;
-        let mut bump = |n: u64| {
-            let off = total.next_multiple_of(256);
-            total = off + n;
-            off
-        };
-        let tok_off = bump(t * STRIDES.iter().map(|&s| s as u64).sum::<u64>() * 4);
-        let ids_off = bump(slots as u64 * 4);
-        let pos_off = bump(slots as u64 * 4);
-        let sop_off = bump(pairs as u64 * 4);
-        let items_off = bump(items as u64 * 16);
-        let wts_off = bump(t * NU as u64 * 4);
-        let x16p_off = bump(gemm::x_bytes(pairs, LAT));
-        let eu_off = bump(pairs as u64 * SHFF as u64 * 4);
-        let eh16_off = bump(gemm::x_bytes(pairs, SHFF));
-        let eys_off = bump(pairs as u64 * LAT as u64 * 4);
-        let iq_off = bump(IH as u64 * IHD as u64 * 4);
-        let score_off = bump(ctx as u64 * 4);
-        let sel_off = bump(IDX_TOP as u64 * 4);
-        let nsel_off = bump(256);
-        let part_off = bump(NH as u64 * N_ATTN_CHUNKS as u64 * 258 * 4);
-        let wd_off = bump(wd);
-        let x16_off = bump(x16);
+        let (offs, total) =
+            layout::layout(&gemm, PF_CHUNK, ctx, max_slots(), max_pairs(), max_items());
         let arena = gpu.arena(Heap::Device, total.next_multiple_of(256))?;
-        let base = arena.buffer.addr;
-        // token-major rows: each buffer at its cumulative offset (t rows of STRIDES[i] floats each)
-        let mut fo: u64 = 0;
-        let mut nxt = |i: usize| {
-            let a = base + tok_off + fo * 4;
-            fo += t * STRIDES[i] as u64;
-            a
-        };
-        let b = Bufs {
-            res: nxt(0),
-            cur: nxt(1),
-            cur2: nxt(2),
-            shortcut: nxt(3),
-            mo: nxt(4),
-            head: nxt(5),
-            qkv: nxt(6),
-            conv: nxt(7),
-            qn: nxt(8),
-            kn: nxt(9),
-            vn: nxt(10),
-            gbeta: nxt(11),
-            galpha: nxt(12),
-            gor: nxt(13),
-            go: nxt(14),
-            gy: nxt(15),
-            aq: nxt(16),
-            ak: nxt(17),
-            av: nxt(18),
-            aik: nxt(19),
-            aiqb: nxt(20),
-            awp: nxt(21),
-            ao: nxt(22),
-            mm: nxt(23),
-            mh: nxt(24),
-            mlogits: nxt(25),
-            mlat: nxt(26),
-            mlat2: nxt(27),
-            mlu: nxt(28),
-            mshup: nxt(29),
-            mshh: nxt(30),
-            msh: nxt(31),
-            mout: nxt(32),
-            ids: base + ids_off,
-            pair_of_slot: base + pos_off,
-            slot_of_pair: base + sop_off,
-            items: base + items_off,
-            wts: base + wts_off,
-            x16p: base + x16p_off,
-            eu: base + eu_off,
-            eh16: base + eh16_off,
-            eys: base + eys_off,
-            iq: base + iq_off,
-            score: base + score_off,
-            sel: base + sel_off,
-            nsel: base + nsel_off,
-            part: base + part_off,
-            wd: base + wd_off,
-            x16: base + x16_off,
-        };
+        let b = offs.at(arena.buffer.addr);
         let emb = gpu.buffer(Heap::Bar, t * E as u64 * 4)?;
         let pos = gpu.buffer(Heap::Bar, t * 4)?;
-        let mut exp = Vec::new();
-        for (ty, name, spv) in [
-            (
-                GgmlType::IQ4_XS,
-                "gemm_exp_iq4_xs",
-                kernels::GEMM_EXP_IQ4_XS,
-            ),
-            (GgmlType::IQ3_S, "gemm_exp_iq3_s", kernels::GEMM_EXP_IQ3_S),
-            (
-                GgmlType::IQ3_XXS,
-                "gemm_exp_iq3_xxs",
-                kernels::GEMM_EXP_IQ3_XXS,
-            ),
-            (GgmlType::IQ2_S, "gemm_exp_iq2_s", kernels::GEMM_EXP_IQ2_S),
-            (
-                GgmlType::IQ2_XS,
-                "gemm_exp_iq2_xs",
-                kernels::GEMM_EXP_IQ2_XS,
-            ),
-            (
-                GgmlType::IQ2_XXS,
-                "gemm_exp_iq2_xxs",
-                kernels::GEMM_EXP_IQ2_XXS,
-            ),
-        ] {
-            exp.push((ty, gpu.kernel(name, spv, 32, &[0, 1, 0])?));
-        }
+        let exp = exp_kernels(gpu)?;
         Ok(NanoPrefill {
             gpu,
             gemm,
@@ -182,6 +79,20 @@ impl<'g> NanoPrefill<'g> {
             combine_pf: gpu.kernel("nano_moe_combine_pf", kernels::NANO_MOE_COMBINE_PF, 32, &[])?,
             sort: gpu.kernel("nano_moe_sort", kernels::NANO_MOE_SORT, 32, &[])?,
             gather: gpu.kernel("nano_moe_gather", kernels::NANO_MOE_GATHER, 32, &[])?,
+            gdn_conv_b: gpu.kernel("nano_gdn_conv_b", kernels::NANO_GDN_CONV_B, 32, &[])?,
+            gdn_ring_b: gpu.kernel("nano_gdn_ring_b", kernels::NANO_GDN_RING_B, 32, &[])?,
+            gdn_prep_b: gpu.kernel("nano_gdn_prep_b", kernels::NANO_GDN_PREP_B, 32, &[])?,
+            gdn_delta_b: gpu.kernel("nano_gdn_delta_b", kernels::NANO_GDN_DELTA_B, 32, &[])?,
+            gdn_norm_b: gpu.kernel("nano_gdn_norm_b", kernels::NANO_GDN_NORM_B, 32, &[])?,
+            attn_prep_b: gpu.kernel("nano_attn_prep_b", kernels::NANO_ATTN_PREP_B, 32, &[])?,
+            attn_score_b: gpu.kernel("nano_attn_score_b", kernels::NANO_ATTN_SCORE_B, 32, &[])?,
+            attn_topk_b: gpu.kernel("nano_attn_topk_b", kernels::NANO_ATTN_TOPK_B, 32, &[])?,
+            attn_sparse_b: gpu.kernel(
+                "nano_attn_sparse_b",
+                kernels::NANO_ATTN_SPARSE_B,
+                32,
+                &[],
+            )?,
             exp,
             arena,
         })
@@ -317,11 +228,11 @@ impl<'g> NanoPrefill<'g> {
             match lw.mixer {
                 NanoMixerW::Gdn(m) => {
                     let st = gdn_state[il].unwrap();
-                    self.gdn(&mut r, k, m, lw.hc_attn, st, n, eps);
+                    self.gdn(&mut r, m, lw.hc_attn, st, n, pos0, eps);
                 }
                 NanoMixerW::Attn(m) => {
                     let cache = attn_cache[il].unwrap();
-                    self.attn(&mut r, k, m, lw.hc_attn, cache, n, pos0);
+                    self.attn(&mut r, m, lw.hc_attn, cache, n, pos0);
                 }
             }
             r.barrier();

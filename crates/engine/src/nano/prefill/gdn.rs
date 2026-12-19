@@ -1,5 +1,6 @@
 //! Nano prefill, GDN sublayer: batched f16 GEMMs for q/k/v/gate/beta/alpha and the output projection,
-//! the sequential per-token decode kernels (conv, L2 prep, delta rule, norm) on token-major rows.
+//! then batched conv / prep / norm and a persistent delta kernel (state in registers, one dispatch per
+//! chunk) over token-major rows.
 
 use super::*;
 
@@ -8,11 +9,11 @@ impl NanoPrefill<'_> {
     pub(super) fn gdn(
         &self,
         r: &mut Recorder<'_>,
-        k: &NanoKernels,
         g: NanoGdnW,
         hc: NanoHcW,
         st: GdnStateBuf,
         n: u32,
+        pos0: u32,
         eps: f32,
     ) {
         let b = self.b;
@@ -36,60 +37,74 @@ impl NanoPrefill<'_> {
         self.dense(r, &g.alpha, E, GDN_H, b.cur, E, n, b.galpha, 64);
         self.dense(r, &g.gate, E, nv, b.cur, E, n, b.gor, nv);
         r.barrier();
-        for t in 0..n {
-            let pos_ptr = self.pos.addr + 4 * t as u64;
-            r.dispatch(
-                &k.gdn_conv,
-                [GDN_CH / 256, 1, 1],
-                &GdnConvArgs {
-                    step: pos_ptr,
-                    qkv: row(b.qkv, t, GDN_CH),
-                    cw: g.conv1d.addr,
-                    ring: st.ring,
-                    out: row(b.conv, t, GDN_CH),
-                },
-            );
-            r.barrier();
-            r.dispatch(
-                &k.gdn_prep,
-                [GDN_H, 4, 1],
-                &GdnPrepArgs {
-                    conv: row(b.conv, t, GDN_CH),
-                    qn: row(b.qn, t, E),
-                    kn: row(b.kn, t, nk),
-                    vn: row(b.vn, t, GDN_H * GDN_V * GDN_R),
-                },
-            );
-            r.barrier();
-            r.dispatch(
-                &k.gdn_delta,
-                [4, GDN_H, 1],
-                &GdnDeltaArgs {
-                    s: st.s,
-                    qn: row(b.qn, t, E),
-                    kn: row(b.kn, t, nk),
-                    vn: row(b.vn, t, GDN_H * GDN_V * GDN_R),
-                    beta: row(b.gbeta, t, 128),
-                    alpha: row(b.galpha, t, 64),
-                    dtb: g.dt_bias,
-                    a: g.a,
-                    o: row(b.go, t, nv),
-                },
-            );
-            r.barrier();
-            r.dispatch(
-                &k.gdn_norm,
-                [GDN_H, 1, 1],
-                &GdnNormArgs {
-                    o: row(b.go, t, nv),
-                    wg: row(b.gor, t, nv),
-                    nw: g.norm,
-                    y: row(b.gy, t, nv),
-                    eps,
-                },
-            );
-            r.barrier();
-        }
+        // causal conv + silu over the chunk, then refresh the ring with the last min(n, 4) tokens
+        r.dispatch(
+            &self.gdn_conv_b,
+            [GDN_CH / 256, n, 1],
+            &GdnConvBArgs {
+                qkv: b.qkv,
+                cw: g.conv1d.addr,
+                ring: st.ring,
+                o: b.conv,
+                pos0,
+                n,
+            },
+        );
+        r.barrier();
+        r.dispatch(
+            &self.gdn_ring_b,
+            [GDN_CH / 256, n.min(4), 1],
+            &GdnRingBArgs {
+                qkv: b.qkv,
+                ring: st.ring,
+                pos0,
+                n,
+            },
+        );
+        r.barrier();
+        // L2-norm q / k, pad v (batched over the chunk)
+        r.dispatch(
+            &self.gdn_prep_b,
+            [GDN_H, 4, n],
+            &GdnPrepBArgs {
+                conv: b.conv,
+                qn: b.qn,
+                kn: b.kn,
+                vn: b.vn,
+            },
+        );
+        r.barrier();
+        // delta rule, persistent over the chunk (state in registers, one dispatch)
+        r.dispatch(
+            &self.gdn_delta_b,
+            [4, GDN_H, 1],
+            &GdnDeltaBArgs {
+                s: st.s,
+                qn: b.qn,
+                kn: b.kn,
+                vn: b.vn,
+                beta: b.gbeta,
+                alpha: b.galpha,
+                dtb: g.dt_bias,
+                a: g.a,
+                o: b.go,
+                n,
+            },
+        );
+        r.barrier();
+        // gated RMSNorm (batched over the chunk)
+        r.dispatch(
+            &self.gdn_norm_b,
+            [GDN_H, n, 1],
+            &GdnNormBArgs {
+                o: b.go,
+                wg: b.gor,
+                nw: g.norm,
+                y: b.gy,
+                eps,
+            },
+        );
+        r.barrier();
         // output projection wo: 1536 -> 3072 into mo
         self.dense(r, &g.out, nv, E, b.gy, nv, n, b.mo, E);
         r.barrier();

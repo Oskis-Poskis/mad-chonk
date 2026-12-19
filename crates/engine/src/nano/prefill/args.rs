@@ -1,6 +1,7 @@
 //! Push-constant blocks, token-major buffer addresses and row strides of the Nano prefill.
 
 use super::super::*;
+use gguf::GgmlType;
 
 /// Worst-case padded pairs of a chunk: each of the 512 experts' runs is padded to 16 pairs.
 pub(super) fn max_pairs() -> u32 {
@@ -188,56 +189,105 @@ pub(super) struct Bufs {
     pub(super) eu: u64,
     pub(super) eh16: u64,
     pub(super) eys: u64,
-    pub(super) iq: u64,
     pub(super) score: u64,
     pub(super) sel: u64,
     pub(super) nsel: u64,
-    pub(super) part: u64,
     pub(super) wd: u64,
     pub(super) x16: u64,
 }
 
 /// Device address of row `t` of a token-major buffer with `stride` floats per token.
+#[allow(dead_code)]
 pub(super) fn row(base: u64, t: u32, stride: u32) -> u64 {
     base + t as u64 * stride as u64 * 4
 }
 
-/// Row strides (floats) of the token-major buffers, in `Bufs` declaration order.
-pub(super) const STRIDES: [u32; 33] = [
-    DW,
-    E,
-    E,
-    E,
-    E,
-    E,
-    GDN_CH,
-    GDN_CH,
-    E,
-    GDN_H * GDN_D * GDN_R,
-    GDN_H * GDN_V * GDN_R,
-    128,
-    64,
-    GDN_H * GDN_V,
-    GDN_H * GDN_V,
-    GDN_H * GDN_V,
-    NH * HD,
-    HD,
-    HD,
-    IHD,
-    IH * IHD,
-    64,
-    NH * HD,
-    DFF,
-    DFF,
-    NE,
-    LAT,
-    LAT,
-    E,
-    SHFF,
-    SHFF,
-    E,
-    E,
-];
+impl Bufs {
+    /// Translates the offset table from [`super::layout`] to device addresses.
+    pub(super) fn at(self, base: u64) -> Bufs {
+        Bufs {
+            res: base + self.res,
+            cur: base + self.cur,
+            cur2: base + self.cur2,
+            shortcut: base + self.shortcut,
+            mo: base + self.mo,
+            head: base + self.head,
+            qkv: base + self.qkv,
+            conv: base + self.conv,
+            qn: base + self.qn,
+            kn: base + self.kn,
+            vn: base + self.vn,
+            gbeta: base + self.gbeta,
+            galpha: base + self.galpha,
+            gor: base + self.gor,
+            go: base + self.go,
+            gy: base + self.gy,
+            aq: base + self.aq,
+            ak: base + self.ak,
+            av: base + self.av,
+            aik: base + self.aik,
+            aiqb: base + self.aiqb,
+            awp: base + self.awp,
+            ao: base + self.ao,
+            mm: base + self.mm,
+            mh: base + self.mh,
+            mlogits: base + self.mlogits,
+            mlat: base + self.mlat,
+            mlat2: base + self.mlat2,
+            mlu: base + self.mlu,
+            mshup: base + self.mshup,
+            mshh: base + self.mshh,
+            msh: base + self.msh,
+            mout: base + self.mout,
+            ids: base + self.ids,
+            pair_of_slot: base + self.pair_of_slot,
+            slot_of_pair: base + self.slot_of_pair,
+            items: base + self.items,
+            wts: base + self.wts,
+            x16p: base + self.x16p,
+            eu: base + self.eu,
+            eh16: base + self.eh16,
+            eys: base + self.eys,
+            score: base + self.score,
+            sel: base + self.sel,
+            nsel: base + self.nsel,
+            wd: base + self.wd,
+            x16: base + self.x16,
+        }
+    }
+}
+
+/// The six routed-expert GEMM pipelines, one per GGUF expert type the trunk uses.
+pub(super) fn exp_kernels(gpu: &Gpu) -> Result<Vec<(GgmlType, Kernel)>> {
+    let mut exp = Vec::new();
+    for (ty, name, spv) in [
+        (
+            GgmlType::IQ4_XS,
+            "gemm_exp_iq4_xs",
+            kernels::GEMM_EXP_IQ4_XS,
+        ),
+        (GgmlType::IQ3_S, "gemm_exp_iq3_s", kernels::GEMM_EXP_IQ3_S),
+        (
+            GgmlType::IQ3_XXS,
+            "gemm_exp_iq3_xxs",
+            kernels::GEMM_EXP_IQ3_XXS,
+        ),
+        (GgmlType::IQ2_S, "gemm_exp_iq2_s", kernels::GEMM_EXP_IQ2_S),
+        (
+            GgmlType::IQ2_XS,
+            "gemm_exp_iq2_xs",
+            kernels::GEMM_EXP_IQ2_XS,
+        ),
+        (
+            GgmlType::IQ2_XXS,
+            "gemm_exp_iq2_xxs",
+            kernels::GEMM_EXP_IQ2_XXS,
+        ),
+    ] {
+        exp.push((ty, gpu.kernel(name, spv, 32, &[0, 1, 0])?));
+    }
+    Ok(exp)
+}
 
 impl super::NanoPrefill<'_> {
     /// Destroys the prefill pipelines and buffers ([`NanoDecoder::destroy`]).
@@ -255,6 +305,15 @@ impl super::NanoPrefill<'_> {
             self.combine_pf,
             self.sort,
             self.gather,
+            self.gdn_conv_b,
+            self.gdn_ring_b,
+            self.gdn_prep_b,
+            self.gdn_delta_b,
+            self.gdn_norm_b,
+            self.attn_prep_b,
+            self.attn_score_b,
+            self.attn_topk_b,
+            self.attn_sparse_b,
         ] {
             gpu.destroy_kernel(k);
         }

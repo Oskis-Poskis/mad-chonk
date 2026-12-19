@@ -1,5 +1,5 @@
 //! End to end for the Nano prefill (N3): prompt tokens go through `NanoDecoder::prefill` (f16 GEMMs,
-//! grouped expert GEMMs, batched elementwise kernels, per-token GDN/attention kernels) and the last
+//! grouped expert GEMMs, batched elementwise kernels, batched GDN/attention kernels) and the last
 //! token's logits plus the continuation (greedy decode steps on the prefilled state) are compared
 //! with the CPU oracle (`reference::nano`, Act::F32, F16 KV). Single-f16 GEMM differs from the f32
 //! reference, so the gate is KL / argmax, not bit equality.
@@ -158,7 +158,7 @@ fn prefill_two_chunks_vs_reference() {
     };
     let mut c = open(&mp);
     let tok = tokenizer::Tokenizer::from_gguf(&c.w.model).expect("tokenizer");
-    let prompt = "The quick brown fox jumps over the lazy dog. ".repeat(28);
+    let prompt = "The quick brown fox jumps over the lazy dog. ".repeat(103);
     let ids = tok.encode(&prompt, true);
     let n = ids.len();
     println!(

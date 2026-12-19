@@ -1,0 +1,34 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Nano GDN output norm, batched: per head (64 values), gated = o * silu(wg), then RMSNorm (no gamma)
+// times the ssm_norm weights. Grid [24, n, 1]: x = head, y = token, 128 threads (64 active per head).
+#include "common.glsl"
+layout(local_size_x = 128) in;
+layout(push_constant, scalar) uniform P {
+    F32Buf o;  // f32[n][24 * 64] delta-rule output, token-major
+    F32Buf wg; // f32[n][24 * 64] gate projection output, token-major
+    F32Buf nw; // f32[24 * 64] ssm_norm weights
+    F32Buf y;  // out f32[n][24 * 64], token-major
+    float eps;
+} p;
+shared float red[4];
+float group_sum(float v) {
+    v = subgroupAdd(v);
+    if (subgroupElect()) red[gl_SubgroupID] = v;
+    barrier();
+    float s = 0.0;
+    for (uint i = 0u; i < 4u; i++) s += red[i];
+    barrier();
+    return s;
+}
+void main() {
+    uint h = gl_WorkGroupID.x, t = gl_WorkGroupID.y, i = gl_LocalInvocationIndex;
+    uint ob = t * 1536u;
+    float x = 0.0;
+    if (i < 64u) {
+        float g = p.wg.v[ob + h * 64u + i];
+        x = p.o.v[ob + h * 64u + i] * (g / (1.0 + exp(-g)));
+    }
+    float inv = 1.0 / sqrt(group_sum(x * x) / 64.0 + p.eps);
+    if (i < 64u) p.y.v[ob + h * 64u + i] = x * inv * p.nw.v[h * 64u + i];
+}

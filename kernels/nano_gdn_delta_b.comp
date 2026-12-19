@@ -1,0 +1,66 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Nano GDN delta rule, persistent over a chunk of n tokens, three householder steps per token, state in
+// registers. Grid [4, 24, 1]: y = head h, x = block of 32 rows. 128 threads = 4 waves x 8 rows. State
+// S_h[i][r] (128 x 128) loaded once into 8 vec4 registers per thread, stored once at the end.
+//   gate = softplus(alpha[t][h] + dt_bias[h]) * a[h];  decay = exp(gate) on step 0, else 1
+//   beta = sigmoid(beta_raw[t][r * 24 + h])
+//   s = decay * S_r;  d = (v_r - s.k) * beta;  S_r = s + k d;  on step 2: o[t][r] = (S_r . q) / sqrt(128)
+#include "common.glsl"
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+layout(local_size_x = 128) in;
+layout(buffer_reference, scalar, buffer_reference_align = 16) buffer V4Buf { vec4 v[]; };
+layout(push_constant, scalar) uniform P {
+    V4Buf s;      // f32[24 * 128 * 128] state (read once, written once)
+    V4Buf qn;     // f32[n][24 * 128] L2-normed q, token-major
+    V4Buf kn;     // f32[n][3 * 24 * 128] L2-normed k per step, token-major
+    F32Buf vn;    // f32[n][3 * 24 * 128] v per step (padded), token-major
+    F32Buf beta;  // f32[n][3 * 24] beta logits, token-major
+    F32Buf alpha; // f32[n][24] alpha logits, token-major
+    F32Buf dtb;   // f32[24] dt bias
+    F32Buf a;     // f32[24]
+    F32Buf o;     // out f32[n][24 * 64], token-major
+    uint n;       // tokens in the chunk
+} p;
+void main() {
+    uint h = gl_WorkGroupID.y, lane = gl_SubgroupInvocationID;
+    uint r0 = gl_WorkGroupID.x * 32u + gl_SubgroupID * 8u;
+    // load state into registers
+    vec4 s[8];
+    [[unroll]] for (uint rr = 0u; rr < 8u; rr++) {
+        s[rr] = p.s.v[(h * 128u + r0 + rr) * 32u + lane];
+    }
+    for (uint t = 0u; t < p.n; t++) {
+        uint qb = t * 768u;   // qn row in vec4 units (24*128/4)
+        uint kb = t * 2304u;  // kn row in vec4 units (3*24*128/4)
+        uint vb = t * 9216u;  // vn row in f32
+        uint bb = t * 128u;   // beta row
+        uint ab = t * 64u;    // alpha row
+        float sx = p.alpha.v[ab + h] + p.dtb.v[h];
+        float sp = sx > 20.0 ? sx : log(1.0 + exp(sx));
+        float decay0 = exp(sp * p.a.v[h]);
+        vec4 q = p.qn.v[qb + h * 32u + lane];
+        for (uint step = 0u; step < 3u; step++) {
+            float decay = step == 0u ? decay0 : 1.0;
+            float beta = 1.0 / (1.0 + exp(-p.beta.v[bb + step * 24u + h]));
+            vec4 k = p.kn.v[kb + (step * 24u + h) * 32u + lane];
+            [[unroll]] for (uint rr = 0u; rr < 8u; rr++) {
+                uint r = r0 + rr;
+                vec4 sv = s[rr] * decay;
+                float kv = subgroupAdd(dot(sv, k));
+                float vr = p.vn.v[vb + (step * 24u + h) * 128u + r];
+                float d = (vr - kv) * beta;
+                sv += k * d;
+                s[rr] = sv;
+                if (step == 2u && r < 64u) {
+                    float o = subgroupAdd(dot(sv, q));
+                    if (lane == 0u) p.o.v[t * 1536u + h * 64u + r] = o * (1.0 / sqrt(128.0));
+                }
+            }
+        }
+    }
+    // store state once
+    [[unroll]] for (uint rr = 0u; rr < 8u; rr++) {
+        p.s.v[(h * 128u + r0 + rr) * 32u + lane] = s[rr];
+    }
+}

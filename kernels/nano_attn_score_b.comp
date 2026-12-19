@@ -1,0 +1,36 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Nano indexer scores, batched: score[t][ik] = scale * sum_h max(iq[t][h] . ikc[ik], 0), ik <= pos (causal),
+// -inf beyond. iq is f32[n][512] (4 LN'd heads, in aiqb), ikc is f16 [ctx][128], scale = 1/sqrt(4*128).
+// Grid [ceil((pos0+n)/256), n, 1], one token per thread (y), one ik per thread (x). pos = step.v[t].
+// score row stride = nkv (= ctx).
+#include "common.glsl"
+layout(local_size_x = 256) in;
+layout(push_constant, scalar) uniform P {
+    U32Buf step;  // u32[n] positions
+    F32Buf iq;    // f32[n][512] LN'd indexer queries (aiqb), token-major
+    F32Buf wproj; // f32[n][64] per-head weights (first 4 used), token-major
+    F16Buf ikc;   // f16 [ctx][128] indexer keys
+    F32Buf score; // out f32[n][nkv], token-major
+    float scale;
+    uint nkv;     // score row length (= ctx)
+} p;
+void main() {
+    uint t = gl_WorkGroupID.y, ik = gl_WorkGroupID.x * 256u + gl_LocalInvocationIndex;
+    if (ik >= p.nkv) return;
+    uint pos = p.step.v[t];
+    if (ik > pos) {
+        p.score.v[t * p.nkv + ik] = -1.0 / 0.0;
+        return;
+    }
+    uint qb = t * 512u, wb = t * 64u;
+    float s = 0.0;
+    for (uint h = 0u; h < 4u; h++) {
+        float d = 0.0;
+        for (uint i = 0u; i < 128u; i++) {
+            d += p.iq.v[qb + h * 128u + i] * float(p.ikc.v[ik * 128u + i]);
+        }
+        s += max(d, 0.0) * p.wproj.v[wb + h];
+    }
+    p.score.v[t * p.nkv + ik] = s * p.scale;
+}

@@ -78,10 +78,16 @@ the `load_experts` host-streaming path must carry ~4–6 layers' experts (or bui
   (nkv > 2048) parity `4322b19` (nano_attn_topk sign + placement fixes, KL 5.5e-6 on a 2049-token prompt).
 - N3 tokenizer (`6e4bb45`): tekken-num3 pre-tokenizer (llama.cpp regex engine port) + add_bos; parity on
   42 cases vs `nano-tok` (`tests/vs_nano.rs`).
-- N3 prefill: `engine::nano::prefill` — `NanoDecoder::prefill(embs, pos0)`, chunks of 256 tokens: f16 GEMMs
+- N3 prefill: `engine::nano::prefill` — `NanoDecoder::prefill(embs, pos0)`, chunks of 1024 tokens: f16 GEMMs
   for dense products, grouped expert GEMMs (512 experts, top-10, latent 768), batched elementwise kernels
-  (`nano_*_b`), per-token GDN/attention kernels on token-major buffers. `tests/nano_prefill.rs`: 21-token
-  prompt KL 1.1e-5 + 4 decode continuation steps match the oracle; 282-token (2 chunks) KL 1.1e-3.
+  (`nano_*_b`), batched GDN (persistent delta kernel, state in registers) and attention kernels (batched
+  prep/score/topk, fused sparse + online-softmax combine with 4-thread-per-token score dots), and an
+  overlapped scratch layout (`prefill/layout.rs`). `tests/nano_prefill.rs`: 21-token prompt KL 8.7e-5 +
+  4 decode continuation steps match the oracle; 1032-token (2 chunks) KL 1.6e-3. Prefill speed (5406-token
+  prompt): 507 tok/s before → 1621 tok/s with `--host-expert-layers 9 --ctx 32768` (3.34 s, 1.66 GiB VRAM
+  free after prefill) or 1575 tok/s with host layers 10 at ctx 65536 (1.0 GiB free); 8 host layers does
+  not leave room for the decoder allocations. KV cache is already in VRAM (`Heap::Device`, ~10,240 B/token
+  across the 8 attention layers: 320 MiB at 32k ctx, 640 MiB at 64k).
 - N3 MTP draft: `matvec` MXFP4 (`mv_mxfp4.comp`, `inc/unit_mxfp4.glsl`, unit = 128 weights = 68 B) and
   `engine::nano::NanoMtpDecoder` (block 40 of the separate GGUF, reuses the attention/MoE/norm kernels).
   `tests/nano_mtp.rs`: catch-up pairing parity vs `reference::nano::forward_mtp` — worst KL 1.5e-10,

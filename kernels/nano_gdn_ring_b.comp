@@ -1,0 +1,18 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Nano GDN ring update: write the last min(n, 4) tokens of the chunk's qkv into the 4-slot ring so the
+// next chunk's conv reads them. Token t = n - m + j (j = 0..m-1) goes to slot (pos0 + t) & 3.
+// Grid [66, m, 1], 256 threads.
+#include "common.glsl"
+layout(local_size_x = 256) in;
+layout(push_constant, scalar) uniform P {
+    F32Buf qkv;  // f32[n][16896] token-major qkv
+    F32Buf ring; // f32[4 * 16896] ring (written in place)
+    uint pos0;   // position of token 0
+    uint n;      // tokens in the chunk
+} p;
+void main() {
+    uint m = min(p.n, 4u);
+    uint t = p.n - m + gl_WorkGroupID.y, ch = gl_WorkGroupID.x * 256u + gl_LocalInvocationIndex;
+    p.ring.v[((p.pos0 + t) & 3u) * 16896u + ch] = p.qkv.v[t * 16896u + ch];
+}

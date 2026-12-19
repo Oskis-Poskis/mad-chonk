@@ -25,7 +25,7 @@ amd-engine-nano-server: OpenAI-compatible HTTP server for Mistral 5 Nano (NemoCh
   --model FILE            the Nano trunk GGUF (default: $NANO_MODEL)
   --mtp FILE              MTP-head GGUF (accepted; MTP drafting is not wired into the server yet)
   --ctx N                 context tokens (default 65536; multiple of 4096 up to 1048576)
-  --host-expert-layers N  layers whose experts stay in host memory (default 16)
+  --host-expert-layers N  layers whose experts stay in host memory (default 10; 9 fits up to ctx 32768)
   --host ADDR             listen address (default 127.0.0.1)
   --port N                listen port (default 8090)
   --alias NAME            the model name in responses (default nano)
@@ -90,7 +90,7 @@ fn main() {
     if let Some(d) = get("--device") {
         gpu::select_device(&d);
     }
-    let host_layers: usize = parsed("--host-expert-layers", "16")
+    let host_layers: usize = parsed("--host-expert-layers", "10")
         .parse()
         .ok()
         .filter(|&n| n <= 28)

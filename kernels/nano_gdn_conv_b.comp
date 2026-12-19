@@ -1,0 +1,31 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Nano GDN causal conv (kernel 4) + silu, batched over a chunk of n tokens. Each workgroup (channel
+// block, token) reads the current token's qkv from the token-major qkv buffer and the up-to-3 previous
+// tokens from qkv rows (t >= j) or the ring (t < j, positions before the chunk). The ring is NOT written
+// here (nano_gdn_ring_b updates it after). Grid [66, n, 1], 256 threads.
+#include "common.glsl"
+layout(local_size_x = 256) in;
+layout(push_constant, scalar) uniform P {
+    F32Buf qkv;  // f32[n][16896] conv input (q | k | v projections), token-major
+    F32Buf cw;   // f32[16896 * 4] conv weights, row ch: cw[ch * 4 + k]
+    F32Buf ring; // f32[4 * 16896] qkv history ring (read-only here)
+    F32Buf o;    // out f32[n][16896] silu(conv), token-major
+    uint pos0;   // position of token 0
+    uint n;      // tokens in the chunk
+} p;
+void main() {
+    uint t = gl_WorkGroupID.y, ch = gl_WorkGroupID.x * 256u + gl_LocalInvocationIndex;
+    float cur = p.qkv.v[t * 16896u + ch];
+    // cw[3] weights token t, cw[2] t-1, cw[1] t-2, cw[0] t-3; t < j means the previous token is before
+    // the chunk, so read it from the ring (slot (pos0 + t - j) & 3).
+    float p1 = t >= 1u ? p.qkv.v[(t - 1u) * 16896u + ch]
+                       : p.ring.v[((p.pos0 + t - 1u) & 3u) * 16896u + ch];
+    float p2 = t >= 2u ? p.qkv.v[(t - 2u) * 16896u + ch]
+                       : p.ring.v[((p.pos0 + t - 2u) & 3u) * 16896u + ch];
+    float p3 = t >= 3u ? p.qkv.v[(t - 3u) * 16896u + ch]
+                       : p.ring.v[((p.pos0 + t - 3u) & 3u) * 16896u + ch];
+    float y = p.cw.v[ch * 4u + 3] * cur + p.cw.v[ch * 4u + 2] * p1
+            + p.cw.v[ch * 4u + 1] * p2 + p.cw.v[ch * 4u + 0] * p3;
+    p.o.v[t * 16896u + ch] = y / (1.0 + exp(-y));
+}
