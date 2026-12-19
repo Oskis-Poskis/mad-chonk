@@ -14,8 +14,8 @@
 //!
 //! The idea is from scoria's macro batches (`THIRD-PARTY-NOTICES.md`).
 
-use super::run::trunk_layers;
 use super::moe::SwigluPackArgs;
+use super::run::trunk_layers;
 use super::*;
 use crate::decode::ckpt::Saved;
 
@@ -80,25 +80,65 @@ impl Kernels {
         let down = kernels::GEMM_EXP_Q4_K;
         let mut exp = Vec::new();
         for (ty, name, spv) in [
-            (GgmlType::IQ4_XS, "gemm_exp_iq4_xs", kernels::GEMM_EXP_IQ4_XS),
+            (
+                GgmlType::IQ4_XS,
+                "gemm_exp_iq4_xs",
+                kernels::GEMM_EXP_IQ4_XS,
+            ),
             (GgmlType::Q4_K, "gemm_exp_q4_k", kernels::GEMM_EXP_Q4_K),
             (GgmlType::Q5_K, "gemm_exp_q5_k", kernels::GEMM_EXP_Q5_K),
             (GgmlType::IQ3_S, "gemm_exp_iq3_s", kernels::GEMM_EXP_IQ3_S),
-            (GgmlType::IQ3_XXS, "gemm_exp_iq3_xxs", kernels::GEMM_EXP_IQ3_XXS),
+            (
+                GgmlType::IQ3_XXS,
+                "gemm_exp_iq3_xxs",
+                kernels::GEMM_EXP_IQ3_XXS,
+            ),
             (GgmlType::IQ2_S, "gemm_exp_iq2_s", kernels::GEMM_EXP_IQ2_S),
-            (GgmlType::IQ2_XS, "gemm_exp_iq2_xs", kernels::GEMM_EXP_IQ2_XS),
-            (GgmlType::IQ2_XXS, "gemm_exp_iq2_xxs", kernels::GEMM_EXP_IQ2_XXS),
+            (
+                GgmlType::IQ2_XS,
+                "gemm_exp_iq2_xs",
+                kernels::GEMM_EXP_IQ2_XS,
+            ),
+            (
+                GgmlType::IQ2_XXS,
+                "gemm_exp_iq2_xxs",
+                kernels::GEMM_EXP_IQ2_XXS,
+            ),
             (GgmlType::IQ1_M, "gemm_exp_iq1_m", kernels::GEMM_EXP_IQ1_M),
         ] {
             exp.push((ty, gpu.kernel(name, spv, 32, &[expert, ahead, wahead, 1])?));
         }
         let gate_up = [
-            (GgmlType::IQ4_XS, "gemm_expgu_iq4_xs", kernels::GEMM_EXPGU_IQ4_XS),
-            (GgmlType::IQ3_XXS, "gemm_expgu_iq3_xxs", kernels::GEMM_EXPGU_IQ3_XXS),
-            (GgmlType::IQ3_S, "gemm_expgu_iq3_s", kernels::GEMM_EXPGU_IQ3_S),
-            (GgmlType::IQ2_S, "gemm_expgu_iq2_s", kernels::GEMM_EXPGU_IQ2_S),
-            (GgmlType::IQ2_XS, "gemm_expgu_iq2_xs", kernels::GEMM_EXPGU_IQ2_XS),
-            (GgmlType::IQ2_XXS, "gemm_expgu_iq2_xxs", kernels::GEMM_EXPGU_IQ2_XXS),
+            (
+                GgmlType::IQ4_XS,
+                "gemm_expgu_iq4_xs",
+                kernels::GEMM_EXPGU_IQ4_XS,
+            ),
+            (
+                GgmlType::IQ3_XXS,
+                "gemm_expgu_iq3_xxs",
+                kernels::GEMM_EXPGU_IQ3_XXS,
+            ),
+            (
+                GgmlType::IQ3_S,
+                "gemm_expgu_iq3_s",
+                kernels::GEMM_EXPGU_IQ3_S,
+            ),
+            (
+                GgmlType::IQ2_S,
+                "gemm_expgu_iq2_s",
+                kernels::GEMM_EXPGU_IQ2_S,
+            ),
+            (
+                GgmlType::IQ2_XS,
+                "gemm_expgu_iq2_xs",
+                kernels::GEMM_EXPGU_IQ2_XS,
+            ),
+            (
+                GgmlType::IQ2_XXS,
+                "gemm_expgu_iq2_xxs",
+                kernels::GEMM_EXPGU_IQ2_XXS,
+            ),
         ]
         .into_iter()
         .map(|(ty, name, spv)| -> Result<(GgmlType, Kernel)> {
@@ -283,8 +323,7 @@ impl<'g> Decoder<'g> {
                 self.pf_mixer(r, pf, &l.hc_attn, p.n, a.res, pending, a.inj[0]);
                 r.barrier();
                 if df_take > 0 {
-                    if let (Some(df), Some(slot)) =
-                        (&self.dflash2, crate::dflash2::target_slot(il))
+                    if let (Some(df), Some(slot)) = (&self.dflash2, crate::dflash2::target_slot(il))
                     {
                         let df_start = nr - df_take;
                         for &q in parts {
@@ -419,11 +458,10 @@ impl<'g> Decoder<'g> {
         // gate + up + SwiGLU in one kernel when both share a supported type and stride (TODO F13),
         // else the two products of their own type and the pack, as one chunk does
         let exp_kernel = |ty: GgmlType| k.exp.iter().find(|e| e.0 == ty).map(|e| &e.1);
-        let fused = (w.gate.ty == w.up.ty
-            && w.gate.stride == w.up.stride
-            && exp_fuse(pf.exp_split))
-        .then(|| k.gate_up.iter().find(|e| e.0 == w.gate.ty).map(|e| &e.1))
-        .flatten();
+        let fused =
+            (w.gate.ty == w.up.ty && w.gate.stride == w.up.stride && exp_fuse(pf.exp_split))
+                .then(|| k.gate_up.iter().find(|e| e.0 == w.gate.ty).map(|e| &e.1))
+                .flatten();
         if let Some(gate_up) = fused {
             self.pf_gate_up(
                 r,

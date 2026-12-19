@@ -141,8 +141,13 @@ impl Looped {
         let mut mix = Vec::with_capacity(adapter.mixers.len());
         let mut base = gm + np * hd;
         for _ in adapter.mixers.iter() {
-            mix.push((base, base + hd, base + hd + rm * hd, base + hd + rm * hd + hd * rm,
-                        base + hd + rm * hd + hd * rm + np * hd));
+            mix.push((
+                base,
+                base + hd,
+                base + hd + rm * hd,
+                base + hd + rm * hd + hd * rm,
+                base + hd + rm * hd + hd * rm + np * hd,
+            ));
             base += mix_bytes;
         }
         let total = base;
@@ -247,7 +252,9 @@ impl Looped {
 
     /// The number of core GDN layers (ascending) and core attention layers (ascending).
     fn core_counts(&self) -> (usize, usize) {
-        let ng = (self.core_start..self.core_end).filter(|&i| !is_attn(i)).count();
+        let ng = (self.core_start..self.core_end)
+            .filter(|&i| !is_attn(i))
+            .count();
         (ng, (self.core_end - self.core_start) - ng)
     }
 

@@ -15,6 +15,7 @@ pub mod gemm;
 pub mod hc;
 pub mod matvec;
 pub mod moe;
+pub mod nano;
 pub mod ple;
 pub mod sample;
 pub mod spec;

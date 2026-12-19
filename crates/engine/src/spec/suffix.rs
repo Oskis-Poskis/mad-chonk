@@ -165,7 +165,8 @@ impl SuffixIndex {
                 if self.toks[e + 1 - k..=e] == *gram {
                     let mut exact_k = k;
                     if k == KMAX {
-                        while exact_k < threshold && exact_k <= e
+                        while exact_k < threshold
+                            && exact_k <= e
                             && self.toks[e - exact_k] == self.toks[n - 1 - exact_k]
                         {
                             exact_k += 1;
@@ -216,14 +217,7 @@ impl SuffixIndex {
                 extra[idx - n]
             }
         };
-        const GAPS: [(usize, usize); 6] = [
-            (1, 1),
-            (2, 2),
-            (1, 2),
-            (2, 1),
-            (0, 1),
-            (1, 0),
-        ];
+        const GAPS: [(usize, usize); 6] = [(1, 1), (2, 2), (1, 2), (2, 1), (0, 1), (1, 0)];
         // Require at least 4 contiguous pre-edit tokens before a 1-2 token edit gap so random
         // short phrases in free-form prose/math never trigger false-positive W12 bridges.
         const GAP_MIN_PRE: usize = 4;
@@ -311,7 +305,6 @@ impl Region {
     }
 }
 
-
 /// DraftBridge policy (arXiv:2612.23924): extends MTP drafts with a read-only suffix-index
 /// continuation into the remaining columns of the verify window (`MAX_COLS - 1`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -391,9 +384,7 @@ impl SuffixSpec {
                     .parse::<usize>()
                     .ok()
                     .filter(|&k| k >= KMIN)
-                    .ok_or_else(|| {
-                        format!("suffix {s:?}: hybrid:K requires K >= {KMIN}")
-                    })?;
+                    .ok_or_else(|| format!("suffix {s:?}: hybrid:K requires K >= {KMIN}"))?;
                 Ok(SuffixSpec::Hybrid(k))
             }
             _ => {

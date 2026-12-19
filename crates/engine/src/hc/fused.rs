@@ -167,10 +167,21 @@ impl HcFused {
             shape: HcShape::from_env(),
         };
         // the single-column pipelines of every type up front (the decode step uses them all)
-        for ty in [GgmlType::Q8_0, GgmlType::Q5_K, GgmlType::Q4_K, GgmlType::BF16] {
+        for ty in [
+            GgmlType::Q8_0,
+            GgmlType::Q5_K,
+            GgmlType::Q4_K,
+            GgmlType::BF16,
+        ] {
             hf.kernel(gpu, true, ty, 1)?;
         }
-        for ty in [GgmlType::Q6_K, GgmlType::Q8_0, GgmlType::Q5_K, GgmlType::Q4_K, GgmlType::BF16] {
+        for ty in [
+            GgmlType::Q6_K,
+            GgmlType::Q8_0,
+            GgmlType::Q5_K,
+            GgmlType::Q4_K,
+            GgmlType::BF16,
+        ] {
             hf.kernel(gpu, false, ty, 1)?;
         }
         Ok(hf)
@@ -178,7 +189,10 @@ impl HcFused {
 
     /// Index of the pipeline for part A / B, weight type and column count (created on first use).
     fn kernel(&self, gpu: &Gpu, a: bool, ty: GgmlType, cols: u32) -> Result<usize> {
-        assert!((1..=crate::decode::MAX_COLS as u32).contains(&cols), "1..=MAX_COLS columns");
+        assert!(
+            (1..=crate::decode::MAX_COLS as u32).contains(&cols),
+            "1..=MAX_COLS columns"
+        );
         let sh = self.shape;
         let key = (a, ty, cols, sh);
         let mut ks = self.kernels.borrow_mut();
@@ -187,14 +201,18 @@ impl HcFused {
         }
         let (name, spv, k): (&'static str, &[u8], u64) = match (a, ty) {
             (true, GgmlType::Q8_0) if sh.xp => ("xp_hc_down_q8_0", kernels::XP_HC_DOWN_Q8_0, 512),
-            (true, GgmlType::Q8_0) if sh.down_fast > 0 => ("hc_down_q8_0_fast", kernels::HC_DOWN_Q8_0_FAST, 512),
+            (true, GgmlType::Q8_0) if sh.down_fast > 0 => {
+                ("hc_down_q8_0_fast", kernels::HC_DOWN_Q8_0_FAST, 512)
+            }
             (true, GgmlType::Q8_0) => ("hc_down_q8_0", kernels::HC_DOWN_Q8_0, 512),
             (true, GgmlType::Q5_K) => ("hc_down_q5_k", kernels::HC_DOWN_Q5_K, 512),
             (true, GgmlType::Q4_K) => ("hc_down_q4_k", kernels::HC_DOWN_Q4_K, 512),
             (true, GgmlType::BF16) => ("hc_down_bf16", kernels::HC_DOWN_BF16, 512),
             (false, GgmlType::Q6_K) if sh.xp => ("xp_hc_up_q6_k", kernels::XP_HC_UP_Q6_K, 256),
             (false, GgmlType::Q6_K) => ("hc_up_q6_k", kernels::HC_UP_Q6_K, 256),
-            (false, GgmlType::Q8_0) if sh.up_q8_fast => ("hc_up_q8_0_fast", kernels::HC_UP_Q8_0_FAST, 256),
+            (false, GgmlType::Q8_0) if sh.up_q8_fast => {
+                ("hc_up_q8_0_fast", kernels::HC_UP_Q8_0_FAST, 256)
+            }
             (false, GgmlType::Q8_0) => ("hc_up_q8_0", kernels::HC_UP_Q8_0, 256),
             (false, GgmlType::Q5_K) => ("hc_up_q5_k", kernels::HC_UP_Q5_K, 256),
             (false, GgmlType::Q4_K) => ("hc_up_q4_k", kernels::HC_UP_Q4_K, 256),
@@ -208,7 +226,10 @@ impl HcFused {
         };
         let grid84 = u32::from(sh.down_fast == 2);
         let (spec, n) = if a && ty == GgmlType::Q8_0 && !sh.xp {
-            ([lpr, cols, sh.down_rpg, grid84], if sh.down_fast > 0 { 4 } else { 3 })
+            (
+                [lpr, cols, sh.down_rpg, grid84],
+                if sh.down_fast > 0 { 4 } else { 3 },
+            )
         } else if !a && ty == GgmlType::Q8_0 && sh.up_q8_fast {
             ([lpr, cols, sh.up_passes, 0], 3)
         } else {

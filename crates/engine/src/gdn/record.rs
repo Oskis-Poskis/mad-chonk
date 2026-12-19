@@ -69,7 +69,10 @@ impl GdnKernels {
             let (_, kernel, groups) = &self.trials[i];
             return (kernel, [*groups, 32, 1]);
         }
-        (&self.delta_win, [if self.delta_fast { 8 } else { 4 }, 32, 1])
+        (
+            &self.delta_win,
+            [if self.delta_fast { 8 } else { 4 }, 32, 1],
+        )
     }
 
     /// Records one GDN layer for one token: reads `x` [2048], advances the state block at `state`,
@@ -158,7 +161,10 @@ impl GdnKernels {
         cols: u32,
     ) {
         use crate::matvec::Batch;
-        assert!((1..=crate::decode::MAX_COLS as u32).contains(&cols), "1..=MAX_COLS columns");
+        assert!(
+            (1..=crate::decode::MAX_COLS as u32).contains(&cols),
+            "1..=MAX_COLS columns"
+        );
         assert_eq!(state % 16, 0);
         let bt = |rows: u32, k: u32| Batch::cols(cols, k, rows);
         mv.record_batch(

@@ -47,8 +47,8 @@ impl<'g> Decoder<'g> {
         r.barrier();
         // res[s] = eh_proj · cat[s] for the 4 streams (same matrix, 4 inputs)
         static EH_COLS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let eh_cols = *EH_COLS
-            .get_or_init(|| std::env::var("AMD_ENGINE_MTP_EH_COLS").as_deref() == Ok("1"));
+        let eh_cols =
+            *EH_COLS.get_or_init(|| std::env::var("AMD_ENGINE_MTP_EH_COLS").as_deref() == Ok("1"));
         let eh_batch = if eh_cols {
             crate::matvec::Batch::cols(4, 4096, 2048)
         } else {
@@ -61,16 +61,7 @@ impl<'g> Decoder<'g> {
                 ..crate::matvec::Batch::ONE
             }
         };
-        k.mv.record_batch(
-            r,
-            m.eh_ty,
-            m.eh,
-            4096,
-            2048,
-            s.m_cat,
-            s.m_res[0],
-            &eh_batch,
-        );
+        k.mv.record_batch(r, m.eh_ty, m.eh, 4096, 2048, s.m_cat, s.m_res[0], &eh_batch);
         r.barrier();
         let [r0, r1] = s.m_res;
         self.record_mixer(r, false, &m.hc_attn, r0, None, r1, s.mixed, s.inj[0], 1);
@@ -243,7 +234,11 @@ impl<'g> Decoder<'g> {
                 unsafe impl Args for InArgs {}
                 let (k, ws, m) = (&self.k, &self.ws, &self.mtp);
                 let cat_buf = ws.logits; // idle during draft (>= 9 MiB)
-                let res0 = if self.win_last.1 == ws.res[0] { ws.res[1] } else { ws.res[0] };
+                let res0 = if self.win_last.1 == ws.res[0] {
+                    ws.res[1]
+                } else {
+                    ws.res[0]
+                };
                 r.dispatch(
                     &k.mtp_in,
                     [4, n_catch, 1],
@@ -279,15 +274,7 @@ impl<'g> Decoder<'g> {
                 }
                 r.barrier();
                 self.record_mixer(
-                    &mut r,
-                    true,
-                    &m.hc_attn,
-                    res0,
-                    None,
-                    ws.logits,
-                    ws.mixed,
-                    ws.inj[0],
-                    n_catch,
+                    &mut r, true, &m.hc_attn, res0, None, ws.logits, ws.mixed, ws.inj[0], n_catch,
                 );
                 r.barrier();
                 k.attn.record_append_cols(

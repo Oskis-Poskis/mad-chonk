@@ -1,0 +1,12 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Nano relu^2 activation: h[k] = (max(16 * tanh(u[k] / 16), 0))^2, n a multiple of 256.
+#include "common.glsl"
+layout(local_size_x = 256) in;
+layout(push_constant, scalar) uniform P { F32Buf u; F32Buf h; uint n; uint pad; } p;
+void main() {
+    uint k = gl_GlobalInvocationID.x;
+    float t = 16.0 * tanh(p.u.v[k] / 16.0);
+    t = max(t, 0.0);
+    p.h.v[k] = t * t;
+}

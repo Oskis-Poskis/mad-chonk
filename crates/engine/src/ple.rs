@@ -100,13 +100,17 @@ impl PleW {
         );
         assert!(
             matches!(te.ty, GgmlType::Q5_K | GgmlType::BF16) && te.dims == vec![2048, 248_320],
-            "token_embd.weight: {:?} {:?}", te.ty, te.dims
+            "token_embd.weight: {:?} {:?}",
+            te.ty,
+            te.dims
         );
         assert_eq!(pk.dims, vec![2048, 8192]);
         assert_eq!(pv.dims, vec![2048, 2048]);
         assert!(
             matches!(pc.ty, GgmlType::F16 | GgmlType::BF16) && pc.dims == vec![4, 8192],
-            "blk.1.ple_conv1d.weight: {:?} {:?}", pc.ty, pc.dims
+            "blk.1.ple_conv1d.weight: {:?} {:?}",
+            pc.ty,
+            pc.dims
         );
         PleW {
             emb_ty: te.ty,

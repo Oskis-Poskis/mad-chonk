@@ -166,7 +166,13 @@ impl Prefill {
     }
 
     /// `hot`: the ring of a tiered K/V cache ([`AttnCache::spec_hot`]), 0 otherwise.
-    pub(in crate::decode) fn new(gpu: &Gpu, ctx: u32, hot: u32, emb_ty: GgmlType, conv_ty: GgmlType) -> Result<Prefill> {
+    pub(in crate::decode) fn new(
+        gpu: &Gpu,
+        ctx: u32,
+        hot: u32,
+        emb_ty: GgmlType,
+        conv_ty: GgmlType,
+    ) -> Result<Prefill> {
         let (mut a, plan) = Self::plan(ctx, pf_max(), pf_batch());
         let bytes = plan.bytes();
         let (t, split) = (pf_max() as u64, split());
@@ -288,27 +294,57 @@ impl Prefill {
             vec![
                 (
                     GgmlType::IQ4_XS,
-                    gpu.kernel("gemm_expgu_iq4_xs", kernels::GEMM_EXPGU_IQ4_XS, 32, &[exp_wahead])?,
+                    gpu.kernel(
+                        "gemm_expgu_iq4_xs",
+                        kernels::GEMM_EXPGU_IQ4_XS,
+                        32,
+                        &[exp_wahead],
+                    )?,
                 ),
                 (
                     GgmlType::IQ3_XXS,
-                    gpu.kernel("gemm_expgu_iq3_xxs", kernels::GEMM_EXPGU_IQ3_XXS, 32, &[exp_wahead])?,
+                    gpu.kernel(
+                        "gemm_expgu_iq3_xxs",
+                        kernels::GEMM_EXPGU_IQ3_XXS,
+                        32,
+                        &[exp_wahead],
+                    )?,
                 ),
                 (
                     GgmlType::IQ3_S,
-                    gpu.kernel("gemm_expgu_iq3_s", kernels::GEMM_EXPGU_IQ3_S, 32, &[exp_wahead])?,
+                    gpu.kernel(
+                        "gemm_expgu_iq3_s",
+                        kernels::GEMM_EXPGU_IQ3_S,
+                        32,
+                        &[exp_wahead],
+                    )?,
                 ),
                 (
                     GgmlType::IQ2_S,
-                    gpu.kernel("gemm_expgu_iq2_s", kernels::GEMM_EXPGU_IQ2_S, 32, &[exp_wahead])?,
+                    gpu.kernel(
+                        "gemm_expgu_iq2_s",
+                        kernels::GEMM_EXPGU_IQ2_S,
+                        32,
+                        &[exp_wahead],
+                    )?,
                 ),
                 (
                     GgmlType::IQ2_XS,
-                    gpu.kernel("gemm_expgu_iq2_xs", kernels::GEMM_EXPGU_IQ2_XS, 32, &[exp_wahead])?,
+                    gpu.kernel(
+                        "gemm_expgu_iq2_xs",
+                        kernels::GEMM_EXPGU_IQ2_XS,
+                        32,
+                        &[exp_wahead],
+                    )?,
                 ),
                 (
                     GgmlType::IQ2_XXS,
-                    gpu.kernel("gemm_expgu_iq2_xxs", kernels::GEMM_EXPGU_IQ2_XXS, 32, &[exp_wahead])?,
+                    gpu.kernel(
+                        "gemm_expgu_iq2_xxs",
+                        kernels::GEMM_EXPGU_IQ2_XXS,
+                        32,
+                        &[exp_wahead],
+                    )?,
                 ),
             ]
         } else {
@@ -327,9 +363,21 @@ impl Prefill {
             #[cfg(test)]
             delta_groups: 4,
             ple_mix: k("pf_ple_mix", kernels::PF_PLE_MIX)?,
-            ple_conv: gpu.kernel("pf_ple_conv", kernels::PF_PLE_CONV, 32, &[u32::from(conv_ty == GgmlType::BF16)])?,
+            ple_conv: gpu.kernel(
+                "pf_ple_conv",
+                kernels::PF_PLE_CONV,
+                32,
+                &[u32::from(conv_ty == GgmlType::BF16)],
+            )?,
             mtp_in_batch: mtp_batch()
-                .then(|| gpu.kernel("pf_mtp_in", kernels::PF_MTP_IN, 32, &[u32::from(emb_ty == GgmlType::BF16)]))
+                .then(|| {
+                    gpu.kernel(
+                        "pf_mtp_in",
+                        kernels::PF_MTP_IN,
+                        32,
+                        &[u32::from(emb_ty == GgmlType::BF16)],
+                    )
+                })
                 .transpose()?,
             sort: k("pf_moe_sort", kernels::PF_MOE_SORT)?,
             gather: k("pf_moe_gather", kernels::PF_MOE_GATHER)?,
@@ -377,27 +425,57 @@ impl Prefill {
                 ),
                 (
                     GgmlType::IQ3_S,
-                    gpu.kernel("gemm_exp_iq3_s", kernels::GEMM_EXP_IQ3_S, 32, &[expert, exp_ahead, exp_wahead])?,
+                    gpu.kernel(
+                        "gemm_exp_iq3_s",
+                        kernels::GEMM_EXP_IQ3_S,
+                        32,
+                        &[expert, exp_ahead, exp_wahead],
+                    )?,
                 ),
                 (
                     GgmlType::IQ3_XXS,
-                    gpu.kernel("gemm_exp_iq3_xxs", kernels::GEMM_EXP_IQ3_XXS, 32, &[expert, exp_ahead, exp_wahead])?,
+                    gpu.kernel(
+                        "gemm_exp_iq3_xxs",
+                        kernels::GEMM_EXP_IQ3_XXS,
+                        32,
+                        &[expert, exp_ahead, exp_wahead],
+                    )?,
                 ),
                 (
                     GgmlType::IQ2_S,
-                    gpu.kernel("gemm_exp_iq2_s", kernels::GEMM_EXP_IQ2_S, 32, &[expert, exp_ahead, exp_wahead])?,
+                    gpu.kernel(
+                        "gemm_exp_iq2_s",
+                        kernels::GEMM_EXP_IQ2_S,
+                        32,
+                        &[expert, exp_ahead, exp_wahead],
+                    )?,
                 ),
                 (
                     GgmlType::IQ2_XS,
-                    gpu.kernel("gemm_exp_iq2_xs", kernels::GEMM_EXP_IQ2_XS, 32, &[expert, exp_ahead, exp_wahead])?,
+                    gpu.kernel(
+                        "gemm_exp_iq2_xs",
+                        kernels::GEMM_EXP_IQ2_XS,
+                        32,
+                        &[expert, exp_ahead, exp_wahead],
+                    )?,
                 ),
                 (
                     GgmlType::IQ2_XXS,
-                    gpu.kernel("gemm_exp_iq2_xxs", kernels::GEMM_EXP_IQ2_XXS, 32, &[expert, exp_ahead, exp_wahead])?,
+                    gpu.kernel(
+                        "gemm_exp_iq2_xxs",
+                        kernels::GEMM_EXP_IQ2_XXS,
+                        32,
+                        &[expert, exp_ahead, exp_wahead],
+                    )?,
                 ),
                 (
                     GgmlType::IQ1_M,
-                    gpu.kernel("gemm_exp_iq1_m", kernels::GEMM_EXP_IQ1_M, 32, &[expert, exp_ahead, 0])?,
+                    gpu.kernel(
+                        "gemm_exp_iq1_m",
+                        kernels::GEMM_EXP_IQ1_M,
+                        32,
+                        &[expert, exp_ahead, 0],
+                    )?,
                 ),
             ],
             exp1: if split && (mixer::single_role("exp_gu") || mixer::single_role("exp_down")) {

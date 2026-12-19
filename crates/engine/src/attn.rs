@@ -285,7 +285,10 @@ pub fn kv_hot_for_gpu(gpu: &Gpu, ctx: u32, q8: bool, prefill_bytes: u64) -> u32 
     }
     let full_kv = 11 * AttnCache::bytes(ctx, q8);
     let headroom = full_kv + prefill_bytes + (512 << 20);
-    if gpu.budget(gpu::Heap::Device).is_ok_and(|b| b.free() >= headroom) {
+    if gpu
+        .budget(gpu::Heap::Device)
+        .is_ok_and(|b| b.free() >= headroom)
+    {
         ctx
     } else {
         kv_hot(ctx, q8)
@@ -294,7 +297,11 @@ pub fn kv_hot_for_gpu(gpu: &Gpu, ctx: u32, q8: bool, prefill_bytes: u64) -> u32 
 
 pub fn score_stride(ctx: u32) -> u32 {
     let b = ctx / 4;
-    if b > 32768 { b.next_multiple_of(32768) } else { b }
+    if b > 32768 {
+        b.next_multiple_of(32768)
+    } else {
+        b
+    }
 }
 
 /// Cells a kernel may find written beyond the position of its column 0 (window columns, a padded chunk);

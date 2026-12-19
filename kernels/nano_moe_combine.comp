@@ -1,0 +1,16 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Nano MoE combine: moe_out[i] = sum_{n < 10} wts[n] * ys[n * 768 + i], i < 768. Grid [3, 1, 1].
+#include "common.glsl"
+layout(local_size_x = 256) in;
+layout(push_constant, scalar) uniform P {
+    F32Buf ys;   // f32[10 * 768] per-expert down projections
+    F32Buf wts;  // f32[10] routing weights
+    F32Buf o;  // out f32[768]
+} p;
+void main() {
+    uint i = gl_WorkGroupID.x * 256u + gl_LocalInvocationIndex;
+    float acc = 0.0;
+    for (uint n = 0u; n < 10u; n++) acc += p.wts.v[n] * p.ys.v[n * 768u + i];
+    p.o.v[i] = acc;
+}

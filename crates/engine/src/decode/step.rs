@@ -109,8 +109,16 @@ impl<'g> Decoder<'g> {
                     }
                     if side == 0 {
                         if self.df_capture {
-                            if let (Some(df), Some(slot)) = (&self.dflash2, crate::dflash2::target_slot($il)) {
-                                df.record_capture_f32(&mut r, s.mixed, 1, slot, crate::dflash2::FeatSrc::Step);
+                            if let (Some(df), Some(slot)) =
+                                (&self.dflash2, crate::dflash2::target_slot($il))
+                            {
+                                df.record_capture_f32(
+                                    &mut r,
+                                    s.mixed,
+                                    1,
+                                    slot,
+                                    crate::dflash2::FeatSrc::Step,
+                                );
                             }
                         }
                         mark!(if is_attn($il) { "attention" } else { "GDN" });
@@ -123,9 +131,8 @@ impl<'g> Decoder<'g> {
                                 } else {
                                     lp.unwrap().gdn_addr($il, $pass)
                                 };
-                                k.gdn.record(
-                                    &mut r, &k.mv, w, &s.gdn, self.eps, st, s.mixed, s.out,
-                                );
+                                k.gdn
+                                    .record(&mut r, &k.mv, w, &s.gdn, self.eps, st, s.mixed, s.out);
                             }
                             Mixer::Attn(w, c) => {
                                 let cache = if $pass == 0 {
@@ -167,7 +174,8 @@ impl<'g> Decoder<'g> {
                         }
                     } else {
                         mark!("MoE");
-                        let (routed, shared) = (on("moe") && on("routed"), on("moe") && on("shared"));
+                        let (routed, shared) =
+                            (on("moe") && on("routed"), on("moe") && on("shared"));
                         k.moe.record_parts(
                             &mut r, &k.mv, &l.moe, &s.moe, s.mixed, s.out, 1, routed, shared,
                         );
@@ -239,7 +247,16 @@ impl<'g> Decoder<'g> {
         if let Some(l) = lp {
             for p in 1..np {
                 mark!("loop entry");
-                l.record_entry(&mut r, p, 1, l.anchor, l.mprev, l.nsx, l.tmp, s.res[1 - cur]);
+                l.record_entry(
+                    &mut r,
+                    p,
+                    1,
+                    l.anchor,
+                    l.mprev,
+                    l.nsx,
+                    l.tmp,
+                    s.res[1 - cur],
+                );
                 r.barrier();
                 cur = 1 - cur;
                 for il in c0..c1 {

@@ -93,7 +93,8 @@ pub(super) fn resume(
     // state. Its end gets a checkpoint first: a parked sequence resumes at checkpoints only.
     let t_swap = Instant::now();
     let leaves = sess.fed > 0 && same + 1 < sess.np && sess.fed >= r_live + SWAP_MIN;
-    if park > 0 && (leaves || ((best.is_some() || pinned_resume.is_some()) && sess.fed >= SWAP_MIN)) {
+    if park > 0 && (leaves || ((best.is_some() || pinned_resume.is_some()) && sess.fed >= SWAP_MIN))
+    {
         let park_fed = if sess.spec && !sess.end_mtp {
             dec.checkpoint_at_mtp(sess.fed as u32).unwrap_or(0)
         } else {

@@ -94,8 +94,16 @@ impl<'g> Decoder<'g> {
                 cur = 1 - cur;
                 if side == 0 {
                     if self.df_capture {
-                        if let (Some(df), Some(slot)) = (&self.dflash2, crate::dflash2::target_slot(il)) {
-                            df.record_capture_f32(&mut r, s.mixed, cols, slot, crate::dflash2::FeatSrc::Win);
+                        if let (Some(df), Some(slot)) =
+                            (&self.dflash2, crate::dflash2::target_slot(il))
+                        {
+                            df.record_capture_f32(
+                                &mut r,
+                                s.mixed,
+                                cols,
+                                slot,
+                                crate::dflash2::FeatSrc::Win,
+                            );
                         }
                     }
                     match &l.mixer {

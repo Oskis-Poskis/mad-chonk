@@ -40,11 +40,10 @@ impl<'g> Decoder<'g> {
     /// checkpoint slot.
     pub(crate) fn park_prefix_size(&self, len: u32) -> u64 {
         let (cells, pooled) = self.parked_cache_layout(len);
-        let slot_bytes = self
-            .slots
-            .iter()
-            .find(|s| s.len == len)
-            .map_or_else(|| self.ckpt_parts().iter().map(|p| p.2).sum(), |s| s.buf.size);
+        let slot_bytes = self.slots.iter().find(|s| s.len == len).map_or_else(
+            || self.ckpt_parts().iter().map(|p| p.2).sum(),
+            |s| s.buf.size,
+        );
         (2 * cells + pooled) * self.caches.len() as u64 + slot_bytes
     }
 
@@ -123,7 +122,9 @@ impl<'g> Decoder<'g> {
                 .buf
                 .mapped()
                 .expect("checkpoint host buffer is mapped");
-            let dst_ptr = slot_buf.mapped().expect("pinned checkpoint buffer is mapped");
+            let dst_ptr = slot_buf
+                .mapped()
+                .expect("pinned checkpoint buffer is mapped");
             std::ptr::copy_nonoverlapping(src_ptr, dst_ptr, slot_size as usize);
         }
         Ok(Parked {

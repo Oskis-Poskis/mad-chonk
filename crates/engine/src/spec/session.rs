@@ -422,12 +422,7 @@ impl Session {
     /// Pins `prefix` (must match a live checkpoint at `prefix.len()`) in the protected L2 Host-RAM
     /// slot if `prefix_cache` is enabled, `prefix.len() >= pin_min_tokens`, and it fits within
     /// `pin_budget_bytes`. Never evicts or disturbs the live sequence.
-    pub(super) fn pin_prefix(
-        &mut self,
-        dec: &mut Decoder,
-        prefix: &[u32],
-        spec: bool,
-    ) -> bool {
+    pub(super) fn pin_prefix(&mut self, dec: &mut Decoder, prefix: &[u32], spec: bool) -> bool {
         let Some(cfg) = self.prefix_cache else {
             return false;
         };
@@ -493,7 +488,8 @@ impl Session {
                 handed: s.p.handed(),
             })
             .collect();
-        let Some(gone) = victims_with_budget(&shelf, limit, budget, bytes, keep, stays, handed) else {
+        let Some(gone) = victims_with_budget(&shelf, limit, budget, bytes, keep, stays, handed)
+        else {
             return false;
         };
         let kept = self.shelf.iter().find(|s| Some(s.used) == keep);
@@ -700,8 +696,7 @@ fn pick_ckpt_victim(l: &[u32], keep: &[usize], pin_prefix: usize) -> Option<usiz
     }
     (0..l.len() - 1)
         .filter(|&i| {
-            !keep.contains(&(l[i] as usize))
-                && (pin_prefix == 0 || l[i] as usize != pin_prefix)
+            !keep.contains(&(l[i] as usize)) && (pin_prefix == 0 || l[i] as usize != pin_prefix)
         })
         .min_by_key(|&i| l[i + 1] - if i == 0 { 0 } else { l[i - 1] })
 }
@@ -826,12 +821,28 @@ mod tests {
         let shelf = [e(2, 1, false), e(2, 2, false), e(2, 3, false)];
         // Adding a 2 GiB session evicts only the oldest unprotected shelf entry (index 0)
         assert_eq!(
-            victims_with_budget(&shelf, cfg.park_slots, shelf_budget, 2 << 30, None, false, false),
+            victims_with_budget(
+                &shelf,
+                cfg.park_slots,
+                shelf_budget,
+                2 << 30,
+                None,
+                false,
+                false
+            ),
             Some(vec![0])
         );
         // A 7 GiB session cannot exceed the remaining 6 GiB shelf budget (pinned 2 GiB is never evicted)
         assert_eq!(
-            victims_with_budget(&shelf, cfg.park_slots, shelf_budget, 7 << 30, None, false, false),
+            victims_with_budget(
+                &shelf,
+                cfg.park_slots,
+                shelf_budget,
+                7 << 30,
+                None,
+                false,
+                false
+            ),
             None
         );
 

@@ -107,13 +107,19 @@ impl<'g> Decoder<'g> {
                         }
                         match &l.mixer {
                             Mixer::Gdn(w, st) => {
-                                let st =
-                                    if $pass == 0 { *st } else { lp.unwrap().gdn_addr($il, $pass) };
+                                let st = if $pass == 0 {
+                                    *st
+                                } else {
+                                    lp.unwrap().gdn_addr($il, $pass)
+                                };
                                 self.pf_gdn(&mut r, pf, w, st, n, nr);
                             }
                             Mixer::Attn(w, c) => {
-                                let cache =
-                                    if $pass == 0 { c } else { lp.unwrap().attn_cache($il, $pass) };
+                                let cache = if $pass == 0 {
+                                    c
+                                } else {
+                                    lp.unwrap().attn_cache($il, $pass)
+                                };
                                 self.pf_attn(&mut r, pf, w, cache, n, nr, pos0, $il / 4);
                             }
                         }
@@ -423,7 +429,8 @@ impl<'g> Decoder<'g> {
 
     /// Whether a chunk of `n` tokens at `pos` fits: its padding to 64 tokens must end inside the context.
     pub fn prefill_fits(&self, pos: u32, n: u32) -> bool {
-        (1..=pf_batch()).contains(&n) && pos as u64 + n.next_multiple_of(64) as u64 <= self.ctx as u64
+        (1..=pf_batch()).contains(&n)
+            && pos as u64 + n.next_multiple_of(64) as u64 <= self.ctx as u64
     }
 
     /// Whether a chunk with MTP cells can start at `pos`: the hidden row of `pos - 1` is at hand (empty

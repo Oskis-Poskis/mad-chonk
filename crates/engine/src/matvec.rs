@@ -362,7 +362,8 @@ impl MatVec {
             assert!((1..=12).contains(&bt.expert_cols));
             assert!(bt.expert_cols == 1 || (bt.ids != 0 && bt.slots == 8 * bt.expert_cols));
             // without the dedup every slot is its own 1-column product
-            let use_dedup = sh.dedup || (form == 3 && Self::iq_dedup_mode().1 && bt.ids != 0 && bt.expert_cols > 1);
+            let use_dedup = sh.dedup
+                || (form == 3 && Self::iq_dedup_mode().1 && bt.ids != 0 && bt.expert_cols > 1);
             let expert_cols = if use_dedup { bt.expert_cols } else { 1 };
             let key: Variant = (ty, 0, rpg, false, expert_cols, sh.wave, form);
             let mut ks = self.kernels.borrow_mut();
@@ -455,7 +456,7 @@ impl MatVec {
             y_stride: bt.y_stride,
             x_col: bt.x_col,
             y_col: bt.y_col,
-                lut: self.iq_lut.addr,
+            lut: self.iq_lut.addr,
         };
         r.dispatch(kern, [rows.div_ceil(rpw), bt.slots, groups_z], &args);
     }
@@ -487,7 +488,8 @@ impl MatVec {
         y: u64,
         cols: u32,
     ) -> bool {
-        if !Self::mvd_q8_gu_enabled() || !self.dense_rows || !(1..=12).contains(&cols) || rows < 64 {
+        if !Self::mvd_q8_gu_enabled() || !self.dense_rows || !(1..=12).contains(&cols) || rows < 64
+        {
             return false;
         }
         #[repr(C)]
@@ -542,12 +544,14 @@ impl MatVec {
     /// (`AMD_ENGINE_MVR_IQ_DEDUP` = `1` | `gu` | `down`, default off).
     pub fn iq_dedup_mode() -> (bool, bool) {
         static MODE: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
-        *MODE.get_or_init(|| match std::env::var("AMD_ENGINE_MVR_IQ_DEDUP").as_deref() {
-            Ok("1") | Ok("both") => (true, true),
-            Ok("gu") => (true, false),
-            Ok("down") => (false, true),
-            _ => (false, false),
-        })
+        *MODE.get_or_init(
+            || match std::env::var("AMD_ENGINE_MVR_IQ_DEDUP").as_deref() {
+                Ok("1") | Ok("both") => (true, true),
+                Ok("gu") => (true, false),
+                Ok("down") => (false, true),
+                _ => (false, false),
+            },
+        )
     }
 
     /// Fused MoE gate + up + swiglu for K=2048 SC117 IQ routed experts (opt-in `AMD_ENGINE_MVR_IQ_FUSED_GU=1`).
@@ -581,18 +585,25 @@ impl MatVec {
             _ => return false,
         };
         let width = if bt.ids != 0 { bt.expert_cols } else { bt.cols };
-        let dedup_gu = Self::iq_dedup_mode().0 && bt.ids != 0 && (2..=12).contains(&width) && bt.slots <= 128;
+        let dedup_gu =
+            Self::iq_dedup_mode().0 && bt.ids != 0 && (2..=12).contains(&width) && bt.slots <= 128;
         let ncol = if dedup_gu { width } else { 1 };
-        let wave = self.shapes.wave4.filter(|_| width == 4).unwrap_or(self.shapes.wave);
+        let wave = self
+            .shapes
+            .wave4
+            .filter(|_| width == 4)
+            .unwrap_or(self.shapes.wave);
         let rpg = self.shapes.mvr_iq_rpg[0];
         static OVERLAP: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
         let overlap = if ty == GgmlType::Q4_K {
             0
         } else {
-            *OVERLAP.get_or_init(|| match std::env::var("AMD_ENGINE_MVR_IQ_OVERLAP_GU").as_deref() {
-                Ok("1") => 1,
-                Ok("2") => 2,
-                _ => 0,
+            *OVERLAP.get_or_init(|| {
+                match std::env::var("AMD_ENGINE_MVR_IQ_OVERLAP_GU").as_deref() {
+                    Ok("1") => 1,
+                    Ok("2") => 2,
+                    _ => 0,
+                }
             })
         };
         let key: Variant = (ty, 1, rpg, true, ncol, wave, 99 + overlap);
@@ -601,7 +612,9 @@ impl MatVec {
             Some(i) => i,
             None => {
                 let k = if ty == GgmlType::Q4_K {
-                    r.gpu().kernel(name, spv, wave, &[ncol]).expect("mvr_q4k_gu pipeline")
+                    r.gpu()
+                        .kernel(name, spv, wave, &[ncol])
+                        .expect("mvr_q4k_gu pipeline")
                 } else {
                     r.gpu()
                         .kernel(name, spv, wave, &[ncol, overlap])

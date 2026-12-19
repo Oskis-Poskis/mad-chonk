@@ -1,0 +1,56 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Nano MoE routing, one token: 512 experts, p = sigmoid(logits), select top-10 by p + probs_b (largest
+// score first, lower index on ties), wts = p_sel / max(sum p_sel, 2^-14) * 3.16. One workgroup of 512
+// threads (16 waves), thread i = expert i.
+#include "common.glsl"
+layout(local_size_x = 512) in;
+layout(push_constant, scalar) uniform P {
+    F32Buf logits;  // f32[512] router logits
+    F32Buf probs_b; // f32[512] selection bias (score space)
+    U32Buf ids;     // out u32[10] selected experts, best first
+    F32Buf wts;     // out f32[10] normalised weights
+} p;
+shared float red[16];
+shared uint redu[16];
+shared float psel[10];
+float group_max(float v) {
+    v = subgroupMax(v);
+    barrier();
+    if (subgroupElect()) red[gl_SubgroupID] = v;
+    barrier();
+    float m = red[0];
+    for (uint i = 1u; i < 16u; i++) m = max(m, red[i]);
+    return m;
+}
+uint group_min_u(uint v) {
+    v = subgroupMin(v);
+    barrier();
+    if (subgroupElect()) redu[gl_SubgroupID] = v;
+    barrier();
+    uint m = redu[0];
+    for (uint i = 1u; i < 16u; i++) m = min(m, redu[i]);
+    return m;
+}
+void main() {
+    uint i = gl_LocalInvocationIndex;
+    float pr = 1.0 / (1.0 + exp(-p.logits.v[i]));
+    float sc = pr + p.probs_b.v[i];
+    bool taken = false;
+    for (uint n = 0u; n < 10u; n++) {
+        float v = taken ? -1.0 / 0.0 : sc;
+        float m = group_max(v);
+        uint who = group_min_u(v == m && !taken ? i : 0xffffffffu);
+        if (i == who) {
+            taken = true;
+            p.ids.v[n] = i;
+            psel[n] = pr;
+        }
+    }
+    barrier();
+    if (i < 10u) {
+        float sum = 0.0;
+        for (uint n = 0u; n < 10u; n++) sum += psel[n];
+        p.wts.v[i] = psel[i] / max(sum, 6.1035156e-5) * 3.16;
+    }
+}

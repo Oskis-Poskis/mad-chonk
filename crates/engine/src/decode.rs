@@ -37,6 +37,7 @@ pub use experts::ExpertIds;
 mod memory;
 mod mixer;
 pub use memory::MemoryReport;
+mod looped;
 mod mtp;
 mod shortlist;
 mod step;
@@ -44,7 +45,6 @@ mod tier;
 pub mod trace;
 mod vision;
 mod window;
-mod looped;
 use looped::{Looped, loop_passes};
 
 pub const N_LAYER: usize = 40;
@@ -317,7 +317,11 @@ impl<'g> Decoder<'g> {
         let Some(l) = self.looped.as_ref() else {
             return Ok(());
         };
-        assert!((1..=l.passes).contains(&p), "loop_passes {p}: 1 to {}", l.passes);
+        assert!(
+            (1..=l.passes).contains(&p),
+            "loop_passes {p}: 1 to {}",
+            l.passes
+        );
         if self.loop_np != p {
             self.loop_np = p;
             // the step is a recorded command buffer: the pass count changes its shape

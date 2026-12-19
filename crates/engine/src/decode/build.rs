@@ -101,8 +101,8 @@ impl<'g> Decoder<'g> {
         let np_env = loop_passes();
         let loop_cfg = if np_env > 0 {
             let path = std::env::var("AMD_ENGINE_LOOP").expect("AMD_ENGINE_LOOP set");
-            let am = gguf::Model::open(&path)
-                .map_err(|e| gpu::Error::Io(format!("{path}: {e}")))?;
+            let am =
+                gguf::Model::open(&path).map_err(|e| gpu::Error::Io(format!("{path}: {e}")))?;
             let adapter = model::looped::LoopAdapter::load(&am, np_env, N_LAYER)
                 .map_err(|e| gpu::Error::Missing(format!("{path}: {e}")))?;
             Some((adapter, np_env))
@@ -122,7 +122,12 @@ impl<'g> Decoder<'g> {
             attn,
             smp: Sampler::new(gpu)?,
             ple: PleKernels::new_for(gpu, ple_w.emb_ty, ple_w.conv_ty)?,
-            mtp_in: gpu.kernel("mtp_in", kernels::MTP_IN, 32, &[u32::from(ple_w.emb_ty == GgmlType::BF16)])?,
+            mtp_in: gpu.kernel(
+                "mtp_in",
+                kernels::MTP_IN,
+                32,
+                &[u32::from(ple_w.emb_ty == GgmlType::BF16)],
+            )?,
             gather: gpu.kernel("gather_rows", kernels::GATHER_ROWS, 32, &[])?,
         };
         let step = gpu.buffer(Heap::Bar, STEP_BYTES)?;
@@ -244,8 +249,10 @@ impl<'g> Decoder<'g> {
 
         let n_gdn = (0..N_LAYER).filter(|&i| !is_attn(i)).count() as u64;
         let n_core_gdn = (c0..c1).filter(|&i| !is_attn(i)).count() as u64;
-        let mut states =
-            gpu.arena(Heap::Device, (n_gdn + n_core_gdn * (np as u64 - 1)) * GdnState::BYTES)?;
+        let mut states = gpu.arena(
+            Heap::Device,
+            (n_gdn + n_core_gdn * (np as u64 - 1)) * GdnState::BYTES,
+        )?;
         let mut caches = Vec::new();
         let mut hosts = Vec::new();
         let mut slotbufs = Vec::new();

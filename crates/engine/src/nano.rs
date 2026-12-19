@@ -1,0 +1,1386 @@
+//! GPU decode engine for Mistral 5 Nano (NemoChonk 95B-A7B, GGUF arch `nemochonk`) on the RX 7900 XTX.
+//!
+//! One decode step: embed -> 40 layers (HC read -> GDN or sparse attention -> HC write; then FFN read ->
+//! MoE / dense -> HC write) -> HC head read -> LM head -> sampler. The MTP block is a separate GGUF and
+//! is not part of this path.
+//!
+//! Shapes: n_embd 3072, HC 3 streams (residual [3][3072]), 16 q heads / 1 kv head / head_dim 256 (NoPE),
+//! indexer 4 x 128 top-2048, GDN 24 groups / state 128 / householder 3 / v 64 / conv 4, MoE 512 top-10
+//! latent 768 expert FF 4096, shared FF 4096, dense FF 12288, vocab 262144.
+
+use crate::matvec::{Batch, MatVec};
+use crate::sample::{SampleOut, SampleParams, Sampler, cand_bytes};
+use crate::weights::{DeviceTensor, DeviceWeights};
+use gguf::GgmlType;
+use gpu::{Arena, Args, Buffer, Gpu, Heap, Kernel, Recorder, Result, Staging, kernels};
+
+pub const E: u32 = 3072;
+pub const HC: u32 = 3;
+pub const DW: u32 = 9216; // 3 * 3072
+pub const NH: u32 = 16;
+pub const HD: u32 = 256;
+pub const IH: u32 = 4;
+pub const IHD: u32 = 128;
+pub const IDX_TOP: u32 = 2048;
+pub const NE: u32 = 512;
+pub const NU: u32 = 10;
+pub const LAT: u32 = 768;
+pub const SHFF: u32 = 4096;
+pub const DFF: u32 = 12288;
+pub const GDN_H: u32 = 24;
+pub const GDN_D: u32 = 128;
+pub const GDN_R: u32 = 3;
+pub const GDN_V: u32 = 64;
+pub const GDN_CH: u32 = 16896; // q 3072 | k 9216 | v 4608
+pub const N_LAYER: usize = 40;
+pub const NANO_VOCAB: u32 = 262_144;
+pub const N_ATTN_CHUNKS: u32 = IDX_TOP / 64; // 32
+
+/// A weight on the GPU: type, address, and (for expert stacks) the per-expert byte stride.
+#[derive(Clone, Copy, Debug)]
+pub struct Mat {
+    pub ty: GgmlType,
+    pub addr: u64,
+    pub stride: u64,
+}
+
+impl Mat {
+    fn of(t: &DeviceTensor) -> Mat {
+        Mat {
+            ty: t.ty,
+            addr: t.addr,
+            stride: 0,
+        }
+    }
+    fn experts(t: &DeviceTensor, n: u64) -> Mat {
+        Mat {
+            ty: t.ty,
+            addr: t.addr,
+            stride: t.bytes / n,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct NanoHcW {
+    pub read: u64,
+    pub write: u64,
+    pub mix: u64, // f16 [3][3]
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct NanoGdnW {
+    pub q: Mat,
+    pub k: Mat,
+    pub v: Mat,
+    pub gate: Mat,
+    pub out: Mat,
+    pub conv1d: Mat,
+    pub alpha: Mat,
+    pub beta: Mat,
+    pub a: u64,
+    pub dt_bias: u64,
+    pub norm: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct NanoAttnW {
+    pub q: Mat,
+    pub k: Mat,
+    pub v: Mat,
+    pub out: Mat,
+    pub idx_k: Mat,
+    pub idx_q_b: Mat,
+    pub idx_proj: Mat,
+    pub idx_k_norm: u64,
+    pub idx_k_norm_b: u64,
+    pub idx_q_norm: u64,
+    pub idx_q_norm_b: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct NanoMoeW {
+    pub router: Mat,
+    pub probs_b: u64,
+    pub up: Mat,
+    pub down: Mat,
+    pub latent_down: Mat,
+    pub latent_up: Mat,
+    pub routed_norm: u64,
+    pub shexp_up: Mat,
+    pub shexp_down: Mat,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct NanoDenseW {
+    pub up: Mat,
+    pub down: Mat,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum NanoMixerW {
+    Gdn(NanoGdnW),
+    Attn(NanoAttnW),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum NanoFfnW {
+    Moe(NanoMoeW),
+    Dense(NanoDenseW),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct NanoLayerW {
+    pub attn_norm: u64,
+    pub hc_attn: NanoHcW,
+    pub mixer: NanoMixerW,
+    pub hc_ffn: Option<NanoHcW>,
+    pub ffn_norm: Option<u64>,
+    pub ffn_pre_exp_norm: Option<u64>,
+    pub hc_moe_read: Option<u64>,
+    pub ffn: Option<NanoFfnW>,
+}
+
+pub struct NanoWeightsW {
+    pub token_embd: Mat,
+    pub output: Mat,
+    pub output_norm: u64,
+    pub hc_head_read: u64,
+    pub layers: Vec<NanoLayerW>,
+}
+
+fn t<'a>(w: &'a DeviceWeights, name: &str) -> &'a DeviceTensor {
+    w.get(name)
+        .unwrap_or_else(|| panic!("missing tensor {name}"))
+}
+fn addr(w: &DeviceWeights, name: &str) -> u64 {
+    t(w, name).addr
+}
+
+impl NanoWeightsW {
+    pub fn from_weights(w: &DeviceWeights, cfg: &model::nano::NanoConfig) -> NanoWeightsW {
+        let layers = (0..cfg.n_layer)
+            .map(|il| {
+                let p = format!("blk.{il}.");
+                let hc = |which: &str| NanoHcW {
+                    read: addr(w, &format!("{p}hc_{which}_read.weight")),
+                    write: addr(w, &format!("{p}hc_{which}_write.weight")),
+                    mix: addr(w, &format!("{p}hc_{which}_mix.weight")),
+                };
+                let mixer = if cfg.attn[il] {
+                    NanoMixerW::Attn(NanoAttnW {
+                        q: Mat::of(t(w, &format!("{p}attn_q.weight"))),
+                        k: Mat::of(t(w, &format!("{p}attn_k.weight"))),
+                        v: Mat::of(t(w, &format!("{p}attn_v.weight"))),
+                        out: Mat::of(t(w, &format!("{p}attn_output.weight"))),
+                        idx_k: Mat::of(t(w, &format!("{p}indexer.attn_k.weight"))),
+                        idx_q_b: Mat::of(t(w, &format!("{p}indexer.attn_q_b.weight"))),
+                        idx_proj: Mat::of(t(w, &format!("{p}indexer.proj.weight"))),
+                        idx_k_norm: addr(w, &format!("{p}indexer.k_norm.weight")),
+                        idx_k_norm_b: addr(w, &format!("{p}indexer.k_norm.bias")),
+                        idx_q_norm: addr(w, &format!("{p}indexer.q_norm.weight")),
+                        idx_q_norm_b: addr(w, &format!("{p}indexer.q_norm.bias")),
+                    })
+                } else {
+                    NanoMixerW::Gdn(NanoGdnW {
+                        q: Mat::of(t(w, &format!("{p}attn_q.weight"))),
+                        k: Mat::of(t(w, &format!("{p}attn_k.weight"))),
+                        v: Mat::of(t(w, &format!("{p}attn_v.weight"))),
+                        gate: Mat::of(t(w, &format!("{p}attn_gate.weight"))),
+                        out: Mat::of(t(w, &format!("{p}attn_output.weight"))),
+                        conv1d: Mat::of(t(w, &format!("{p}ssm_conv1d.weight"))),
+                        alpha: Mat::of(t(w, &format!("{p}ssm_alpha.weight"))),
+                        beta: Mat::of(t(w, &format!("{p}ssm_beta.weight"))),
+                        a: addr(w, &format!("{p}ssm_a.weight")),
+                        dt_bias: addr(w, &format!("{p}ssm_dt.bias")),
+                        norm: addr(w, &format!("{p}ssm_norm.weight")),
+                    })
+                };
+                let has_ffn = cfg.moe[il] || cfg.dense_ffn[il];
+                let ffn = if !has_ffn {
+                    None
+                } else if cfg.moe[il] {
+                    Some(NanoFfnW::Moe(NanoMoeW {
+                        router: Mat::of(t(w, &format!("{p}ffn_gate_inp.weight"))),
+                        probs_b: addr(w, &format!("{p}exp_probs_b.bias")),
+                        up: Mat::experts(
+                            t(w, &format!("{p}ffn_up_exps.weight")),
+                            cfg.n_expert as u64,
+                        ),
+                        down: Mat::experts(
+                            t(w, &format!("{p}ffn_down_exps.weight")),
+                            cfg.n_expert as u64,
+                        ),
+                        latent_down: Mat::of(t(w, &format!("{p}ffn_latent_down.weight"))),
+                        latent_up: Mat::of(t(w, &format!("{p}ffn_latent_up.weight"))),
+                        routed_norm: addr(w, &format!("{p}ffn_routed_norm.weight")),
+                        shexp_up: Mat::of(t(w, &format!("{p}ffn_up_shexp.weight"))),
+                        shexp_down: Mat::of(t(w, &format!("{p}ffn_down_shexp.weight"))),
+                    }))
+                } else {
+                    Some(NanoFfnW::Dense(NanoDenseW {
+                        up: Mat::of(t(w, &format!("{p}ffn_up.weight"))),
+                        down: Mat::of(t(w, &format!("{p}ffn_down.weight"))),
+                    }))
+                };
+                NanoLayerW {
+                    attn_norm: addr(w, &format!("{p}attn_norm.weight")),
+                    hc_attn: hc("attn"),
+                    mixer,
+                    hc_ffn: if has_ffn { Some(hc("ffn")) } else { None },
+                    ffn_norm: if has_ffn {
+                        Some(addr(w, &format!("{p}ffn_norm.weight")))
+                    } else {
+                        None
+                    },
+                    ffn_pre_exp_norm: if cfg.moe[il] {
+                        Some(addr(w, &format!("{p}ffn_pre_exp_norm.weight")))
+                    } else {
+                        None
+                    },
+                    hc_moe_read: if cfg.moe[il] {
+                        Some(addr(w, &format!("{p}hc_moe_read.weight")))
+                    } else {
+                        None
+                    },
+                    ffn,
+                }
+            })
+            .collect();
+        NanoWeightsW {
+            token_embd: Mat::of(t(w, "token_embd.weight")),
+            output: Mat::of(t(w, "output.weight")),
+            output_norm: addr(w, "output_norm.weight"),
+            hc_head_read: addr(w, "hc_head_read.weight"),
+            layers,
+        }
+    }
+}
+
+// -- kernels -----------------------------------------------------------------------------------------
+
+pub struct NanoKernels {
+    pub mv: MatVec,
+    pub smp: Sampler,
+    pub embed: Kernel,
+    pub hc_read: Kernel,
+    pub hc_write: Kernel,
+    pub gdn_conv: Kernel,
+    pub gdn_prep: Kernel,
+    pub gdn_delta: Kernel,
+    pub gdn_norm: Kernel,
+    pub moe_route: Kernel,
+    pub relu2: Kernel,
+    pub moe_combine: Kernel,
+    pub rmsnorm: Kernel,
+    pub add: Kernel,
+    pub attn_prep: Kernel,
+    pub attn_score: Kernel,
+    pub attn_topk: Kernel,
+    pub attn_sparse: Kernel,
+    pub attn_combine: Kernel,
+}
+
+impl NanoKernels {
+    pub fn new(gpu: &Gpu) -> Result<NanoKernels> {
+        Ok(NanoKernels {
+            mv: MatVec::new(gpu)?,
+            smp: Sampler::new(gpu)?,
+            embed: gpu.kernel("nano_embed", kernels::NANO_EMBED, 32, &[])?,
+            hc_read: gpu.kernel("nano_hc_read", kernels::NANO_HC_READ, 32, &[])?,
+            hc_write: gpu.kernel("nano_hc_write", kernels::NANO_HC_WRITE, 32, &[])?,
+            gdn_conv: gpu.kernel("nano_gdn_conv", kernels::NANO_GDN_CONV, 32, &[])?,
+            gdn_prep: gpu.kernel("nano_gdn_prep", kernels::NANO_GDN_PREP, 32, &[])?,
+            gdn_delta: gpu.kernel("nano_gdn_delta", kernels::NANO_GDN_DELTA, 32, &[])?,
+            gdn_norm: gpu.kernel("nano_gdn_norm", kernels::NANO_GDN_NORM, 32, &[])?,
+            moe_route: gpu.kernel("nano_moe_route", kernels::NANO_MOE_ROUTE, 32, &[])?,
+            relu2: gpu.kernel("nano_relu2", kernels::NANO_RELU2, 32, &[])?,
+            moe_combine: gpu.kernel("nano_moe_combine", kernels::NANO_MOE_COMBINE, 32, &[])?,
+            rmsnorm: gpu.kernel("nano_rmsnorm", kernels::NANO_RMSNORM, 32, &[])?,
+            add: gpu.kernel("nano_add", kernels::NANO_ADD, 32, &[])?,
+            attn_prep: gpu.kernel("nano_attn_prep", kernels::NANO_ATTN_PREP, 32, &[])?,
+            attn_score: gpu.kernel("nano_attn_score", kernels::NANO_ATTN_SCORE, 32, &[])?,
+            attn_topk: gpu.kernel("nano_attn_topk", kernels::NANO_ATTN_TOPK, 32, &[])?,
+            attn_sparse: gpu.kernel("nano_attn_sparse", kernels::NANO_ATTN_SPARSE, 32, &[])?,
+            attn_combine: gpu.kernel("nano_attn_combine", kernels::NANO_ATTN_COMBINE, 32, &[])?,
+        })
+    }
+}
+
+// -- push-constant argument structs (mirror the shader blocks byte for byte) -------------------------
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct EmbedArgs {
+    e: u64,
+    res: u64,
+}
+unsafe impl Args for EmbedArgs {}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct HcReadArgs {
+    res: u64,
+    read: u64,
+    gamma: u64,
+    out: u64,
+    eps: f32,
+}
+unsafe impl Args for HcReadArgs {}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct HcWriteArgs {
+    res: u64,
+    mix: u64,
+    write: u64,
+    update: u64,
+}
+unsafe impl Args for HcWriteArgs {}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct GdnConvArgs {
+    step: u64,
+    qkv: u64,
+    cw: u64,
+    ring: u64,
+    out: u64,
+}
+unsafe impl Args for GdnConvArgs {}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct GdnPrepArgs {
+    conv: u64,
+    qn: u64,
+    kn: u64,
+    vn: u64,
+}
+unsafe impl Args for GdnPrepArgs {}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct GdnDeltaArgs {
+    s: u64,
+    qn: u64,
+    kn: u64,
+    vn: u64,
+    beta: u64,
+    alpha: u64,
+    dtb: u64,
+    a: u64,
+    o: u64,
+}
+unsafe impl Args for GdnDeltaArgs {}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct GdnNormArgs {
+    o: u64,
+    wg: u64,
+    nw: u64,
+    y: u64,
+    eps: f32,
+}
+unsafe impl Args for GdnNormArgs {}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct MoeRouteArgs {
+    logits: u64,
+    probs_b: u64,
+    ids: u64,
+    wts: u64,
+}
+unsafe impl Args for MoeRouteArgs {}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Relu2Args {
+    u: u64,
+    h: u64,
+    n: u32,
+    pad: u32,
+}
+unsafe impl Args for Relu2Args {}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct MoeCombineArgs {
+    ys: u64,
+    wts: u64,
+    out: u64,
+}
+unsafe impl Args for MoeCombineArgs {}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct RmsnormArgs {
+    x: u64,
+    gamma: u64,
+    y: u64,
+    n: u32,
+    eps: f32,
+}
+unsafe impl Args for RmsnormArgs {}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct AddArgs {
+    a: u64,
+    b: u64,
+    out: u64,
+    n: u32,
+    pad: u32,
+}
+unsafe impl Args for AddArgs {}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct AttnPrepArgs {
+    step: u64,
+    kf: u64,
+    vf: u64,
+    kraw: u64,
+    iqf: u64,
+    knw: u64,
+    knb: u64,
+    qnw: u64,
+    qnb: u64,
+    iq: u64,
+    kc: u64,
+    vc: u64,
+    ikc: u64,
+}
+unsafe impl Args for AttnPrepArgs {}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct AttnScoreArgs {
+    step: u64,
+    iq: u64,
+    wproj: u64,
+    ikc: u64,
+    score: u64,
+    scale: f32,
+    nkv: u32,
+}
+unsafe impl Args for AttnScoreArgs {}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct AttnTopkArgs {
+    step: u64,
+    score: u64,
+    sel: u64,
+    nsel: u64,
+    k: u32,
+}
+unsafe impl Args for AttnTopkArgs {}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct AttnSparseArgs {
+    sel: u64,
+    nsel: u64,
+    q: u64,
+    kc: u64,
+    vc: u64,
+    part: u64,
+    scale: f32,
+    nch: u32,
+}
+unsafe impl Args for AttnSparseArgs {}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct AttnCombineArgs {
+    part: u64,
+    o: u64,
+    nch: u32,
+}
+unsafe impl Args for AttnCombineArgs {}
+
+// -- step buffer layout (BAR) -----------------------------------------------------------------------
+
+const STEP_BYTES: u64 = 256 << 10;
+const STEP_EMBED: u64 = 64; // f32[3072] token embedding (after pos/tok)
+const STEP_PARAMS: u64 = STEP_EMBED + E as u64 * 4;
+const STEP_OUT: u64 = STEP_PARAMS + std::mem::size_of::<SampleParams>() as u64;
+
+// -- per-layer scratch ------------------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+pub struct GdnScratch {
+    pub qkv: u64,
+    pub conv: u64,
+    pub qn: u64,
+    pub kn: u64,
+    pub vn: u64,
+    pub o: u64,
+    pub wg: u64,
+    pub y: u64,
+    pub beta: u64,
+    pub alpha: u64,
+}
+
+#[derive(Clone, Copy)]
+pub struct AttnScratch {
+    pub q: u64,
+    pub kf: u64,
+    pub vf: u64,
+    pub kraw: u64,
+    pub iqf: u64,
+    pub wproj: u64,
+    pub iq: u64,
+    pub score: u64,
+    pub sel: u64,
+    pub nsel: u64,
+    pub part: u64,
+    pub o: u64,
+}
+
+#[derive(Clone, Copy)]
+pub struct MoeScratch {
+    pub logits: u64,
+    pub ids: u64,
+    pub wts: u64,
+    pub latent: u64,
+    pub up: u64,
+    pub h: u64,
+    pub ys: u64,
+    pub moe_out: u64,
+    pub lat2: u64,
+    pub sh_up: u64,
+    pub sh_h: u64,
+    pub sh: u64,
+    pub lu: u64,
+    pub out: u64,
+}
+
+#[derive(Clone, Copy)]
+pub struct DenseScratch {
+    pub up: u64,
+    pub h: u64,
+    pub out: u64,
+}
+
+#[derive(Clone, Copy)]
+struct LayerScratch {
+    gdn: Option<GdnScratch>,
+    attn: Option<AttnScratch>,
+    moe: Option<MoeScratch>,
+    dense: Option<DenseScratch>,
+}
+
+#[derive(Clone, Copy)]
+struct GdnStateBuf {
+    s: u64,
+    ring: u64,
+}
+
+#[derive(Clone, Copy)]
+struct AttnCacheBuf {
+    kc: u64,
+    vc: u64,
+    ikc: u64,
+}
+
+pub struct NanoDecoder<'g> {
+    gpu: &'g Gpu,
+    w: NanoWeightsW,
+    k: NanoKernels,
+    ctx: u32,
+    eps: f32,
+    // owned for their Buffer lifetimes (the arenas and the attention caches stay alive)
+    #[allow(dead_code)]
+    scratch: Arena,
+    #[allow(dead_code)]
+    states: Arena,
+    #[allow(dead_code)]
+    caches: Vec<Buffer>,
+    layer_scratch: Vec<LayerScratch>,
+    gdn_state: Vec<Option<GdnStateBuf>>,
+    attn_cache: Vec<Option<AttnCacheBuf>>,
+    cur: u64,
+    shortcut: u64,
+    cur2: u64,
+    head: u64,
+    res: u64,
+    logits: u64,
+    logits_buf: Buffer,
+    mo: u64,
+    cand: u64,
+    step: Buffer,
+    cmd: Option<gpu::Commands<'g>>,
+    timed: bool,
+}
+
+fn f32_buf(a: &mut Arena, n: u32) -> Result<u64> {
+    Ok(a.alloc(n as u64 * 4)?.addr)
+}
+
+impl<'g> NanoDecoder<'g> {
+    pub fn new(
+        gpu: &'g Gpu,
+        w: &DeviceWeights,
+        cfg: &model::nano::NanoConfig,
+        ctx: u32,
+        timed: bool,
+    ) -> Result<NanoDecoder<'g>> {
+        let weights = NanoWeightsW::from_weights(w, cfg);
+        let k = NanoKernels::new(gpu)?;
+        let eps = cfg.rms_eps as f32;
+
+        // scratch arena: per-token buffers + per-layer scratch
+        let mut scratch_bytes: u64 = 0;
+        scratch_bytes += DW as u64 * 4; // res
+        scratch_bytes += E as u64 * 4; // cur
+        scratch_bytes += E as u64 * 4; // shortcut
+        scratch_bytes += E as u64 * 4; // cur2
+        scratch_bytes += E as u64 * 4; // head
+        scratch_bytes += E as u64 * 4; // mo
+        for il in 0..cfg.n_layer {
+            if !cfg.attn[il] {
+                // GDN
+                scratch_bytes += GDN_CH as u64 * 4 * 2; // qkv, conv
+                scratch_bytes += E as u64 * 4; // qn
+                scratch_bytes += GDN_H as u64 * GDN_D as u64 * GDN_R as u64 * 4 * 2; // kn, vn
+                scratch_bytes += (GDN_H * GDN_V) as u64 * 4 * 3; // o, wg, y
+                scratch_bytes += GDN_R as u64 * GDN_H as u64 * 4; // beta
+                scratch_bytes += GDN_H as u64 * 4; // alpha
+            } else {
+                // attn
+                scratch_bytes += (NH * HD) as u64 * 4; // q
+                scratch_bytes += HD as u64 * 4 * 2; // kf, vf
+                scratch_bytes += IHD as u64 * 4 * 2; // kraw, iqf... iqf is IH*IHD
+                scratch_bytes += (IH * IHD) as u64 * 4; // iqf
+                scratch_bytes += IH as u64 * 4; // wproj
+                scratch_bytes += (IH * IHD) as u64 * 4; // iq
+                scratch_bytes += ctx as u64 * 4; // score
+                scratch_bytes += IDX_TOP as u64 * 4 + 4; // sel, nsel
+                scratch_bytes += NH as u64 * N_ATTN_CHUNKS as u64 * 258 * 4; // part
+                scratch_bytes += (NH * HD) as u64 * 4; // o
+            }
+            if cfg.moe[il] {
+                scratch_bytes += NE as u64 * 4; // logits
+                scratch_bytes += NU as u64 * 4 * 2; // ids, wts
+                scratch_bytes += LAT as u64 * 4; // latent
+                scratch_bytes += NU as u64 * SHFF as u64 * 4 * 2; // up, h
+                scratch_bytes += NU as u64 * LAT as u64 * 4; // ys
+                scratch_bytes += LAT as u64 * 4 * 2; // moe_out, lat2
+                scratch_bytes += SHFF as u64 * 4 * 2; // sh_up, sh_h
+                scratch_bytes += E as u64 * 4 * 3; // sh, lu, out
+            } else if cfg.dense_ffn[il] {
+                scratch_bytes += DFF as u64 * 4 * 2; // up, h
+                scratch_bytes += E as u64 * 4; // out
+            }
+        }
+        let mut scratch = gpu.arena(Heap::Device, scratch_bytes.next_multiple_of(256))?;
+
+        let res = f32_buf(&mut scratch, DW)?;
+        let cur = f32_buf(&mut scratch, E)?;
+        let shortcut = f32_buf(&mut scratch, E)?;
+        let cur2 = f32_buf(&mut scratch, E)?;
+        let head = f32_buf(&mut scratch, E)?;
+        let mo = f32_buf(&mut scratch, E)?;
+        let cand = scratch.alloc(cand_bytes(NANO_VOCAB))?.addr;
+
+        let mut layer_scratch = Vec::with_capacity(cfg.n_layer);
+        for il in 0..cfg.n_layer {
+            let mut ls = LayerScratch {
+                gdn: None,
+                attn: None,
+                moe: None,
+                dense: None,
+            };
+            if !cfg.attn[il] {
+                ls.gdn = Some(GdnScratch {
+                    qkv: f32_buf(&mut scratch, GDN_CH)?,
+                    conv: f32_buf(&mut scratch, GDN_CH)?,
+                    qn: f32_buf(&mut scratch, E)?,
+                    kn: f32_buf(&mut scratch, GDN_H * GDN_D * GDN_R)?,
+                    vn: f32_buf(&mut scratch, GDN_H * GDN_D * GDN_R)?,
+                    o: f32_buf(&mut scratch, GDN_H * GDN_V)?,
+                    wg: f32_buf(&mut scratch, GDN_H * GDN_V)?,
+                    y: f32_buf(&mut scratch, GDN_H * GDN_V)?,
+                    beta: f32_buf(&mut scratch, GDN_R * GDN_H)?,
+                    alpha: f32_buf(&mut scratch, GDN_H)?,
+                });
+            } else {
+                ls.attn = Some(AttnScratch {
+                    q: f32_buf(&mut scratch, NH * HD)?,
+                    kf: f32_buf(&mut scratch, HD)?,
+                    vf: f32_buf(&mut scratch, HD)?,
+                    kraw: f32_buf(&mut scratch, IHD)?,
+                    iqf: f32_buf(&mut scratch, IH * IHD)?,
+                    wproj: f32_buf(&mut scratch, IH)?,
+                    iq: f32_buf(&mut scratch, IH * IHD)?,
+                    score: f32_buf(&mut scratch, ctx)?,
+                    sel: scratch.alloc(IDX_TOP as u64 * 4)?.addr,
+                    nsel: scratch.alloc(4)?.addr,
+                    part: f32_buf(&mut scratch, NH * N_ATTN_CHUNKS * 258)?,
+                    o: f32_buf(&mut scratch, NH * HD)?,
+                });
+            }
+            if cfg.moe[il] {
+                ls.moe = Some(MoeScratch {
+                    logits: f32_buf(&mut scratch, NE)?,
+                    ids: scratch.alloc(NU as u64 * 4)?.addr,
+                    wts: f32_buf(&mut scratch, NU)?,
+                    latent: f32_buf(&mut scratch, LAT)?,
+                    up: f32_buf(&mut scratch, NU * SHFF)?,
+                    h: f32_buf(&mut scratch, NU * SHFF)?,
+                    ys: f32_buf(&mut scratch, NU * LAT)?,
+                    moe_out: f32_buf(&mut scratch, LAT)?,
+                    lat2: f32_buf(&mut scratch, LAT)?,
+                    sh_up: f32_buf(&mut scratch, SHFF)?,
+                    sh_h: f32_buf(&mut scratch, SHFF)?,
+                    sh: f32_buf(&mut scratch, E)?,
+                    lu: f32_buf(&mut scratch, E)?,
+                    out: f32_buf(&mut scratch, E)?,
+                });
+            } else if cfg.dense_ffn[il] {
+                ls.dense = Some(DenseScratch {
+                    up: f32_buf(&mut scratch, DFF)?,
+                    h: f32_buf(&mut scratch, DFF)?,
+                    out: f32_buf(&mut scratch, E)?,
+                });
+            }
+            layer_scratch.push(ls);
+        }
+
+        // states arena: GDN state + conv ring (zeroed)
+        let n_gdn = cfg.attn.iter().filter(|&&a| !a).count();
+        let state_bytes =
+            (GDN_H as u64 * GDN_D as u64 * GDN_D as u64 * 4 + 4 * GDN_CH as u64 * 4) * n_gdn as u64;
+        let mut states = gpu.arena(Heap::Device, state_bytes.next_multiple_of(256))?;
+        let mut gdn_state: Vec<Option<GdnStateBuf>> = vec![None; cfg.n_layer];
+        {
+            let mut st = Staging::new(gpu, 64 << 20)?;
+            let zero = vec![
+                0u8;
+                (GDN_H as u64 * GDN_D as u64 * GDN_D as u64 * 4 + 4 * GDN_CH as u64 * 4)
+                    as usize
+            ];
+            let result = (|| {
+                for il in 0..cfg.n_layer {
+                    if cfg.attn[il] {
+                        continue;
+                    }
+                    let s = states.alloc(GDN_H as u64 * GDN_D as u64 * GDN_D as u64 * 4)?;
+                    let ring = states.alloc(4 * GDN_CH as u64 * 4)?;
+                    st.upload(gpu, &states.buffer, s.offset, &zero)?;
+                    gdn_state[il] = Some(GdnStateBuf {
+                        s: s.addr,
+                        ring: ring.addr,
+                    });
+                }
+                st.flush(gpu)?;
+                Ok(())
+            })();
+            st.destroy(gpu);
+            result?;
+        }
+
+        // attn caches: one device buffer per attn layer (k, v, idx_k planes, f16)
+        let cell = (HD + HD + IHD) as u64 * 2; // bytes per token
+        let mut caches = Vec::new();
+        let mut attn_cache: Vec<Option<AttnCacheBuf>> = vec![None; cfg.n_layer];
+        for il in 0..cfg.n_layer {
+            if !cfg.attn[il] {
+                continue;
+            }
+            let buf = gpu.buffer(Heap::Device, ctx as u64 * cell)?;
+            attn_cache[il] = Some(AttnCacheBuf {
+                kc: buf.addr,
+                vc: buf.addr + HD as u64 * 2,
+                ikc: buf.addr + (HD + HD) as u64 * 2,
+            });
+            caches.push(buf);
+        }
+
+        let logits_buf = gpu.buffer(Heap::Bar, NANO_VOCAB as u64 * 4)?;
+        let step = gpu.buffer(Heap::Bar, STEP_BYTES)?;
+        let mut dec = NanoDecoder {
+            gpu,
+            w: weights,
+            k,
+            ctx,
+            eps,
+            scratch,
+            states,
+            caches,
+            layer_scratch,
+            gdn_state,
+            attn_cache,
+            cur,
+            shortcut,
+            cur2,
+            head,
+            res,
+            logits: logits_buf.addr,
+            logits_buf,
+            mo,
+            cand,
+            step,
+            cmd: None,
+            timed,
+        };
+        dec.rerecord()?;
+        Ok(dec)
+    }
+
+    pub fn ctx(&self) -> u32 {
+        self.ctx
+    }
+
+    /// The last step's logits (f32, 262,144): the BAR buffer the sampler reads. Call between steps.
+    pub fn logits(&mut self) -> &[f32] {
+        // SAFETY: the GPU is idle between steps; the BAR buffer is mapped and coherent.
+        let b = unsafe { self.logits_buf.bytes_mut() };
+        unsafe { std::slice::from_raw_parts(b.as_ptr() as *const f32, NANO_VOCAB as usize) }
+    }
+
+    pub fn rerecord(&mut self) -> Result<()> {
+        self.cmd = None;
+        let mut r = self.gpu.record(self.timed)?;
+        self.record_step(&mut r);
+        self.cmd = Some(r.finish()?);
+        Ok(())
+    }
+
+    fn hc_read(&self, r: &mut Recorder<'_>, res: u64, read: u64, gamma: u64, out: u64) {
+        r.dispatch(
+            &self.k.hc_read,
+            [1, 1, 1],
+            &HcReadArgs {
+                res,
+                read,
+                gamma,
+                out,
+                eps: self.eps,
+            },
+        );
+    }
+
+    fn hc_write(&self, r: &mut Recorder<'_>, hc: NanoHcW, update: u64) {
+        r.dispatch(
+            &self.k.hc_write,
+            [HC, E / 256, 1],
+            &HcWriteArgs {
+                res: self.res,
+                mix: hc.mix,
+                write: hc.write,
+                update,
+            },
+        );
+    }
+
+    fn record_step(&self, r: &mut Recorder<'_>) {
+        // embed: e (step buffer) -> res[3][3072]
+        r.dispatch(
+            &self.k.embed,
+            [DW / 256, 1, 1],
+            &EmbedArgs {
+                e: self.step.addr + STEP_EMBED,
+                res: self.res,
+            },
+        );
+        r.barrier();
+        let step = self.step.addr;
+        for il in 0..N_LAYER {
+            let lw = self.w.layers[il];
+            let ls = self.layer_scratch[il];
+            // attention sublayer
+            self.hc_read(r, self.res, lw.hc_attn.read, lw.attn_norm, self.cur);
+            r.barrier();
+            if lw.hc_moe_read.is_some() {
+                self.hc_read(
+                    r,
+                    self.res,
+                    lw.hc_moe_read.unwrap(),
+                    lw.ffn_pre_exp_norm.unwrap(),
+                    self.shortcut,
+                );
+            }
+            match lw.mixer {
+                NanoMixerW::Gdn(g) => {
+                    let gs = ls.gdn.unwrap();
+                    let st = self.gdn_state[il].unwrap();
+                    // qkv projections into one buffer
+                    self.k
+                        .mv
+                        .record(r, g.q.ty, g.q.addr, E as u64, E, self.cur, gs.qkv);
+                    self.k.mv.record(
+                        r,
+                        g.k.ty,
+                        g.k.addr,
+                        E as u64,
+                        GDN_H * GDN_D * GDN_R,
+                        self.cur,
+                        gs.qkv + E as u64 * 4,
+                    );
+                    self.k.mv.record(
+                        r,
+                        g.v.ty,
+                        g.v.addr,
+                        E as u64,
+                        GDN_H * GDN_V * GDN_R,
+                        self.cur,
+                        gs.qkv + (E + GDN_H * GDN_D * GDN_R) as u64 * 4,
+                    );
+                    r.barrier();
+                    r.dispatch(
+                        &self.k.gdn_conv,
+                        [GDN_CH / 256, 1, 1],
+                        &GdnConvArgs {
+                            step,
+                            qkv: gs.qkv,
+                            cw: g.conv1d.addr,
+                            ring: st.ring,
+                            out: gs.conv,
+                        },
+                    );
+                    r.barrier();
+                    r.dispatch(
+                        &self.k.gdn_prep,
+                        [GDN_H, 4, 1],
+                        &GdnPrepArgs {
+                            conv: gs.conv,
+                            qn: gs.qn,
+                            kn: gs.kn,
+                            vn: gs.vn,
+                        },
+                    );
+                    self.k.mv.record(
+                        r,
+                        g.beta.ty,
+                        g.beta.addr,
+                        E as u64,
+                        GDN_R * GDN_H,
+                        self.cur,
+                        gs.beta,
+                    );
+                    self.k.mv.record(
+                        r,
+                        g.alpha.ty,
+                        g.alpha.addr,
+                        E as u64,
+                        GDN_H,
+                        self.cur,
+                        gs.alpha,
+                    );
+                    r.barrier();
+                    r.dispatch(
+                        &self.k.gdn_delta,
+                        [4, GDN_H, 1],
+                        &GdnDeltaArgs {
+                            s: st.s,
+                            qn: gs.qn,
+                            kn: gs.kn,
+                            vn: gs.vn,
+                            beta: gs.beta,
+                            alpha: gs.alpha,
+                            dtb: g.dt_bias,
+                            a: g.a,
+                            o: gs.o,
+                        },
+                    );
+                    self.k.mv.record(
+                        r,
+                        g.gate.ty,
+                        g.gate.addr,
+                        E as u64,
+                        GDN_H * GDN_V,
+                        self.cur,
+                        gs.wg,
+                    );
+                    r.barrier();
+                    r.dispatch(
+                        &self.k.gdn_norm,
+                        [GDN_H, 1, 1],
+                        &GdnNormArgs {
+                            o: gs.o,
+                            wg: gs.wg,
+                            nw: g.norm,
+                            y: gs.y,
+                            eps: self.eps,
+                        },
+                    );
+                    r.barrier();
+                    self.k.mv.record(
+                        r,
+                        g.out.ty,
+                        g.out.addr,
+                        (GDN_H * GDN_V) as u64,
+                        E,
+                        gs.y,
+                        self.mo,
+                    );
+                }
+                NanoMixerW::Attn(a) => {
+                    let as_ = ls.attn.unwrap();
+                    let cache = self.attn_cache[il].unwrap();
+                    self.k
+                        .mv
+                        .record(r, a.q.ty, a.q.addr, E as u64, NH * HD, self.cur, as_.q);
+                    self.k
+                        .mv
+                        .record(r, a.k.ty, a.k.addr, E as u64, HD, self.cur, as_.kf);
+                    self.k
+                        .mv
+                        .record(r, a.v.ty, a.v.addr, E as u64, HD, self.cur, as_.vf);
+                    self.k.mv.record(
+                        r,
+                        a.idx_k.ty,
+                        a.idx_k.addr,
+                        E as u64,
+                        IHD,
+                        self.cur,
+                        as_.kraw,
+                    );
+                    self.k.mv.record(
+                        r,
+                        a.idx_q_b.ty,
+                        a.idx_q_b.addr,
+                        E as u64,
+                        IH * IHD,
+                        self.cur,
+                        as_.iqf,
+                    );
+                    self.k.mv.record(
+                        r,
+                        a.idx_proj.ty,
+                        a.idx_proj.addr,
+                        E as u64,
+                        IH,
+                        self.cur,
+                        as_.wproj,
+                    );
+                    r.barrier();
+                    r.dispatch(
+                        &self.k.attn_prep,
+                        [7, 1, 1],
+                        &AttnPrepArgs {
+                            step,
+                            kf: as_.kf,
+                            vf: as_.vf,
+                            kraw: as_.kraw,
+                            iqf: as_.iqf,
+                            knw: a.idx_k_norm,
+                            knb: a.idx_k_norm_b,
+                            qnw: a.idx_q_norm,
+                            qnb: a.idx_q_norm_b,
+                            iq: as_.iq,
+                            kc: cache.kc,
+                            vc: cache.vc,
+                            ikc: cache.ikc,
+                        },
+                    );
+                    r.barrier();
+                    let scale = 1.0 / (IH as f32 * IHD as f32).sqrt();
+                    r.dispatch(
+                        &self.k.attn_score,
+                        [self.ctx.div_ceil(256), 1, 1],
+                        &AttnScoreArgs {
+                            step,
+                            iq: as_.iq,
+                            wproj: as_.wproj,
+                            ikc: cache.ikc,
+                            score: as_.score,
+                            scale,
+                            nkv: self.ctx,
+                        },
+                    );
+                    r.dispatch(
+                        &self.k.attn_topk,
+                        [1, 1, 1],
+                        &AttnTopkArgs {
+                            step,
+                            score: as_.score,
+                            sel: as_.sel,
+                            nsel: as_.nsel,
+                            k: IDX_TOP,
+                        },
+                    );
+                    r.barrier();
+                    let kq = 1.0 / (HD as f32).sqrt();
+                    r.dispatch(
+                        &self.k.attn_sparse,
+                        [N_ATTN_CHUNKS, NH, 1],
+                        &AttnSparseArgs {
+                            sel: as_.sel,
+                            nsel: as_.nsel,
+                            q: as_.q,
+                            kc: cache.kc,
+                            vc: cache.vc,
+                            part: as_.part,
+                            scale: kq,
+                            nch: N_ATTN_CHUNKS,
+                        },
+                    );
+                    r.barrier();
+                    r.dispatch(
+                        &self.k.attn_combine,
+                        [NH, 1, 1],
+                        &AttnCombineArgs {
+                            part: as_.part,
+                            o: as_.o,
+                            nch: N_ATTN_CHUNKS,
+                        },
+                    );
+                    r.barrier();
+                    self.k
+                        .mv
+                        .record(r, a.out.ty, a.out.addr, (NH * HD) as u64, E, as_.o, self.mo);
+                }
+            }
+            r.barrier();
+            self.hc_write(r, lw.hc_attn, self.mo);
+            r.barrier();
+            // FFN sublayer
+            if let (Some(hc), Some(ffn_norm), Some(ffn)) = (lw.hc_ffn, lw.ffn_norm, lw.ffn) {
+                self.hc_read(r, self.res, hc.read, ffn_norm, self.cur2);
+                r.barrier();
+                match ffn {
+                    NanoFfnW::Moe(m) => {
+                        let ms = ls.moe.unwrap();
+                        self.k.mv.record(
+                            r,
+                            m.router.ty,
+                            m.router.addr,
+                            E as u64,
+                            NE,
+                            self.shortcut,
+                            ms.logits,
+                        );
+                        self.k.mv.record(
+                            r,
+                            m.latent_down.ty,
+                            m.latent_down.addr,
+                            E as u64,
+                            LAT,
+                            self.shortcut,
+                            ms.latent,
+                        );
+                        r.dispatch(
+                            &self.k.moe_route,
+                            [1, 1, 1],
+                            &MoeRouteArgs {
+                                logits: ms.logits,
+                                probs_b: m.probs_b,
+                                ids: ms.ids,
+                                wts: ms.wts,
+                            },
+                        );
+                        r.barrier();
+                        let up_b = Batch {
+                            slots: NU,
+                            expert_cols: 1,
+                            ids: ms.ids,
+                            w_stride: m.up.stride,
+                            x_stride: 0,
+                            y_stride: SHFF,
+                            x_div: NU,
+                            cols: 1,
+                            x_col: 0,
+                            y_col: 0,
+                        };
+                        self.k.mv.record_batch(
+                            r, m.up.ty, m.up.addr, LAT as u64, SHFF, ms.latent, ms.up, &up_b,
+                        );
+                        r.barrier();
+                        r.dispatch(
+                            &self.k.relu2,
+                            [NU * SHFF / 256, 1, 1],
+                            &Relu2Args {
+                                u: ms.up,
+                                h: ms.h,
+                                n: NU * SHFF,
+                                pad: 0,
+                            },
+                        );
+                        r.barrier();
+                        let dn_b = Batch {
+                            slots: NU,
+                            expert_cols: 1,
+                            ids: ms.ids,
+                            w_stride: m.down.stride,
+                            x_stride: SHFF,
+                            y_stride: LAT,
+                            x_div: 1,
+                            cols: 1,
+                            x_col: 0,
+                            y_col: 0,
+                        };
+                        self.k.mv.record_batch(
+                            r,
+                            m.down.ty,
+                            m.down.addr,
+                            SHFF as u64,
+                            LAT,
+                            ms.h,
+                            ms.ys,
+                            &dn_b,
+                        );
+                        r.barrier();
+                        r.dispatch(
+                            &self.k.moe_combine,
+                            [LAT / 256, 1, 1],
+                            &MoeCombineArgs {
+                                ys: ms.ys,
+                                wts: ms.wts,
+                                out: ms.moe_out,
+                            },
+                        );
+                        r.barrier();
+                        r.dispatch(
+                            &self.k.rmsnorm,
+                            [1, 1, 1],
+                            &RmsnormArgs {
+                                x: ms.moe_out,
+                                gamma: m.routed_norm,
+                                y: ms.lat2,
+                                n: LAT,
+                                eps: self.eps,
+                            },
+                        );
+                        self.k.mv.record(
+                            r,
+                            m.latent_up.ty,
+                            m.latent_up.addr,
+                            LAT as u64,
+                            E,
+                            ms.lat2,
+                            ms.lu,
+                        );
+                        self.k.mv.record(
+                            r,
+                            m.shexp_up.ty,
+                            m.shexp_up.addr,
+                            E as u64,
+                            SHFF,
+                            self.cur2,
+                            ms.sh_up,
+                        );
+                        r.barrier();
+                        r.dispatch(
+                            &self.k.relu2,
+                            [SHFF / 256, 1, 1],
+                            &Relu2Args {
+                                u: ms.sh_up,
+                                h: ms.sh_h,
+                                n: SHFF,
+                                pad: 0,
+                            },
+                        );
+                        r.barrier();
+                        self.k.mv.record(
+                            r,
+                            m.shexp_down.ty,
+                            m.shexp_down.addr,
+                            SHFF as u64,
+                            E,
+                            ms.sh_h,
+                            ms.sh,
+                        );
+                        r.barrier();
+                        r.dispatch(
+                            &self.k.add,
+                            [E / 256, 1, 1],
+                            &AddArgs {
+                                a: ms.sh,
+                                b: ms.lu,
+                                out: ms.out,
+                                n: E,
+                                pad: 0,
+                            },
+                        );
+                        r.barrier();
+                        self.hc_write(r, hc, ms.out);
+                    }
+                    NanoFfnW::Dense(d) => {
+                        let ds = ls.dense.unwrap();
+                        self.k
+                            .mv
+                            .record(r, d.up.ty, d.up.addr, E as u64, DFF, self.cur2, ds.up);
+                        r.barrier();
+                        r.dispatch(
+                            &self.k.relu2,
+                            [DFF / 256, 1, 1],
+                            &Relu2Args {
+                                u: ds.up,
+                                h: ds.h,
+                                n: DFF,
+                                pad: 0,
+                            },
+                        );
+                        r.barrier();
+                        self.k
+                            .mv
+                            .record(r, d.down.ty, d.down.addr, DFF as u64, E, ds.h, ds.out);
+                        r.barrier();
+                        self.hc_write(r, hc, ds.out);
+                    }
+                }
+                r.barrier();
+            }
+        }
+        // head: hc read -> LM head -> sampler
+        self.hc_read(
+            r,
+            self.res,
+            self.w.hc_head_read,
+            self.w.output_norm,
+            self.head,
+        );
+        r.barrier();
+        self.k.mv.record(
+            r,
+            self.w.output.ty,
+            self.w.output.addr,
+            E as u64,
+            NANO_VOCAB,
+            self.head,
+            self.logits,
+        );
+        r.barrier();
+        self.k.smp.record(
+            r,
+            self.logits,
+            NANO_VOCAB,
+            self.cand,
+            self.step.addr + STEP_PARAMS,
+            self.step.addr + STEP_OUT,
+            true,
+        );
+    }
+
+    /// One decode step: write pos / token / embedding / sampler params to the step buffer, run, read back.
+    pub fn step(
+        &mut self,
+        tok: u32,
+        pos: u32,
+        emb: &[f32],
+        p: &SampleParams,
+    ) -> Result<(SampleOut, Option<gpu::Timings>)> {
+        assert!(pos < self.ctx, "position {pos} beyond ctx {}", self.ctx);
+        assert_eq!(emb.len() as u64, E as u64);
+        // SAFETY: the GPU is idle between steps.
+        let b = unsafe { self.step.bytes_mut() };
+        b[0..4].copy_from_slice(&pos.to_le_bytes());
+        b[4..8].copy_from_slice(&tok.to_le_bytes());
+        let o = STEP_EMBED as usize;
+        for (i, v) in emb.iter().enumerate() {
+            b[o + 4 * i..o + 4 * i + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        let o = STEP_PARAMS as usize;
+        b[o..o + p.as_bytes().len()].copy_from_slice(p.as_bytes());
+        let t = self.gpu.run(self.cmd.as_ref().unwrap())?;
+        let o = STEP_OUT as usize;
+        let out = SampleOut::from_bytes(&b[o..o + SampleOut::BYTES as usize]);
+        Ok((out, t))
+    }
+}

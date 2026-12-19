@@ -2,7 +2,12 @@
 use super::*;
 
 /// The checkpoint that makes room for one at `len` when the slots are full.
-pub(super) fn replaced(dec: &Decoder, len: usize, keep: &[usize], pin_prefix: usize) -> Option<u32> {
+pub(super) fn replaced(
+    dec: &Decoder,
+    len: usize,
+    keep: &[usize],
+    pin_prefix: usize,
+) -> Option<u32> {
     let l = dec.checkpoints();
     if l.len() < CKPT_SLOTS || l.contains(&(len as u32)) {
         return None;

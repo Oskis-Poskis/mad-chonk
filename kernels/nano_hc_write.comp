@@ -1,0 +1,25 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Nano hyper-connection write, one token: res'[s][i] = sum_r mix[r][s] * res[r][i] + write[s] * update[i].
+// mix is [3,3] stored flat mix[r + 3 * s] = mix[r][s]. Grid [3, 12, 1]: (stream s, chunk of 256 elements).
+#include "common.glsl"
+layout(local_size_x = 256) in;
+layout(push_constant, scalar) uniform P {
+    F32Buf res;     // f32[3 * 3072] residual streams (in place)
+    F16Buf mix;     // f16[3 * 3] mix[r + 3 * s]
+    F32Buf write;   // f32[3] write weights
+    F32Buf update;  // f32[3072] mixer output
+} p;
+void main() {
+    uint s = gl_WorkGroupID.x, i = gl_WorkGroupID.y * 256u + gl_LocalInvocationIndex;
+    float w = p.write.v[s];
+    float m0 = float(p.mix.v[0 * 3u + s]);
+    float m1 = float(p.mix.v[1 * 3u + s]);
+    float m2 = float(p.mix.v[2 * 3u + s]);
+    float u = p.update.v[i];
+    float acc = w * u
+        + m0 * p.res.v[i]
+        + m1 * p.res.v[3072u + i]
+        + m2 * p.res.v[6144u + i];
+    p.res.v[s * 3072u + i] = acc;
+}

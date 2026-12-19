@@ -17,7 +17,10 @@ use crate::gemm::{self, Gemm};
 use crate::matvec::{Batch, MatVec};
 use crate::sample::{KEEP, N_VOCAB, groups as vocab_groups};
 use gguf::{GgmlType, GgufFile, Value};
-use gpu::{ALIGN, Arena, Args, Buffer, Commands, Error, Gpu, Heap, Kernel, Recorder, Result, Staging, kernels};
+use gpu::{
+    ALIGN, Arena, Args, Buffer, Commands, Error, Gpu, Heap, Kernel, Recorder, Result, Staging,
+    kernels,
+};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -45,7 +48,10 @@ const CTRL_BYTES: u64 = 256;
 /// Target layer hook: returns the feature slot (0..5) for a 0-indexed trunk layer, if hooked.
 #[inline]
 pub fn target_slot(il: usize) -> Option<u32> {
-    TARGET_LAYERS.iter().position(|&t| t == il).map(|i| i as u32)
+    TARGET_LAYERS
+        .iter()
+        .position(|&t| t == il)
+        .map(|i| i as u32)
 }
 
 /// Which feature capture buffer holds a pending injection.
@@ -357,13 +363,14 @@ impl<'g> Dflash2<'g> {
                 .and_then(Value::as_f64)
                 .map_or(default, |v| v as f32)
         };
-        let arch = f
-            .kv
-            .get("general.architecture")
-            .and_then(Value::as_str)
-            .unwrap_or("");
+        let arch =
+            f.kv.get("general.architecture")
+                .and_then(Value::as_str)
+                .unwrap_or("");
         if arch != "dflash" {
-            return Err(bad(format!("expected architecture \"dflash\", got {arch:?}")));
+            return Err(bad(format!(
+                "expected architecture \"dflash\", got {arch:?}"
+            )));
         }
         let checks = [
             ("dflash.block_count", N_LAYERS as u64),
@@ -384,15 +391,14 @@ impl<'g> Dflash2<'g> {
                 return Err(bad(format!("{key} = {got}, expected {want}")));
             }
         }
-        let target_layers: Vec<usize> = f
-            .kv
-            .get("dflash.target_layers")
-            .and_then(Value::as_array)
-            .ok_or_else(|| bad("missing dflash.target_layers"))?
-            .iter()
-            .filter_map(Value::as_u64)
-            .map(|v| v as usize)
-            .collect();
+        let target_layers: Vec<usize> =
+            f.kv.get("dflash.target_layers")
+                .and_then(Value::as_array)
+                .ok_or_else(|| bad("missing dflash.target_layers"))?
+                .iter()
+                .filter_map(Value::as_u64)
+                .map(|v| v as usize)
+                .collect();
         if target_layers.as_slice() != TARGET_LAYERS {
             return Err(bad(format!(
                 "dflash.target_layers = {target_layers:?}, expected {TARGET_LAYERS:?}"
@@ -400,11 +406,10 @@ impl<'g> Dflash2<'g> {
         }
         // Several conversions (the original RadixArk Q8_0 and Agention's Agent Q4_K_M) omit
         // `dflash.target_feature`; their tensor layout is the same `hc_mixed` feature tap.
-        let feat = f
-            .kv
-            .get("dflash.target_feature")
-            .and_then(Value::as_str)
-            .unwrap_or("hc_mixed");
+        let feat =
+            f.kv.get("dflash.target_feature")
+                .and_then(Value::as_str)
+                .unwrap_or("hc_mixed");
         if feat != "hc_mixed" {
             return Err(bad(format!(
                 "dflash.target_feature = {feat:?}, expected \"hc_mixed\""
@@ -413,11 +418,10 @@ impl<'g> Dflash2<'g> {
         let theta = kv_f32("dflash.rope.freq_base", 10_000_000.0);
         let eps = kv_f32("dflash.attention.layer_norm_rms_epsilon", 1e-6);
         let softcap = kv_f32("dflash.final_logit_softcapping", 0.0);
-        let causal = f
-            .kv
-            .get("dflash.attention.causal")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
+        let causal =
+            f.kv.get("dflash.attention.causal")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
         let mask_id = kv_u64("tokenizer.ggml.mask_token_id")? as u32;
 
         // Plan device memory sizes up front for a single atomic budget check.
@@ -427,9 +431,11 @@ impl<'g> Dflash2<'g> {
         }
         weight_bytes = weight_bytes.next_multiple_of(ALIGN);
 
-        let kv_plane_bytes = (RING_ROWS as u64 * (KV_HEADS * HEAD_DIM) as u64 * 2).next_multiple_of(ALIGN);
+        let kv_plane_bytes =
+            (RING_ROWS as u64 * (KV_HEADS * HEAD_DIM) as u64 * 2).next_multiple_of(ALIGN);
         let ctx_ring_bytes = RING_ROWS as u64 * EMBD as u64 * 2;
-        let ring_total = (N_LAYERS as u64 * 2 * kv_plane_bytes + ctx_ring_bytes).next_multiple_of(ALIGN);
+        let ring_total =
+            (N_LAYERS as u64 * 2 * kv_plane_bytes + ctx_ring_bytes).next_multiple_of(ALIGN);
 
         let scratch_sizes: [u64; 25] = [
             BLOCK as u64 * EMBD as u64 * 4,                         // x
@@ -458,13 +464,21 @@ impl<'g> Dflash2<'g> {
             MAX_COLS as u64 * FEAT_DIM as u64 * 4,                  // win_feats
             RING_ROWS as u64 * FEAT_DIM as u64 * 2,                 // pf_feats (f16)
         ];
-        let scratch_total: u64 = scratch_sizes.iter().map(|s| s.next_multiple_of(ALIGN)).sum();
-        gpu.check_budget(Heap::Device, weight_bytes + ring_total + scratch_total, reserve)?;
+        let scratch_total: u64 = scratch_sizes
+            .iter()
+            .map(|s| s.next_multiple_of(ALIGN))
+            .sum();
+        gpu.check_budget(
+            Heap::Device,
+            weight_bytes + ring_total + scratch_total,
+            reserve,
+        )?;
 
         // Upload weights into one device arena.
         let mut weights = gpu.arena(Heap::Device, weight_bytes)?;
         let mut st = Staging::new(gpu, 32 << 20)?;
-        let mut map: HashMap<String, (GgmlType, Vec<u64>, u64)> = HashMap::with_capacity(f.tensors.len());
+        let mut map: HashMap<String, (GgmlType, Vec<u64>, u64)> =
+            HashMap::with_capacity(f.tensors.len());
         let upload_res: Result<()> = (|| {
             for t in &f.tensors {
                 let nb = t.n_bytes();
@@ -510,7 +524,10 @@ impl<'g> Dflash2<'g> {
             if !shape_eq(dims, &[k, rows]) {
                 return Err(bad(format!("{name}: expected [{k}, {rows}], got {dims:?}")));
             }
-            Ok(MatW { ty: *ty, addr: *addr })
+            Ok(MatW {
+                ty: *ty,
+                addr: *addr,
+            })
         };
         let get_cb = |name: &str| -> Result<(u64, GgmlType)> {
             let (ty, dims, addr) = map
@@ -547,14 +564,40 @@ impl<'g> Dflash2<'g> {
                     ffn_norm: get_f32(&format!("blk.{l}.ffn_norm.weight"), &[EMBD as u64])?,
                     q_norm: get_f32(&format!("blk.{l}.attn_q_norm.weight"), &[HEAD_DIM as u64])?,
                     k_norm: get_f32(&format!("blk.{l}.attn_k_norm.weight"), &[HEAD_DIM as u64])?,
-                    attn_conv_base: get_f32(&format!("blk.{l}.attn_conv_base"), &[EMBD as u64, 2, 2])?,
-                    ffn_conv_base: get_f32(&format!("blk.{l}.ffn_conv_base"), &[EMBD as u64, 2, 2])?,
-                    attn_conv_proj: get_mat(&format!("blk.{l}.attn_conv_proj.weight"), EMBD as u64, CONV_COEF as u64)?,
-                    ffn_conv_proj: get_mat(&format!("blk.{l}.ffn_conv_proj.weight"), EMBD as u64, CONV_COEF as u64)?,
+                    attn_conv_base: get_f32(
+                        &format!("blk.{l}.attn_conv_base"),
+                        &[EMBD as u64, 2, 2],
+                    )?,
+                    ffn_conv_base: get_f32(
+                        &format!("blk.{l}.ffn_conv_base"),
+                        &[EMBD as u64, 2, 2],
+                    )?,
+                    attn_conv_proj: get_mat(
+                        &format!("blk.{l}.attn_conv_proj.weight"),
+                        EMBD as u64,
+                        CONV_COEF as u64,
+                    )?,
+                    ffn_conv_proj: get_mat(
+                        &format!("blk.{l}.ffn_conv_proj.weight"),
+                        EMBD as u64,
+                        CONV_COEF as u64,
+                    )?,
                     wq: get_mat(&format!("blk.{l}.attn_q.weight"), EMBD as u64, EMBD as u64)?,
-                    wk: get_mat(&format!("blk.{l}.attn_k.weight"), EMBD as u64, (KV_HEADS * HEAD_DIM) as u64)?,
-                    wv: get_mat(&format!("blk.{l}.attn_v.weight"), EMBD as u64, (KV_HEADS * HEAD_DIM) as u64)?,
-                    wo: get_mat(&format!("blk.{l}.attn_output.weight"), EMBD as u64, EMBD as u64)?,
+                    wk: get_mat(
+                        &format!("blk.{l}.attn_k.weight"),
+                        EMBD as u64,
+                        (KV_HEADS * HEAD_DIM) as u64,
+                    )?,
+                    wv: get_mat(
+                        &format!("blk.{l}.attn_v.weight"),
+                        EMBD as u64,
+                        (KV_HEADS * HEAD_DIM) as u64,
+                    )?,
+                    wo: get_mat(
+                        &format!("blk.{l}.attn_output.weight"),
+                        EMBD as u64,
+                        EMBD as u64,
+                    )?,
                     wg: get_mat(&format!("blk.{l}.ffn_gate.weight"), EMBD as u64, FF as u64)?,
                     wu: get_mat(&format!("blk.{l}.ffn_up.weight"), EMBD as u64, FF as u64)?,
                     wd: get_mat(&format!("blk.{l}.ffn_down.weight"), FF as u64, EMBD as u64)?,
@@ -562,14 +605,7 @@ impl<'g> Dflash2<'g> {
             }
             let layers: [LayerW; N_LAYERS] = lv.try_into().ok().unwrap();
             Ok((
-                fc,
-                enc_norm,
-                out_norm,
-                sel_hidden,
-                pred_cb,
-                pred_cb_ty,
-                succ_cb,
-                layers,
+                fc, enc_norm, out_norm, sel_hidden, pred_cb, pred_cb_ty, succ_cb, layers,
             ))
         })();
         let (fc, enc_norm, out_norm, sel_hidden, pred_cb, cb_ty, succ_cb, layers) = match parsed {
@@ -650,7 +686,9 @@ impl<'g> Dflash2<'g> {
                     GgmlType::Q8_0 => 1,
                     GgmlType::BF16 => 2,
                     GgmlType::F32 => 3,
-                    other => return Err(bad(format!("unsupported selector codebook type {other}"))),
+                    other => {
+                        return Err(bad(format!("unsupported selector codebook type {other}")));
+                    }
                 }],
             )?,
         };
@@ -1599,9 +1637,8 @@ impl<'g> Dflash2<'g> {
             _ => (None, 0, 0),
         };
         static PROFILE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let profile = *PROFILE.get_or_init(|| {
-            std::env::var("AMD_ENGINE_DFLASH2_PROFILE").as_deref() == Ok("1")
-        });
+        let profile = *PROFILE
+            .get_or_init(|| std::env::var("AMD_ENGINE_DFLASH2_PROFILE").as_deref() == Ok("1"));
         let timed_eff = timed || profile;
         let key: ProposeKey = (pend_src, inj_n, head_w, head_rows, head_map);
         if !self.cmd_propose.contains_key(&key) {
@@ -1643,8 +1680,12 @@ impl<'g> Dflash2<'g> {
             let n = PRINTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if n == 12 {
                 if let Some(tm) = &t {
-                    eprintln!("=== DFLASH2 PROFILE (total_us={:.1}, inj_n={inj_n}, head_rows={head_rows}) ===", tm.total_us);
-                    let mut by_name: std::collections::BTreeMap<&str, (f64, usize)> = Default::default();
+                    eprintln!(
+                        "=== DFLASH2 PROFILE (total_us={:.1}, inj_n={inj_n}, head_rows={head_rows}) ===",
+                        tm.total_us
+                    );
+                    let mut by_name: std::collections::BTreeMap<&str, (f64, usize)> =
+                        Default::default();
                     for (name, us) in &tm.each {
                         let e = by_name.entry(name).or_insert((0.0, 0));
                         e.0 += *us;
@@ -1653,7 +1694,11 @@ impl<'g> Dflash2<'g> {
                     let mut rows: Vec<_> = by_name.into_iter().collect();
                     rows.sort_by(|a, b| b.1.0.total_cmp(&a.1.0));
                     for (name, (us, cnt)) in rows {
-                        eprintln!("  {name:<26} {:7.1} us ({cnt:3}x, avg {:5.1} us)", us, us / cnt as f64);
+                        eprintln!(
+                            "  {name:<26} {:7.1} us ({cnt:3}x, avg {:5.1} us)",
+                            us,
+                            us / cnt as f64
+                        );
                     }
                 }
             }

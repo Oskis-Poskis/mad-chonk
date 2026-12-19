@@ -1,0 +1,37 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Nano attention combine: merge the per-chunk partials of attn_sparse into o[h][dim] =
+// (sum_c e^(m_c - M) acc_c[dim]) / (sum_c e^(m_c - M) l_c). No output gate. Grid [16, 1, 1], 256 threads.
+#include "common.glsl"
+layout(local_size_x = 256) in;
+layout(push_constant, scalar) uniform P {
+    F32Buf part;  // f32[16][nch][258]
+    F32Buf o;     // out f32[16 * 256]
+    uint nch;
+} p;
+shared float sh_m[32];
+shared float sh_l[32];
+shared float red[8];
+void main() {
+    uint h = gl_WorkGroupID.x, i = gl_LocalInvocationIndex;
+    uint base = h * p.nch * 258u;
+    float m = -1.0 / 0.0;
+    if (i < p.nch) {
+        m = p.part.v[base + i * 258u];
+        sh_m[i] = m;
+        sh_l[i] = p.part.v[base + i * 258u + 1u];
+    }
+    float wm = subgroupMax(m);
+    if (gl_SubgroupInvocationID == 0u) red[gl_SubgroupID] = wm;
+    barrier();
+    float mx = red[0];
+    for (uint w = 1u; w < gl_NumSubgroups; w++) mx = max(mx, red[w]);
+    barrier();
+    float sl = 0.0, sa = 0.0;
+    for (uint c = 0u; c < p.nch; c++) {
+        float ec = exp(sh_m[c] - mx);
+        sl += ec * sh_l[c];
+        sa += ec * p.part.v[base + c * 258u + 2u + i];
+    }
+    p.o.v[h * 256u + i] = sa / sl;
+}

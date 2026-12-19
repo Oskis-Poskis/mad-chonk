@@ -1,0 +1,41 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Nano GDN prep: L2-normalise the conv output's q (per head, 128) and k (per step-head, 128), pad v
+// (per step-head, 64 -> 128). conv_out = [q 3072 | k 9216 | v 4608]. Grid [24, 4, 1]: x = head,
+// y = 0 -> q, y = 1..3 -> step r = y - 1 (k and v). 128 threads per workgroup.
+#include "common.glsl"
+layout(local_size_x = 128) in;
+layout(push_constant, scalar) uniform P {
+    F32Buf conv;   // f32[16896] conv output (q | k | v)
+    F32Buf qn;     // out f32[24 * 128] L2-normed q
+    F32Buf kn;     // out f32[3 * 24 * 128] L2-normed k per step
+    F32Buf vn;     // out f32[3 * 24 * 128] v per step, padded to 128
+} p;
+shared float red[4];
+float group_sum(float v) {
+    v = subgroupAdd(v);
+    if (subgroupElect()) red[gl_SubgroupID] = v;
+    barrier();
+    float s = 0.0;
+    for (uint i = 0u; i < 4u; i++) s += red[i];
+    barrier();
+    return s;
+}
+void main() {
+    uint h = gl_WorkGroupID.x, y = gl_WorkGroupID.y, i = gl_LocalInvocationIndex;
+    if (y == 0u) {
+        // q head h: conv_out[h * 128 + i]
+        float x = p.conv.v[h * 128u + i];
+        float inv = 1.0 / sqrt(group_sum(x * x) + 1e-6);
+        p.qn.v[h * 128u + i] = x * inv;
+    } else {
+        uint r = y - 1u;
+        // k step r head h: conv_out[3072 + r * 3072 + h * 128 + i]
+        float x = p.conv.v[3072u + r * 3072u + h * 128u + i];
+        float inv = 1.0 / sqrt(group_sum(x * x) + 1e-6);
+        p.kn.v[(r * 24u + h) * 128u + i] = x * inv;
+        // v step r head h: conv_out[12288 + r * 1536 + h * 64 + i] for i < 64, else 0
+        float v = i < 64u ? p.conv.v[12288u + r * 1536u + h * 64u + i] : 0.0;
+        p.vn.v[(r * 24u + h) * 128u + i] = v;
+    }
+}
