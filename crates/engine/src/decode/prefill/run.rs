@@ -52,6 +52,7 @@ impl<'g> Decoder<'g> {
         nr: u32,
         pos0: u32,
         mtp: bool,
+        df_take: u32,
     ) -> Result<(Commands<'g>, u64)> {
         let a = &pf.a;
         let mut r: Recorder<'g> = if self.span && !self.timed {
@@ -97,8 +98,12 @@ impl<'g> Decoder<'g> {
                     self.pf_mixer(&mut r, pf, mw, n, a.res, pending, a.inj[m % 2]);
                     r.barrier();
                     if side == 0 {
-                        if let (Some(df), Some(slot)) = (&self.dflash2, crate::dflash2::target_slot($il)) {
-                            df.record_capture_prefill(&mut r, a.mixed, nr, slot);
+                        if df_take > 0 {
+                            if let (Some(df), Some(slot)) =
+                                (&self.dflash2, crate::dflash2::target_slot($il))
+                            {
+                                df.record_capture_prefill(&mut r, a.mixed, nr, df_take, slot);
+                            }
                         }
                         match &l.mixer {
                             Mixer::Gdn(w, st) => {
@@ -203,6 +208,23 @@ impl<'g> Decoder<'g> {
             r.barrier();
             self.pf_mtp(&mut r, pf, n, nr, a.res);
         }
+        if df_take > 0 {
+            if let Some(df) = &self.dflash2 {
+                r.barrier();
+                df.record_inject_prefill_gemm(
+                    &mut r,
+                    &pf.gemm,
+                    &self.k.mv,
+                    a.wbig,
+                    a.fam,
+                    a.fam_bytes,
+                    pos0,
+                    nr,
+                    df_take,
+                    pf.exact,
+                );
+            }
+        }
         r.barrier_host();
         Ok((r.finish()?, a.res))
     }
@@ -236,7 +258,25 @@ impl<'g> Decoder<'g> {
         mtp: bool,
         images: &[(usize, &[f32])],
     ) -> Result<Option<gpu::Timings>> {
-        let run = self.prefill_run(toks, pos, ples, mtp, images);
+        self.prefill_cells_with_df(toks, pos, ples, mtp, images, toks.len() as u32)
+    }
+
+    /// [`Decoder::prefill_cells`] with explicit DFlash2 tail injection count `df_take`
+    /// (`0` skips DFlash2 feature capture and injection completely for non-checkpoint, non-tail chunks).
+    pub fn prefill_cells_with_df(
+        &mut self,
+        toks: &[u32],
+        pos: u32,
+        ples: &[f32],
+        mtp: bool,
+        images: &[(usize, &[f32])],
+        df_take: u32,
+    ) -> Result<Option<gpu::Timings>> {
+        assert!(
+            !mtp || self.looped.is_none(),
+            "MTP with the loop adapter: phase 2"
+        );
+        let run = self.prefill_run(toks, pos, ples, mtp, images, df_take);
         for len in std::mem::take(&mut self.ahead) {
             // nothing filled them
             if run.is_err() {
@@ -253,11 +293,8 @@ impl<'g> Decoder<'g> {
         ples: &[f32],
         mtp: bool,
         images: &[(usize, &[f32])],
+        df_take: u32,
     ) -> Result<Option<gpu::Timings>> {
-        assert!(
-            !mtp || self.looped.is_none(),
-            "MTP with the loop adapter: phase 2"
-        );
         assert!(
             images.is_empty() || self.vision(),
             "decoder built without vision"
@@ -330,13 +367,18 @@ impl<'g> Decoder<'g> {
             });
             e[ples.len() * 4..n as usize * 2048 * 4].fill(0);
         }
+        let df_take = if self.dflash2.is_some() {
+            df_take.min(nr).min(crate::dflash2::RING_ROWS)
+        } else {
+            0
+        };
         let t_rec = trace::mono();
         let mut clock = self.gpu.clock();
         let mut rec_s = 0.0;
         let run = if batch {
-            self.run_batch(&mut pf, nr, pos, mtp)
+            self.run_batch(&mut pf, nr, pos, mtp, df_take)
         } else {
-            let rec = self.record_prefill(&pf, n, nr, pos, mtp);
+            let rec = self.record_prefill(&pf, n, nr, pos, mtp, df_take);
             (rec_s, clock) = (trace::mono() - t_rec, self.gpu.clock());
             rec.and_then(|(cmd, res)| Ok((self.gpu.run(&cmd)?, res)))
         };
@@ -371,8 +413,10 @@ impl<'g> Decoder<'g> {
         } else {
             self.h_src = HSrc::Lost;
         }
-        if let Some(df) = self.dflash2.as_mut() {
-            df.inject_prefill(self.gpu, &self.k.mv, pos, nr)?;
+        if df_take > 0 {
+            if let Some(df) = self.dflash2.as_mut() {
+                df.advance_window(pos + (nr - df_take), df_take);
+            }
         }
         Ok(t)
     }

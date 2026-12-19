@@ -183,6 +183,7 @@ impl<'g> Decoder<'g> {
         nr: u32,
         pos0: u32,
         mtp: bool,
+        df_take: u32,
     ) -> Result<(Option<gpu::Timings>, u64)> {
         let base = pf.a;
         let parts = parts(nr);
@@ -199,7 +200,7 @@ impl<'g> Decoder<'g> {
                 } else {
                     self.gpu.record(self.timed)?
                 };
-                self.record_batch(&mut r, pf, &base, &parts, pos0, mtp, layers);
+                self.record_batch(&mut r, pf, &base, &parts, pos0, nr, mtp, df_take, layers);
                 r.barrier_host();
                 r.finish()
             };
@@ -232,7 +233,9 @@ impl<'g> Decoder<'g> {
         base: &Addrs,
         parts: &[Part],
         pos0: u32,
+        nr: u32,
         mtp: bool,
+        df_take: u32,
         layers: std::ops::Range<usize>,
     ) {
         let (first, last) = (layers.start == 0, layers.end == trunk_layers());
@@ -279,6 +282,28 @@ impl<'g> Decoder<'g> {
                 let pending = (il > 1).then(|| moe_out(p));
                 self.pf_mixer(r, pf, &l.hc_attn, p.n, a.res, pending, a.inj[0]);
                 r.barrier();
+                if df_take > 0 {
+                    if let (Some(df), Some(slot)) =
+                        (&self.dflash2, crate::dflash2::target_slot(il))
+                    {
+                        let df_start = nr - df_take;
+                        for &q in parts {
+                            let lo = q.at.max(df_start);
+                            let hi = (q.at + q.nr).min(nr);
+                            if hi > lo {
+                                let qa = base.part(q);
+                                df.record_capture_prefill_at(
+                                    r,
+                                    qa.mixed,
+                                    lo - q.at,
+                                    hi - lo,
+                                    lo - df_start,
+                                    slot,
+                                );
+                            }
+                        }
+                    }
+                }
                 match &l.mixer {
                     Mixer::Gdn(w, st) => self.pf_gdn(r, pf, w, *st, p.n, p.nr),
                     Mixer::Attn(w, c) => self.pf_attn(r, pf, w, c, p.n, p.nr, pos0 + p.at, il / 4),
@@ -320,6 +345,23 @@ impl<'g> Decoder<'g> {
                     self.pf_mtp(r, pf, p.n, p.nr, pf.a.res);
                     r.barrier();
                     self.save_ahead(r, pos0 + p.at + p.nr, Saved::Mtp);
+                }
+            }
+            if df_take > 0 {
+                if let Some(df) = &self.dflash2 {
+                    r.barrier();
+                    df.record_inject_prefill_gemm(
+                        r,
+                        &pf.gemm,
+                        &self.k.mv,
+                        base.wbig,
+                        base.fam,
+                        base.fam_bytes,
+                        pos0,
+                        nr,
+                        df_take,
+                        pf.exact,
+                    );
                 }
             }
             r.barrier();

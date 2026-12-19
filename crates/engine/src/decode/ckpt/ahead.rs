@@ -29,8 +29,11 @@ impl<'g> Decoder<'g> {
                 HSrc::Lost
             },
             mtp_pos: if mtp { len } else { self.mtp_pos },
-            df_first: self.dflash2.as_ref().map_or(0, |df| df.first),
-            df_valid: self.dflash2.as_ref().map_or(0, |df| df.valid),
+            // DFlash2 context is injected only at the end of the batch; an intermediate
+            // checkpoint cannot snapshot it, so mark its DFlash2 window empty. A resume
+            // re-captures the prompt tail losslessly (degraded drafter context at worst).
+            df_first: 0,
+            df_valid: 0,
             buf,
         };
         let at = self.slots.partition_point(|x| x.len < len);

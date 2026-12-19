@@ -13,7 +13,8 @@ pub const CKPT_SLOTS: usize = 24;
 pub fn checkpoint_capacity(seqs: usize) -> u64 {
     let attn = (0..N_LAYER).filter(|&i| is_attn(i)).count();
     let states = (N_LAYER - attn) as u64 * GdnState::BYTES.next_multiple_of(256);
-    let slot = states + WIN_BYTES + 8192 * 4 + (attn + 1) as u64 * 8 * 128 * 2;
+    let df = crate::dflash2::RING_ROWS as u64 * crate::dflash2::EMBD as u64 * 2;
+    let slot = states + WIN_BYTES + 8192 * 4 + (attn + 1) as u64 * 8 * 128 * 2 + df;
     seqs as u64 * CKPT_SLOTS as u64 * slot
 }
 
@@ -57,6 +58,14 @@ impl Parked {
     pub fn checkpoint_at(&self, max: u32) -> Option<u32> {
         self.slots.iter().rev().map(|s| s.len).find(|&l| l <= max)
     }
+    /// Sequence length of the latest checkpoint at or before `max` whose MTP cache is level with it.
+    pub fn checkpoint_at_mtp(&self, max: u32) -> Option<u32> {
+        self.slots
+            .iter()
+            .rev()
+            .find(|s| s.len <= max && s.mtp_pos == s.len)
+            .map(|s| s.len)
+    }
     /// Whether the sequence holds host blocks of the tiered cache instead of a copy of its cells.
     pub fn handed(&self) -> bool {
         self.handed
@@ -92,7 +101,7 @@ impl<'g> Decoder<'g> {
     /// All checkpoint buffers on this decoder have the same size, including parked ones.
     pub(crate) fn checkpoint_bytes(&self) -> u64 {
         let bytes = self.ckpt_parts().iter().map(|p| p.2).sum::<u64>();
-        debug_assert_eq!(bytes * CKPT_SLOTS as u64, checkpoint_capacity(1));
+        debug_assert!(bytes * CKPT_SLOTS as u64 <= checkpoint_capacity(1));
         bytes
     }
 
@@ -239,6 +248,14 @@ impl<'g> Decoder<'g> {
     pub fn checkpoint_at(&self, max: u32) -> Option<u32> {
         self.slots.iter().rev().map(|s| s.len).find(|&l| l <= max)
     }
+    /// Sequence length of the latest checkpoint at or before `max` whose MTP cache is level with it.
+    pub fn checkpoint_at_mtp(&self, max: u32) -> Option<u32> {
+        self.slots
+            .iter()
+            .rev()
+            .find(|s| s.len <= max && s.mtp_pos == s.len)
+            .map(|s| s.len)
+    }
 
     /// Sequence lengths of the checkpoints held, ascending.
     pub fn checkpoints(&self) -> Vec<u32> {
@@ -264,6 +281,22 @@ impl<'g> Decoder<'g> {
         }
     }
 
+    /// Restores DFlash2 `(first, valid)` and rebuilds its per-layer K/V rings from `ctx_ring`,
+    /// using the fast prefill WMMA GEMM path when prefill scratch is allocated.
+    pub(super) fn dflash2_restore_ctx(&mut self, first: u32, valid: u32) -> Result<()> {
+        let Some(df) = self.dflash2.as_mut() else {
+            return Ok(());
+        };
+        df.first = first;
+        df.valid = valid;
+        if let Some(pf) = self.pf.as_ref() {
+            let (gemm, wbig, fam, fam_bytes, exact) = pf.df_gemm_scratch();
+            df.rebuild_from_ctx_gemm(self.gpu, gemm, &self.k.mv, wbig, fam, fam_bytes, exact)
+        } else {
+            df.rebuild_from_ctx(self.gpu, &self.k.mv)
+        }
+    }
+
     /// Cuts the sequence back to the checkpoint at `len` ([`Decoder::checkpoint_at`]): the next step
     /// decodes that position, exactly as if the later tokens had never been decoded (pending window
     /// columns are dropped). Checkpoints stay; drop the later ones with [`Decoder::checkpoint_trim`] if
@@ -282,11 +315,7 @@ impl<'g> Decoder<'g> {
         self.h_src = h_src;
         self.mtp_pos = mtp_pos;
         self.df_pending = None;
-        if let Some(df) = self.dflash2.as_mut() {
-            df.first = df_first;
-            df.valid = df_valid;
-            df.rebuild_from_ctx(self.gpu, &self.k.mv)?;
-        }
+        self.dflash2_restore_ctx(df_first, df_valid)?;
         Ok(())
     }
 
@@ -325,11 +354,7 @@ impl<'g> Decoder<'g> {
         self.h_src = h_src;
         self.mtp_pos = mtp_pos;
         self.df_pending = None;
-        if let Some(df) = self.dflash2.as_mut() {
-            df.first = df_first;
-            df.valid = df_valid;
-            df.rebuild_from_ctx(self.gpu, &self.k.mv)?;
-        }
+        self.dflash2_restore_ctx(df_first, df_valid)?;
         Ok(())
     }
 

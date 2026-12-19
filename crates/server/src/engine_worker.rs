@@ -305,7 +305,7 @@ fn serve(
             session.set_headers(&header_marks(&req.prompt, t, opt.system_role));
         }
         let eff_depth = if opt.dflash2.is_some() && !dec.has_dflash2() {
-            spec::Depth::SERVING
+            spec::Depth::SERVING_MTP4
         } else {
             opt.depth
         };

@@ -56,7 +56,35 @@ pub fn generate_in(
         .unwrap_or(1);
     let df_fallback = use_dflash2
         && std::env::var("AMD_ENGINE_DFLASH2_FALLBACK").as_deref() == Ok("1");
-    let need_mtp = spec && (!use_dflash2 || df_fallback);
+    let df_hybrid = use_dflash2
+        && !df_fallback
+        && !matches!(
+            std::env::var("AMD_ENGINE_DFLASH2_HYBRID").as_deref(),
+            Ok("0" | "off" | "false")
+        );
+    let df_deep_ctx: usize = std::env::var("AMD_ENGINE_DFLASH2_DEEP_CTX")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(16384);
+    let df_max_temp: f32 = std::env::var("AMD_ENGINE_DFLASH2_MAX_TEMP")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0.35);
+    let turn_use_df = if !use_dflash2 {
+        false
+    } else if df_hybrid {
+        sess.df_router
+            .choose(prompt.len(), cfg.params.temp, df_deep_ctx, df_max_temp)
+    } else {
+        true
+    };
+    let need_mtp_prefill = spec && (!use_dflash2 || df_hybrid || df_fallback);
+    let need_mtp_decode = spec && (!turn_use_df || df_fallback);
+    let base_mtp_depth = if use_dflash2 {
+        Depth::SERVING_MTP4
+    } else {
+        cfg.depth
+    };
     let mut st = Stats::default();
     let mut drafts_log = Vec::new();
     let mut first_logits = None;
@@ -70,7 +98,7 @@ pub fn generate_in(
         0
     };
     let plan = images::Plan::new(prompt, cfg.images);
-    let start = begin(dec, sess, &mut st, prompt, &plan, need_mtp, &cfg)?;
+    let start = begin(dec, sess, &mut st, prompt, &plan, need_mtp_prefill, &cfg)?;
     // TODO DC9 / TT1: checkpoints that eviction keeps, and where the system part ends (a chunk ends
     // at each of these positions)
     let (keep, hdrs) = sess.keep(np - 1, cfg.ckpt_every);
@@ -103,7 +131,7 @@ pub fn generate_in(
         LIVE_PREFILL_POS.store(pos as u64, AtomicOrdering::Relaxed);
         if gone() {
             // The decoder stands at pos; the next token is kept too (catch-up when parking).
-            plan.keep(sess, prompt, pos, need_mtp, dec.prefill_ready(pos as u32));
+            plan.keep(sess, prompt, pos, need_mtp_prefill, dec.prefill_ready(pos as u32));
             st.prompt_s = t0.elapsed().as_secs_f64();
             return Ok(Generated {
                 tokens: Vec::new(),
@@ -126,7 +154,7 @@ pub fn generate_in(
         let chunk = ch.at(pos).min(to_hdr).min(to_pin);
         let fits = cfg.prefill && dec.prefill_fits(pos as u32, chunk as u32);
         let (_, want_chunk) = plan.chunk(pos, chunk, fits, ch.min(pos, chunk));
-        if want_chunk && (!need_mtp || dec.prefill_ready(pos as u32)) {
+        if want_chunk && (!need_mtp_prefill || dec.prefill_ready(pos as u32)) {
             // PR #17: join the chunks that follow into one expert batch (up to pf_batch() cells);
             // the checkpoints that fall between them are reserved ahead and filled while the
             // batch runs. A cut chunk (a header or the pinned prefix ends it) or an image range
@@ -168,7 +196,7 @@ pub fn generate_in(
             let (call_n, marks, last) = join!(pos, chunk, last_ck);
             let rows = plan.rows_in(pos, call_n);
             for &at in &marks {
-                checkpoint_ahead(dec, &mut st, at, need_mtp, &keep, pin_prefix)?;
+                checkpoint_ahead(dec, &mut st, at, need_mtp_prefill, &keep, pin_prefix)?;
             }
             let ples = match ahead.take() {
                 Some((p, n, v)) if p == pos && n == call_n => v,
@@ -183,10 +211,29 @@ pub fn generate_in(
             // the next call's size, so its PLE rows gather while this batch runs
             let (next_n, _, _) = join!(next_pos, next_chunk, last);
             let next = (next_pos, next_n);
+            let is_pin_chunk = pin_prefix > 0 && next_pos == pin_prefix;
+            let tail_start = (np - 1).saturating_sub(crate::dflash2::WINDOW as usize);
+            let df_take = if use_dflash2 {
+                if is_pin_chunk {
+                    call_n as u32
+                } else if next_pos > tail_start {
+                    (next_pos - tail_start.max(pos)).min(call_n) as u32
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
             let (r, v) = std::thread::scope(|s| {
                 let h = (next.1 >= chunk_min()).then(|| s.spawn(|| gather(next.0, next.1)));
-                let r =
-                    dec.prefill_cells(&prompt[pos..pos + call_n], pos as u32, &ples, need_mtp, &rows);
+                let r = dec.prefill_cells_with_df(
+                    &prompt[pos..pos + call_n],
+                    pos as u32,
+                    &ples,
+                    need_mtp_prefill,
+                    &rows,
+                    df_take,
+                );
                 (r, h.map(|h| h.join().unwrap()))
             });
             r?;
@@ -197,7 +244,7 @@ pub fn generate_in(
                 if dec.checkpoint_at(pos as u32) != Some(pos as u32) {
                     checkpoint_pinned(dec, &mut st, pos, None, &keep, pin_prefix)?;
                 }
-                if sess.pin_prefix(dec, &prompt[..pin_prefix], need_mtp) {
+                if sess.pin_prefix(dec, &prompt[..pin_prefix], need_mtp_prefill) {
                     st.pinned_saved = true;
                 }
                 last_ck = pos;
@@ -207,7 +254,7 @@ pub fn generate_in(
             }
             continue;
         }
-        if need_mtp {
+        if need_mtp_prefill {
             dec.draft(prompt[pos], pos as u32, 0)?;
         }
         if cfg.prompt_window && !want_chunk && left > MAX_COLS {
@@ -224,21 +271,21 @@ pub fn generate_in(
         }
         if pin_prefix > 0 && pos == pin_prefix {
             if dec.checkpoint_at(pos as u32) != Some(pos as u32) {
-                checkpoint_pinned(dec, &mut st, pos, need_mtp.then(|| prompt[pos]), &keep, pin_prefix)?;
+                checkpoint_pinned(dec, &mut st, pos, need_mtp_prefill.then(|| prompt[pos]), &keep, pin_prefix)?;
             }
-            if sess.pin_prefix(dec, &prompt[..pin_prefix], need_mtp) {
+            if sess.pin_prefix(dec, &prompt[..pin_prefix], need_mtp_prefill) {
                 st.pinned_saved = true;
             }
             last_ck = pos;
         } else if plan.due(cfg.ckpt_every, pos, last_ck, np) {
-            checkpoint_pinned(dec, &mut st, pos, need_mtp.then(|| prompt[pos]), &keep, pin_prefix)?;
+            checkpoint_pinned(dec, &mut st, pos, need_mtp_prefill.then(|| prompt[pos]), &keep, pin_prefix)?;
             last_ck = pos;
         }
     }
     // The next request's history will differ from this sequence somewhere after the prompt: keep the
     // state of this point (unless the request resumed exactly here from a checkpoint).
     if dec.checkpoint_at(np as u32 - 1) != Some(np as u32 - 1) {
-        checkpoint_pinned(dec, &mut st, np - 1, need_mtp.then(|| prompt[np - 1]), &keep, pin_prefix)?;
+        checkpoint_pinned(dec, &mut st, np - 1, need_mtp_prefill.then(|| prompt[np - 1]), &keep, pin_prefix)?;
     }
     // committed tokens are fed before each proposal; the region starts where the prompt ends
     let t_join = Instant::now();
@@ -252,13 +299,10 @@ pub fn generate_in(
     let mut bridge_cooldown = 0u8;
     let mut df_ema: f32 = 3.0;
     let mut df_fallback_probe: u32 = 0;
-    // Online latency curve (ms) and per-position Bayesian calibration for EV stopping (W1..W8).
-    let mut df_draft_ms_ema: f32 = 0.85;
-    let mut df_verify_ms_ema: [f32; crate::dflash2::MAX_DRAFTS + 1] =
-        [5.10, 6.01, 6.87, 7.59, 8.58, 9.46, 10.42, 11.39];
-    let mut df_cal_pred: [f32; crate::dflash2::MAX_DRAFTS] = [4.0; crate::dflash2::MAX_DRAFTS];
-    let mut df_cal_hits: [f32; crate::dflash2::MAX_DRAFTS] = [4.0 * df_ev_alpha; crate::dflash2::MAX_DRAFTS];
-    let mut history = (matches!(cfg.depth, Depth::Margins3(_))
+    if turn_use_df {
+        sess.df_ev.prepare_for_request(np - 1, cfg.params.temp, df_ev_alpha);
+    }
+    let mut history = (matches!(base_mtp_depth, Depth::Margins3(_))
         && std::env::var("AMD_ENGINE_ADAPT_MTP").as_deref() == Ok("1"))
         .then(depth::DraftHistory::default);
     st.prompt_s = t0.elapsed().as_secs_f64();
@@ -291,7 +335,7 @@ pub fn generate_in(
         // ... and somewhere inside the answer: keep points there too
         if cfg.ckpt_gen > 0 && pos0 - last_ck >= cfg.ckpt_gen {
             let t = Instant::now();
-            checkpoint_pinned(dec, &mut st, pos0, need_mtp.then_some(id_last), &keep, pin_prefix)?;
+            checkpoint_pinned(dec, &mut st, pos0, need_mtp_decode.then_some(id_last), &keep, pin_prefix)?;
             tl.ckpt_s += t.elapsed().as_secs_f64();
             last_ck = pos0;
         }
@@ -302,7 +346,7 @@ pub fn generate_in(
         let mut gpu_us = 0f64;
         if depth == 0 {
             let mut draft_s = 0.0;
-            if need_mtp {
+            if need_mtp_decode {
                 let pr = Probe::start(dec);
                 let (_, tm) = dec.draft(id_last, pos0 as u32, 0)?;
                 draft_s = pr.end(dec, Side::Draft, &mut tl);
@@ -383,13 +427,13 @@ pub fn generate_in(
                 .propose_until(cap, kmin)
                 .filter(|p| pol.accept_proposal(region, p, cap, suffix_cooldown))
         });
-        let round_use_df = use_dflash2
+        let round_use_df = turn_use_df
             && proposal.is_none()
             && (!df_fallback
                 || pos0 <= crate::dflash2::WINDOW as usize
                 || df_ema >= 1.5
                 || df_fallback_probe % 8 == 0);
-        if use_dflash2 && proposal.is_none() && !round_use_df {
+        if turn_use_df && proposal.is_none() && !round_use_df {
             df_fallback_probe += 1;
         }
         let mut source = if proposal.is_some() {
@@ -401,12 +445,14 @@ pub fn generate_in(
         };
         let was_dflash2 = source == DraftSource::Dflash2;
         let mut match_k = proposal.as_ref().map_or(0, |p| p.k.min(u8::MAX as usize) as u8);
-        let dpol = cfg.suffix.map_or(cfg.depth, |p| p.depth(region, cfg.depth));
+        let dpol = cfg
+            .suffix
+            .map_or(base_mtp_depth, |p| p.depth(region, base_mtp_depth));
         let mut mg = [0f32; MAX_COLS - 1];
         let mut mtp_verified = 0usize;
         let (draft_s, mut drafts, mut drafted, n_margins, mut verify_depth) = if let Some(p) = proposal {
             let mut draft_s = 0.0;
-            if need_mtp {
+            if need_mtp_decode {
                 let pr = Probe::start(dec);
                 let (_, tm) = dec.draft(id_last, pos0 as u32, 0)?;
                 draft_s = pr.end(dec, Side::Draft, &mut tl);
@@ -427,7 +473,7 @@ pub fn generate_in(
             let (picks, tm) = dec.dflash2_propose(id_last, pos0 as u32, dcap)?;
             let mut draft_s = pr.end(dec, Side::Draft, &mut tl);
             gpu_us += tm.map_or(0.0, |t| t.total_us);
-            if need_mtp {
+            if need_mtp_decode {
                 let pr2 = Probe::start(dec);
                 let (_, tm2) = dec.draft(id_last, pos0 as u32, 0)?;
                 draft_s += pr2.end(dec, Side::Draft, &mut tl);
@@ -441,31 +487,8 @@ pub fn generate_in(
                 *m = o.conf;
             }
             let vlen = if df_conf_mode == "ev" {
-                let mut best_k = df_min_keep.min(picks.len());
-                let mut best_rate = 0.0f32;
-                let mut exp_tok = 1.0f32;
-                let mut cum = 1.0f32;
-                if df_min_keep == 0 {
-                    best_rate = 1.0 / (df_draft_ms_ema + df_verify_ms_ema[0]);
-                }
-                for (j, o) in picks.iter().enumerate() {
-                    let alpha_j = if df_ev_cal {
-                        (df_cal_hits[j] / df_cal_pred[j].max(1e-3)).clamp(0.45, 1.0)
-                    } else {
-                        df_ev_alpha
-                    };
-                    cum *= (o.conf * alpha_j).min(1.0);
-                    exp_tok += cum;
-                    let k = j + 1;
-                    if k >= df_min_keep {
-                        let rate = exp_tok / (df_draft_ms_ema + df_verify_ms_ema[k]);
-                        if rate > best_rate {
-                            best_rate = rate;
-                            best_k = k;
-                        }
-                    }
-                }
-                best_k
+                sess.df_ev
+                    .pick_depth(&picks, df_min_keep, df_ev_cal, df_ev_alpha)
             } else if df_min_conf > 0.0 && df_conf_mode != "none" {
                 let mut keep = df_min_keep.min(picks.len());
                 let mut cum = 1.0f32;
@@ -665,6 +688,10 @@ pub fn generate_in(
         // columns that became part of the sequence: id_last and the confirmed drafts before the last sample
         let n_cols = taken.len();
         dec.accept(n_cols as u32);
+        if use_dflash2 && !turn_use_df {
+            // MTP-only turn: skip DFlash2 feature injection so MTP runs with zero DFlash2 overhead.
+            dec.dflash2_drop_pending();
+        }
         commit_draws(rng.as_deref_mut(), n_cols);
         st.rounds += 1;
         st.drafted += depth;
@@ -685,26 +712,14 @@ pub fn generate_in(
                     df_ema = 0.75 * df_ema + 0.25 * (n_cols - 1) as f32;
                 }
                 if df_conf_mode == "ev" && depth <= crate::dflash2::MAX_DRAFTS {
-                    let dms = (draft_s * 1e3) as f32;
-                    let vms = (trunk_s * 1e3) as f32;
-                    // Ignore first-use command-buffer recording spikes (> 25 ms).
-                    if dms < 10.0 {
-                        df_draft_ms_ema = 0.85 * df_draft_ms_ema + 0.15 * dms;
-                    }
-                    if vms < 25.0 {
-                        df_verify_ms_ema[depth] = 0.85 * df_verify_ms_ema[depth] + 0.15 * vms;
-                    }
-                    if df_ev_cal && depth > 0 {
-                        // Per-position optional-stopping unbiased calibration:
-                        // positions j < acc were accepted (hit=1); position j == acc (if < depth) was rejected (hit=0).
-                        let acc = n_cols - 1;
-                        let obs = (acc + 1).min(depth).min(margins.len()).min(crate::dflash2::MAX_DRAFTS);
-                        for j in 0..obs {
-                            let hit = if j < acc { 1.0 } else { 0.0 };
-                            df_cal_pred[j] = 0.90 * df_cal_pred[j] + margins[j];
-                            df_cal_hits[j] = 0.90 * df_cal_hits[j] + hit;
-                        }
-                    }
+                    sess.df_ev.observe(
+                        depth,
+                        (draft_s * 1e3) as f32,
+                        (trunk_s * 1e3) as f32,
+                        n_cols - 1,
+                        margins,
+                        df_ev_cal,
+                    );
                 }
             }
             if source == DraftSource::Bridge {
@@ -775,10 +790,24 @@ pub fn generate_in(
     }
     st.gen_s = t_gen.elapsed().as_secs_f64();
     st.host = tl;
+    if use_dflash2 && df_hybrid && !cancelled {
+        sess.df_router.observe(
+            np,
+            cfg.params.temp,
+            df_deep_ctx,
+            df_max_temp,
+            turn_use_df,
+            seq.len() - np,
+            st.gen_s,
+            st.rounds,
+            st.accepted,
+        );
+    }
     sess.fed = pos0;
     sess.seq = seq.clone();
     plan.mark(&mut sess.seq);
-    sess.spec = need_mtp;
+    sess.spec = need_mtp_prefill;
+    sess.end_mtp = need_mtp_decode;
     sess.np = np;
     sess.pin(np - 1);
     sess.keep_index(cfg.suffix.map(|_| index));
