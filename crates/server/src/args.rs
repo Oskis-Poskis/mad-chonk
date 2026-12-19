@@ -72,12 +72,16 @@ Environment
   AMD_ENGINE_DRAFT_VOCAB  draft shortlist source (see --draft-vocab; unset = stock)
   AMD_ENGINE_SUFFIX    default when --suffix and --no-suffix are absent (auto)
   AMD_ENGINE_ADAPT_MTP 1 = shorten gated MTP3 on low first-draft acceptance (default off)
+  AMD_ENGINE_CKPT_EVERY  prompt checkpoint interval in tokens (default 2048; CKPT_EVERY alias)
+  AMD_ENGINE_PLE_CACHE 1 = thread-local direct-mapped PLE row cache (opt-in; default off)
   AMD_ENGINE_PREFIX_CACHE_MB  L2 host-RAM prefix cache budget in MiB (see --prefix-cache-mb; 0 = off)
   PF_F16               prefill format when --prefill is omitted
   PF_MAX_TOK           prompt tokens per prefill chunk, a multiple of 64 up to 2048 (1024);
                        2048 is faster on a long prompt and needs more VRAM
   PF_BATCH_TOK         prompt tokens whose routed experts run together, up to 8192; 0 = one
                        chunk. Default 8192 or 4096 where chunks of 2048 are and VRAM allows.
+  PF_EXP_AHEAD         pair tiles in flight in the single-f16 expert GEMMs: 0, 1 (default), 2 or 4
+  PF_EXP_WAHEAD       1 = load a thread's next weight block before the present block's products
 
 The model is opened at start and loaded into VRAM by the first chat request (--preload: at start).
 ";

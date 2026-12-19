@@ -17,12 +17,13 @@ pub(super) fn session_for<'a>(
     park_slots: usize,
 ) -> (&'a mut Session, usize, usize, usize) {
     if cache_prompt {
-        return (
-            sess,
-            spec::Config::CKPT_EVERY,
-            spec::Config::CKPT_GEN,
-            park_slots,
-        );
+        let ckpt_every = std::env::var("AMD_ENGINE_CKPT_EVERY")
+            .or_else(|_| std::env::var("CKPT_EVERY"))
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|&n| n >= 256)
+            .unwrap_or(spec::Config::CKPT_EVERY);
+        return (sess, ckpt_every, spec::Config::CKPT_GEN, park_slots);
     }
     // This request resets the decoder: park the live sequence first so a later
     // cache_prompt:true request resumes it instead of re-prefilling (SWAP_MIN gate inside).

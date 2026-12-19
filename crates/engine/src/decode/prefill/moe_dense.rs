@@ -12,7 +12,8 @@ args!(ExpGuArgs {
     row_bytes: u32,
     k: u32,
     rows: u32,
-    pad: u32
+    pad: u32,
+    lut: u64
 });
 
 impl<'g> Decoder<'g> {
@@ -124,6 +125,7 @@ impl<'g> Decoder<'g> {
         list: u64,
         x16p: u64,
         h16: u64,
+        lut: u64,
     ) {
         r.dispatch(
             kernel,
@@ -139,6 +141,7 @@ impl<'g> Decoder<'g> {
                 k: 2048,
                 rows: FF,
                 pad: 0,
+                lut,
             },
         );
     }

@@ -24,7 +24,7 @@ impl Prefill {
         {
             gpu.destroy_kernel(k);
         }
-        if let Some(k) = self.exp_gu {
+        for (_, k) in self.exp_gu {
             gpu.destroy_kernel(k);
         }
         if let Some((k, _)) = self.upmix {

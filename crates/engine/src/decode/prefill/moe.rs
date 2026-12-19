@@ -182,14 +182,22 @@ impl<'g> Decoder<'g> {
                 .map(|e| &e.iq4_xs)
         };
         // gate + up + SwiGLU in one kernel (TODO F13): the same tiles of h, no f32 gate / up
-        let gu = pf.exp_gu.as_ref().filter(|_| {
-            w.gate.ty == GgmlType::IQ4_XS
-                && w.up.ty == GgmlType::IQ4_XS
-                && w.gate.stride == w.up.stride
-                && exp_fuse(pf.exp_split)
-        });
+        let gu = (w.gate.ty == w.up.ty
+            && w.gate.stride == w.up.stride
+            && exp_fuse(pf.exp_split))
+        .then(|| pf.exp_gu.iter().find(|e| e.0 == w.gate.ty).map(|e| &e.1))
+        .flatten();
         if let Some(k) = gu {
-            self.pf_gate_up(r, k, [items, FF / 64, 1], w, s.items, s.x16p, s.h16);
+            self.pf_gate_up(
+                r,
+                k,
+                [items, FF / 64, 1],
+                w,
+                s.items,
+                s.x16p,
+                s.h16,
+                pf.gemm.iq_lut_addr(),
+            );
         } else {
             exp(
                 r,

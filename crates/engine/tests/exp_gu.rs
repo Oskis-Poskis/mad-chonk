@@ -8,6 +8,8 @@
 //!   EXP_RUN=32,64,128   pairs per expert (multiples of 16, ≤ 128), one case each
 //!   EXP_LAYER=20        trunk layer the weights come from
 //!   EXP_REPS=20         timed submissions per case
+//!   GU_TYPE=IQ4_XS      gate/up type (IQ4_XS, IQ3_S, IQ3_XXS, IQ2_S, IQ2_XS, IQ2_XXS)
+//!   GU_WAHEAD=0         1 = fused kernel with the next weight block prefetched
 use engine::gemm::{Gemm, pad, x_bytes};
 use gguf::Model;
 use gpu::{Args, Gpu, Heap, Staging, kernels};
@@ -30,6 +32,7 @@ struct ExpArgs {
     c_stride: u32,
     pad: u32,
     b_lo: u64,
+    lut: u64,
 }
 unsafe impl Args for ExpArgs {}
 
@@ -59,6 +62,7 @@ struct GuArgs {
     k: u32,
     rows: u32,
     pad: u32,
+    lut: u64,
 }
 unsafe impl Args for GuArgs {}
 
@@ -89,16 +93,21 @@ fn gu_vs_three() {
     let g = Gpu::new().unwrap();
     let gm = Gemm::new(&g, false).unwrap();
     let mut st = Staging::new(&g, 64 << 20).unwrap();
+    let want = std::env::var("GU_TYPE").unwrap_or("IQ4_XS".into());
+    let (ty, exp_name, exp_spv, fused_name, fused_spv) = match want.as_str() {
+        "IQ4_XS" => (gguf::GgmlType::IQ4_XS, "gemm_exp_iq4_xs", kernels::GEMM_EXP_IQ4_XS, "gemm_expgu_iq4_xs", kernels::GEMM_EXPGU_IQ4_XS),
+        "IQ3_S" => (gguf::GgmlType::IQ3_S, "gemm_exp_iq3_s", kernels::GEMM_EXP_IQ3_S, "gemm_expgu_iq3_s", kernels::GEMM_EXPGU_IQ3_S),
+        "IQ3_XXS" => (gguf::GgmlType::IQ3_XXS, "gemm_exp_iq3_xxs", kernels::GEMM_EXP_IQ3_XXS, "gemm_expgu_iq3_xxs", kernels::GEMM_EXPGU_IQ3_XXS),
+        "IQ2_S" => (gguf::GgmlType::IQ2_S, "gemm_exp_iq2_s", kernels::GEMM_EXP_IQ2_S, "gemm_expgu_iq2_s", kernels::GEMM_EXPGU_IQ2_S),
+        "IQ2_XS" => (gguf::GgmlType::IQ2_XS, "gemm_exp_iq2_xs", kernels::GEMM_EXP_IQ2_XS, "gemm_expgu_iq2_xs", kernels::GEMM_EXPGU_IQ2_XS),
+        "IQ2_XXS" => (gguf::GgmlType::IQ2_XXS, "gemm_exp_iq2_xxs", kernels::GEMM_EXP_IQ2_XXS, "gemm_expgu_iq2_xxs", kernels::GEMM_EXPGU_IQ2_XXS),
+        _ => panic!("GU_TYPE"),
+    };
+    let wa = u32::from(std::env::var("GU_WAHEAD").as_deref() == Ok("1"));
     // the served kernels: single f16, pair tiles one k-step ahead
-    let exp = g
-        .kernel("gemm_exp_iq4_xs", kernels::GEMM_EXP_IQ4_XS, 32, &[0, 1, 0])
-        .unwrap();
-    let pack = g
-        .kernel("swiglu_pack16", kernels::SWIGLU_PACK16, 32, &[])
-        .unwrap();
-    let fused = g
-        .kernel("gemm_expgu_iq4_xs", kernels::GEMM_EXPGU_IQ4_XS, 32, &[])
-        .unwrap();
+    let exp = g.kernel(exp_name, exp_spv, 32, &[0, 1, 0]).unwrap();
+    let pack = g.kernel("swiglu_pack16", kernels::SWIGLU_PACK16, 32, &[]).unwrap();
+    let fused = g.kernel(fused_name, fused_spv, 32, &[wa]).unwrap();
     let mut wbufs = Vec::new();
     let mut geom = (0u64, 0u64);
     for role in ["gate", "up"] {
@@ -110,7 +119,7 @@ fn gu_vs_three() {
             (t.dims[0] as u32, t.dims[1] as u32, t.dims[2] as u32),
             (K, FF, EXPERTS)
         );
-        assert_eq!(t.ty, gguf::GgmlType::IQ4_XS, "{name}");
+        assert_eq!(t.ty, ty, "{name}");
         let rb = t.ty.row_bytes(K as u64);
         geom = (rb, rb * FF as u64);
         let b = g
@@ -169,6 +178,7 @@ fn gu_vs_three() {
             c_stride: FF,
             pad: 0,
             b_lo: 0,
+            lut: gm.iq_lut_addr(),
         };
         let three = |r: &mut gpu::Recorder<'_>| {
             r.dispatch(
@@ -211,6 +221,7 @@ fn gu_vs_three() {
                     k: K,
                     rows: FF,
                     pad: 0,
+                    lut: gm.iq_lut_addr(),
                 },
             );
         };
