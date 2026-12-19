@@ -267,6 +267,10 @@ pub struct Decoder<'g> {
     pf_last: (u32, u64),
     /// Checkpoints the next expert batch takes on its way ([`Decoder::checkpoint_ahead`]).
     ahead: Vec<u32>,
+    /// Master-era window state the checkpoint code resets; the lineage keeps its own equivalent in
+    /// `h_src` / `commit`.
+    #[allow(dead_code)]
+    step_first: Option<u32>,
     /// Host time of the step-buffer writes and shortlist syncs so far ([`Decoder::host_times`]).
     host: HostTimes,
     /// Expert-overlap telemetry ([`Decoder::set_expert_log`]); `None` = off.
@@ -285,6 +289,11 @@ pub struct Decoder<'g> {
 }
 
 impl<'g> Decoder<'g> {
+    /// Resident sequences: the decoder holds exactly one.
+    pub fn seq_count(&self) -> usize {
+        1
+    }
+
     /// The passes the looped adapter runs now (the stock decoder: 1).
     pub fn loop_passes(&self) -> usize {
         self.loop_np

@@ -197,6 +197,12 @@ pub(super) fn exp_fuse(split: bool) -> bool {
     !split && *ON.get_or_init(|| !std::env::var("PF_PACK_FUSE").is_ok_and(|v| v == "0"))
 }
 
+// Both stable sorts scan 16 slots at a time. Only the dense products need
+// a 64-column tile. Keep at most one dummy token after the real hits.
+pub(super) fn routed_tokens(real: u32) -> u32 {
+    real.next_multiple_of(16 / N_USED)
+}
+
 pub(super) fn moe_s(base: u64, t: u64, wbig: u64, split: bool) -> (MoeS, u64) {
     let mut b = Bump(base);
     let pairs = max_pairs(t as u32);

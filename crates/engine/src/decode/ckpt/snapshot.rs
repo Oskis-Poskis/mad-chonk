@@ -47,8 +47,9 @@ impl Decoder<'_> {
             return Ok(false);
         };
         let alloc = self
-            .cache_room(n, HOST_KEEP, false)
-            .and_then(|_| self.cache_buffer(n));
+            .gpu
+            .check_budget(Heap::Host, n, HOST_KEEP)
+            .and_then(|_| self.gpu.buffer(Heap::Host, n));
         let mut buf = match alloc {
             Ok(b) => b,
             Err(gpu::Error::OutOfBudget {
@@ -57,7 +58,7 @@ impl Decoder<'_> {
             Err(e) => return Err(e),
         };
         let result = f(self, &mut buf);
-        self.free_cache(buf);
+        self.gpu.free(buf);
         result
     }
 

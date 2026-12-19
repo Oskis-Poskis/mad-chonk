@@ -15,6 +15,7 @@
 //! The idea is from scoria's macro batches (`THIRD-PARTY-NOTICES.md`).
 
 use super::run::trunk_layers;
+use super::moe::SwigluPackArgs;
 use super::*;
 use crate::decode::ckpt::Saved;
 
@@ -339,27 +340,82 @@ impl<'g> Decoder<'g> {
             },
         );
         r.barrier();
-        assert_eq!(
-            (w.gate.ty, w.up.ty, w.down.ty),
-            (GgmlType::IQ4_XS, GgmlType::IQ4_XS, GgmlType::Q4_K)
-        );
-        self.pf_gate_up(
-            r,
-            &k.gate_up,
-            [FF / 64, items, 1],
-            w,
-            s.items,
-            s.x16p,
-            s.h16,
-        );
+        // gate + up + SwiGLU in one kernel when both are IQ4_XS with the same stride (TODO F13),
+        // else the two products of their own type and the pack, as one chunk does
+        let exp_kernel = |ty: GgmlType| pf.exp.iter().find(|e| e.0 == ty).map(|e| &e.1);
+        let fused = w.gate.ty == GgmlType::IQ4_XS
+            && w.up.ty == GgmlType::IQ4_XS
+            && w.gate.stride == w.up.stride
+            && exp_fuse(pf.exp_split);
+        if fused {
+            self.pf_gate_up(
+                r,
+                &k.gate_up,
+                [FF / 64, items, 1],
+                w,
+                s.items,
+                s.x16p,
+                s.h16,
+            );
+        } else {
+            let mut exp = |k: &Kernel, m: &crate::moe::Mat, c: u64| {
+                r.dispatch(
+                    k,
+                    [items, FF / 64, 1],
+                    &ExpArgs {
+                        w: m.addr,
+                        w_stride: m.stride,
+                        items: s.items,
+                        b: s.x16p,
+                        c,
+                        row_bytes: m.ty.row_bytes(2048) as u32,
+                        k: 2048,
+                        c_stride: FF,
+                        pad: 0,
+                        b_lo: 0,
+                        lut: pf.gemm.iq_lut_addr(),
+                    },
+                );
+            };
+            exp(
+                exp_kernel(w.gate.ty).expect("expert kernel for the gate type"),
+                &w.gate,
+                s.g,
+            );
+            exp(
+                exp_kernel(w.up.ty).expect("expert kernel for the up type"),
+                &w.up,
+                s.u,
+            );
+            r.barrier();
+            let n_pad = gemm::pad(pairs);
+            r.dispatch(
+                &self.k.moe.swiglu_pack,
+                [n_pad * (FF / 16) / 256, 1, 1],
+                &SwigluPackArgs {
+                    g: s.g,
+                    u: s.u,
+                    dst: s.h16,
+                    stride: FF,
+                    n: pairs,
+                    n_pad,
+                    kg: FF / 16,
+                },
+            );
+        }
         r.barrier();
+        let down = if w.down.ty == GgmlType::Q4_K {
+            &k.down
+        } else {
+            exp_kernel(w.down.ty).expect("expert kernel for the down type")
+        };
         let row_bytes = w.down.ty.row_bytes(FF as u64);
         for first in (0..2048).step_by(SLICE_COLS as usize) {
             if first > 0 {
                 r.barrier();
             }
             r.dispatch(
-                &k.down,
+                down,
                 [SLICE_COLS / 64, items, 1],
                 &ExpArgs {
                     w: w.down.addr + u64::from(first) * row_bytes,

@@ -110,7 +110,7 @@ impl<'g> Decoder<'g> {
                             }
                         }
                     } else {
-                        self.pf_moe(&mut r, pf, &l.moe, n);
+                        self.pf_moe(&mut r, pf, &l.moe, n, nr);
                     }
                     r.barrier();
                     pending = Some(Combine {

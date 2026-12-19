@@ -3,7 +3,6 @@
 use super::*;
 
 mod free;
-mod grids;
 
 /// Operands of the routed experts in two f16 parts ([`prefill_format`] split or dense). The scratch is
 /// laid out for this form.
@@ -445,64 +444,5 @@ impl Prefill {
                 .transpose()?,
             ring_end: None,
         })
-    }
-
-    pub(in crate::decode) fn destroy(self, gpu: &Gpu) {
-        self.gemm.destroy(gpu);
-        for k in [
-            self.pre,
-            self.mid,
-            self.post,
-            self.comb,
-            self.conv,
-            self.delta,
-            self.ple_mix,
-            self.ple_conv,
-            self.sort,
-            self.gather,
-            self.attn_q8,
-        ]
-        .into_iter()
-        .chain(self.attn_q8_ring)
-        .chain(self.pair.into_iter().flat_map(pair::Pair::kernels))
-        {
-            gpu.destroy_kernel(k);
-        }
-        if let Some(k) = self.exp_gu {
-            gpu.destroy_kernel(k);
-        }
-        if let Some((k, _)) = self.upmix {
-            gpu.destroy_kernel(k);
-        }
-        if let Some(k) = self.mtp_in_batch {
-            gpu.destroy_kernel(k);
-        }
-        for (_, k) in self.exp.into_iter().chain(self.exp1) {
-            gpu.destroy_kernel(k);
-        }
-        if let Some(e) = self.exp_int {
-            for k in [e.q4_k, e.subsum, e.iq4_xs, e.dq5]
-                .into_iter()
-                .chain(e.mul5)
-            {
-                gpu.destroy_kernel(k);
-            }
-        }
-        if let Some(b) = self.batch {
-            for k in b.sort.into_iter().chain([b.gate_up, b.down, b.gather, b.combine]) {
-                gpu.destroy_kernel(k);
-            }
-        }
-        if let Some(i) = self.img {
-            i.destroy(gpu);
-        }
-        gpu.free(self.buf);
-        gpu.free(self.pstep);
-        gpu.free(self.ple_emb);
-    }
-
-    /// Bytes of device memory the prefill scratch takes: (scratch, step + PLE rows in the BAR).
-    pub(in crate::decode) fn bytes(&self) -> (u64, u64) {
-        (self.buf.size, self.pstep.size + self.ple_emb.size)
     }
 }

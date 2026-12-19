@@ -5,17 +5,13 @@ use super::*;
 impl Prefill {
     pub(in crate::decode) fn destroy(self, gpu: &Gpu) {
         self.gemm.destroy(gpu);
-        #[cfg(feature = "kernel-tuning")]
-        for k in self.delta_prep.into_iter().flatten() {
-            gpu.destroy_kernel(k);
-        }
         for k in [
             self.pre,
             self.mid,
             self.post,
             self.comb,
             self.conv,
-            self.delta.0,
+            self.delta,
             self.ple_mix,
             self.ple_conv,
             self.sort,
@@ -28,7 +24,7 @@ impl Prefill {
         {
             gpu.destroy_kernel(k);
         }
-        if let Some((k, _)) = self.exp_gu {
+        if let Some(k) = self.exp_gu {
             gpu.destroy_kernel(k);
         }
         if let Some((k, _)) = self.upmix {

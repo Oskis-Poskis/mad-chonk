@@ -46,6 +46,7 @@ impl Wide {
 }
 
 /// Scratch of the routed experts of a batch, at the start of the prefill scratch.
+#[derive(Clone, Copy)]
 pub(super) struct ExpertS {
     /// Pair tiles of the experts' input (K = 2048), then f32 [pair][SLICE_COLS] of a down slice.
     pub(super) x16p: u64,
@@ -55,11 +56,16 @@ pub(super) struct ExpertS {
     pub(super) items: u64,
     /// u32 [1,024 slots][expert]: the sort's counts, then places.
     pub(super) counts: u64,
+    /// f32 [pair][FF] of the gate and up products, for the two-product path of the types
+    /// without the fused kernel.
+    pub(super) g: u64,
+    pub(super) u: u64,
 }
 pub(super) fn expert_s(base: u64, u: u32) -> (ExpertS, u64) {
     let mut b = Bump(base);
     let pairs = max_pairs(u);
     let slice = u64::from(pairs) * u64::from(SLICE_COLS) * 4;
+    let route = u64::from(pairs) * u64::from(FF) * 4;
     let s = ExpertS {
         x16p: b.take(gemm::x_bytes(pairs, 2048).max(slice)),
         h16: b.take(gemm::x_bytes(pairs, FF)),
@@ -67,6 +73,8 @@ pub(super) fn expert_s(base: u64, u: u32) -> (ExpertS, u64) {
         slot_of_pair: b.take(u64::from(pairs) * 4),
         items: b.take(u64::from(max_items(u)) * 16),
         counts: b.take(u64::from((u * N_USED).div_ceil(1024)) * 256 * 4),
+        g: b.take(route),
+        u: b.take(route),
     };
     (s, b.0 - base)
 }

@@ -5,14 +5,14 @@ use super::*;
 /// Push constants of `swiglu_pack16.comp`.
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct SwigluPackArgs {
-    g: u64,
-    u: u64,
-    dst: u64,
-    stride: u32,
-    n: u32,
-    n_pad: u32,
-    kg: u32,
+pub(super) struct SwigluPackArgs {
+    pub(super) g: u64,
+    pub(super) u: u64,
+    pub(super) dst: u64,
+    pub(super) stride: u32,
+    pub(super) n: u32,
+    pub(super) n_pad: u32,
+    pub(super) kg: u32,
 }
 unsafe impl Args for SwigluPackArgs {}
 
@@ -188,8 +188,8 @@ impl<'g> Decoder<'g> {
                 && w.gate.stride == w.up.stride
                 && exp_fuse(pf.exp_split)
         });
-        if let Some((k, groups)) = gu {
-            self.pf_gate_up(r, k, [items, *groups, 1], w, s.items, s.x16p, s.h16);
+        if let Some(k) = gu {
+            self.pf_gate_up(r, k, [items, FF / 64, 1], w, s.items, s.x16p, s.h16);
         } else {
             exp(
                 r,

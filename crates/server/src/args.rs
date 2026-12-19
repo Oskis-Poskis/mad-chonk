@@ -238,7 +238,6 @@ pub fn host_cache_budget(gib: &str, resident: u64) -> Result<u64, String> {
     Ok(n)
 }
 
->>>>>>> dce3a28 (Fix clippy clone_on_copy and split files over the 400-line limit)
 #[cfg(test)]
 mod tests {
     use super::*;

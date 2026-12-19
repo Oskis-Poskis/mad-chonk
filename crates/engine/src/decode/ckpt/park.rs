@@ -491,7 +491,7 @@ impl<'g> Decoder<'g> {
         self.trim_free_slots();
     }
 
-    fn trim_free_slots(&mut self) {
+    pub(in crate::decode) fn trim_free_slots(&mut self) {
         while self.slot_free.len() + self.slots.len() > CKPT_SLOTS {
             let b = self.slot_free.pop().unwrap();
             self.gpu.free(b);

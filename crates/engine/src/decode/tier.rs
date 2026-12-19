@@ -32,6 +32,12 @@
 use super::*;
 use crate::attn::HOT_AHEAD;
 
+/// Exclusive end used to locate the oldest readable ring cell. All prefill rounds
+/// see the writes of the entire padded chunk. Decode uses the fixed shader lookahead.
+pub(super) fn ring_end(pos: u32, n: u32) -> u32 {
+    pos + n.max(HOT_AHEAD)
+}
+
 /// See the module text.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Tier {

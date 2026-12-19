@@ -68,6 +68,10 @@ impl Parked {
     pub(crate) fn holds_host(&self) -> bool {
         !self.host.is_empty()
     }
+    /// Bytes of the K/V cell copies and pooled keys a parked sequence holds.
+    pub(crate) fn kv_bytes(&self) -> u64 {
+        self.kv.iter().map(|b| b.size).sum()
+    }
     pub(crate) fn checkpoints(&self) -> Vec<u32> {
         self.slots.iter().map(|s| s.len).collect()
     }
@@ -211,8 +215,8 @@ impl<'g> Decoder<'g> {
                     Some(b) => b,
                     None => {
                         let n = self.checkpoint_bytes();
-                        self.cache_room(n, HOST_KEEP, false)?;
-                        self.cache_buffer(n)?
+                        self.gpu.check_budget(Heap::Host, n, HOST_KEEP)?;
+                        self.gpu.buffer(Heap::Host, n)?
                     }
                 }
             }

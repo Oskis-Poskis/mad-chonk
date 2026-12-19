@@ -102,6 +102,7 @@ pub fn generate_in(
                     let pf = crate::decode::pf_max() as usize;
                     let max = crate::decode::pf_batch() as usize;
                     let mut call_n = $chunk;
+                    let mut last = $last;
                     let mut marks: Vec<usize> = Vec::new();
                     while call_n.is_multiple_of(pf) && call_n + pf <= max {
                         let at = $pos + call_n;
