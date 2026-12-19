@@ -72,6 +72,8 @@ impl Sink for ChatSink {
             Ok(stats) => {
                 m.prompt_tokens
                     .fetch_add(stats.prompt_n as u64, Ordering::Relaxed);
+                m.cached_tokens
+                    .fetch_add(stats.cache_n as u64, Ordering::Relaxed);
                 m.predicted_tokens
                     .fetch_add(stats.predicted_n as u64, Ordering::Relaxed);
                 m.prompt_us

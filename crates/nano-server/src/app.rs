@@ -3,6 +3,7 @@
 
 use crate::chat;
 use crate::prepare::render_prompt;
+use crate::worker::{LIVE_PREFILL_POS, LIVE_PREFILL_START};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, State};
@@ -27,6 +28,7 @@ pub struct Metrics {
     pub failures: AtomicU64,
     pub pending: AtomicU64,
     pub prompt_tokens: AtomicU64,
+    pub cached_tokens: AtomicU64,
     pub predicted_tokens: AtomicU64,
     pub prompt_us: AtomicU64,
     pub predicted_us: AtomicU64,
@@ -252,7 +254,7 @@ async fn apply_template(State(app): State<Arc<App>>, body: Bytes) -> Result<Json
 async fn metrics(State(app): State<Arc<App>>) -> String {
     let m = &app.metrics;
     let g = |a: &AtomicU64| a.load(Ordering::Relaxed);
-    let rows: [(&str, &str, &str, f64); 9] = [
+    let rows: [(&str, &str, &str, f64); 15] = [
         (
             "requests_total",
             "counter",
@@ -278,6 +280,12 @@ async fn metrics(State(app): State<Arc<App>>) -> String {
             g(&m.prompt_tokens) as f64,
         ),
         (
+            "prompt_tokens_cached_total",
+            "counter",
+            "Prompt tokens taken from kept state.",
+            g(&m.cached_tokens) as f64,
+        ),
+        (
             "prompt_seconds_total",
             "counter",
             "Prompt processing time.",
@@ -294,6 +302,36 @@ async fn metrics(State(app): State<Arc<App>>) -> String {
             "counter",
             "Generation time.",
             g(&m.predicted_us) as f64 * 1e-6,
+        ),
+        (
+            "live_running",
+            "gauge",
+            "1 while the worker runs a request.",
+            g(&m.live_running) as f64,
+        ),
+        (
+            "live_task",
+            "counter",
+            "Requests the worker has started.",
+            g(&m.live_task) as f64,
+        ),
+        (
+            "live_prompt_tokens",
+            "gauge",
+            "Prompt tokens of the running (or last) request.",
+            g(&m.live_prompt) as f64,
+        ),
+        (
+            "live_prefill_start",
+            "gauge",
+            "Prompt index the running prefill started from (kept state before it).",
+            LIVE_PREFILL_START.load(Ordering::Relaxed) as f64,
+        ),
+        (
+            "live_prefill_pos",
+            "gauge",
+            "Prompt index the running prefill has reached.",
+            LIVE_PREFILL_POS.load(Ordering::Relaxed) as f64,
         ),
         (
             "live_decoded",

@@ -9,10 +9,16 @@ use gpu::Gpu;
 use model::nano::NanoWeights;
 use server::worker::{Failure, GenRequest, GenStats, Job, Sink};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 use tokenizer::Tokenizer;
+
+/// Live position of the running prompt feed, for `/metrics` (the same meaning as `engine::spec`'s
+/// gauges on the Qwen server): the prompt index the prefill loop started from (the cached prefix
+/// already held) and the index it has reached.
+pub static LIVE_PREFILL_POS: AtomicU64 = AtomicU64::new(0);
+pub static LIVE_PREFILL_START: AtomicU64 = AtomicU64::new(0);
 
 pub struct Options {
     pub ctx: u32,
@@ -300,6 +306,8 @@ fn generate(
     if !restored {
         dec.reset().map_err(failure)?;
     }
+    LIVE_PREFILL_START.store(cache_n as u64, Ordering::Relaxed);
+    LIVE_PREFILL_POS.store(cache_n as u64, Ordering::Relaxed);
 
     // Prompt pass: prefill the remaining prompt tokens before the last in chunks, then one step
     // for the last prompt token (whose sample is the first generated token).
@@ -318,7 +326,9 @@ fn generate(
         dec.prefill(&embs, pos).map_err(failure)?;
         done += n;
         pos += n as u32;
+        LIVE_PREFILL_POS.store(done as u64, Ordering::Relaxed);
     }
+    LIVE_PREFILL_POS.store(t_n as u64, Ordering::Relaxed);
     let mut prompt_s = t_pre.elapsed().as_secs_f64();
     let mut predicted_s = 0.0;
     let mut generated = 0usize;
