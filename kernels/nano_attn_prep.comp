@@ -36,7 +36,8 @@ float group_sum(float v) {
 float ln(float x, float w, float b, uint n, uint i) {
     float ss = group_sum(x * x);
     float m = group_sum(x) / float(n);
-    float var = group_sum((x - m) * (x - m)) / float(n);
+    float d = i < n ? x - m : 0.0;
+    float var = group_sum(d * d) / float(n);
     float sc = 1.0 / sqrt(var + 1e-6);
     return (x - m) * sc * w + b;
 }
@@ -47,7 +48,8 @@ void main() {
         float x = i < 128u ? p.iqf.v[128u * g + i] : 0.0;
         float w = i < 128u ? p.qnw.v[i] : 0.0;
         float b = i < 128u ? p.qnb.v[i] : 0.0;
-        if (i < 128u) p.iq.v[128u * g + i] = ln(x, w, b, 128u, i);
+        float y = ln(x, w, b, 128u, i);
+        if (i < 128u) p.iq.v[128u * g + i] = y;
     } else if (g == 4u) {
         p.kc.v[pos * 256u + i] = float16_t(p.kf.v[i]);
     } else if (g == 5u) {
@@ -56,6 +58,7 @@ void main() {
         float x = i < 128u ? p.kraw.v[i] : 0.0;
         float w = i < 128u ? p.knw.v[i] : 0.0;
         float b = i < 128u ? p.knb.v[i] : 0.0;
-        if (i < 128u) p.ikc.v[pos * 128u + i] = float16_t(ln(x, w, b, 128u, i));
+        float y = ln(x, w, b, 128u, i);
+        if (i < 128u) p.ikc.v[pos * 128u + i] = float16_t(y);
     }
 }

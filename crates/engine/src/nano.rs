@@ -633,51 +633,90 @@ impl<'g> NanoDecoder<'g> {
         let k = NanoKernels::new(gpu)?;
         let eps = cfg.rms_eps as f32;
 
-        // scratch arena: per-token buffers + per-layer scratch
+        // scratch arena: per-token buffers + per-layer scratch. Every sub-allocation starts at a
+        // 256-byte boundary, so the total is the sum of each size rounded up to that alignment.
+        const ALIGN: u64 = 256;
+        fn need(total: &mut u64, n: u64) {
+            *total += n.next_multiple_of(ALIGN);
+        }
         let mut scratch_bytes: u64 = 0;
-        scratch_bytes += DW as u64 * 4; // res
-        scratch_bytes += E as u64 * 4; // cur
-        scratch_bytes += E as u64 * 4; // shortcut
-        scratch_bytes += E as u64 * 4; // cur2
-        scratch_bytes += E as u64 * 4; // head
-        scratch_bytes += E as u64 * 4; // mo
+        for n in [
+            DW as u64 * 4, // res
+            E as u64 * 4,  // cur
+            E as u64 * 4,  // shortcut
+            E as u64 * 4,  // cur2
+            E as u64 * 4,  // head
+            E as u64 * 4,  // mo
+            cand_bytes(NANO_VOCAB),
+        ] {
+            need(&mut scratch_bytes, n);
+        }
         for il in 0..cfg.n_layer {
             if !cfg.attn[il] {
                 // GDN
-                scratch_bytes += GDN_CH as u64 * 4 * 2; // qkv, conv
-                scratch_bytes += E as u64 * 4; // qn
-                scratch_bytes += GDN_H as u64 * GDN_D as u64 * GDN_R as u64 * 4 * 2; // kn, vn
-                scratch_bytes += (GDN_H * GDN_V) as u64 * 4 * 3; // o, wg, y
-                scratch_bytes += GDN_R as u64 * GDN_H as u64 * 4; // beta
-                scratch_bytes += GDN_H as u64 * 4; // alpha
+                for n in [
+                    GDN_CH as u64 * 4,                              // qkv
+                    GDN_CH as u64 * 4,                              // conv
+                    E as u64 * 4,                                   // qn
+                    GDN_H as u64 * GDN_D as u64 * GDN_R as u64 * 4, // kn
+                    GDN_H as u64 * GDN_D as u64 * GDN_R as u64 * 4, // vn
+                    (GDN_H * GDN_V) as u64 * 4,                     // o
+                    (GDN_H * GDN_V) as u64 * 4,                     // wg
+                    (GDN_H * GDN_V) as u64 * 4,                     // y
+                    GDN_R as u64 * GDN_H as u64 * 4,                // beta
+                    GDN_H as u64 * 4,                               // alpha
+                ] {
+                    need(&mut scratch_bytes, n);
+                }
             } else {
                 // attn
-                scratch_bytes += (NH * HD) as u64 * 4; // q
-                scratch_bytes += HD as u64 * 4 * 2; // kf, vf
-                scratch_bytes += IHD as u64 * 4 * 2; // kraw, iqf... iqf is IH*IHD
-                scratch_bytes += (IH * IHD) as u64 * 4; // iqf
-                scratch_bytes += IH as u64 * 4; // wproj
-                scratch_bytes += (IH * IHD) as u64 * 4; // iq
-                scratch_bytes += ctx as u64 * 4; // score
-                scratch_bytes += IDX_TOP as u64 * 4 + 4; // sel, nsel
-                scratch_bytes += NH as u64 * N_ATTN_CHUNKS as u64 * 258 * 4; // part
-                scratch_bytes += (NH * HD) as u64 * 4; // o
+                for n in [
+                    (NH * HD) as u64 * 4,                       // q
+                    HD as u64 * 4,                              // kf
+                    HD as u64 * 4,                              // vf
+                    IHD as u64 * 4,                             // kraw
+                    (IH * IHD) as u64 * 4,                      // iqf
+                    IH as u64 * 4,                              // wproj
+                    (IH * IHD) as u64 * 4,                      // iq
+                    ctx as u64 * 4,                             // score
+                    IDX_TOP as u64 * 4,                         // sel
+                    4,                                          // nsel
+                    NH as u64 * N_ATTN_CHUNKS as u64 * 258 * 4, // part
+                    (NH * HD) as u64 * 4,                       // o
+                ] {
+                    need(&mut scratch_bytes, n);
+                }
             }
             if cfg.moe[il] {
-                scratch_bytes += NE as u64 * 4; // logits
-                scratch_bytes += NU as u64 * 4 * 2; // ids, wts
-                scratch_bytes += LAT as u64 * 4; // latent
-                scratch_bytes += NU as u64 * SHFF as u64 * 4 * 2; // up, h
-                scratch_bytes += NU as u64 * LAT as u64 * 4; // ys
-                scratch_bytes += LAT as u64 * 4 * 2; // moe_out, lat2
-                scratch_bytes += SHFF as u64 * 4 * 2; // sh_up, sh_h
-                scratch_bytes += E as u64 * 4 * 3; // sh, lu, out
+                for n in [
+                    NE as u64 * 4,               // logits
+                    NU as u64 * 4,               // ids
+                    NU as u64 * 4,               // wts
+                    LAT as u64 * 4,              // latent
+                    NU as u64 * SHFF as u64 * 4, // up
+                    NU as u64 * SHFF as u64 * 4, // h
+                    NU as u64 * LAT as u64 * 4,  // ys
+                    LAT as u64 * 4,              // moe_out
+                    LAT as u64 * 4,              // lat2
+                    SHFF as u64 * 4,             // sh_up
+                    SHFF as u64 * 4,             // sh_h
+                    E as u64 * 4,                // sh
+                    E as u64 * 4,                // lu
+                    E as u64 * 4,                // out
+                ] {
+                    need(&mut scratch_bytes, n);
+                }
             } else if cfg.dense_ffn[il] {
-                scratch_bytes += DFF as u64 * 4 * 2; // up, h
-                scratch_bytes += E as u64 * 4; // out
+                for n in [
+                    DFF as u64 * 4, // up
+                    DFF as u64 * 4, // h
+                    E as u64 * 4,   // out
+                ] {
+                    need(&mut scratch_bytes, n);
+                }
             }
         }
-        let mut scratch = gpu.arena(Heap::Device, scratch_bytes.next_multiple_of(256))?;
+        let mut scratch = gpu.arena(Heap::Device, scratch_bytes.max(ALIGN))?;
 
         let res = f32_buf(&mut scratch, DW)?;
         let cur = f32_buf(&mut scratch, E)?;
@@ -793,10 +832,11 @@ impl<'g> NanoDecoder<'g> {
                 continue;
             }
             let buf = gpu.buffer(Heap::Device, ctx as u64 * cell)?;
+            let kplane = ctx as u64 * HD as u64 * 2;
             attn_cache[il] = Some(AttnCacheBuf {
                 kc: buf.addr,
-                vc: buf.addr + HD as u64 * 2,
-                ikc: buf.addr + (HD + HD) as u64 * 2,
+                vc: buf.addr + kplane,
+                ikc: buf.addr + 2 * kplane,
             });
             caches.push(buf);
         }
@@ -1094,6 +1134,7 @@ impl<'g> NanoDecoder<'g> {
                             nkv: self.ctx,
                         },
                     );
+                    r.barrier();
                     r.dispatch(
                         &self.k.attn_topk,
                         [1, 1, 1],
@@ -1165,6 +1206,7 @@ impl<'g> NanoDecoder<'g> {
                             self.shortcut,
                             ms.latent,
                         );
+                        r.barrier();
                         r.dispatch(
                             &self.k.moe_route,
                             [1, 1, 1],
@@ -1247,6 +1289,7 @@ impl<'g> NanoDecoder<'g> {
                                 eps: self.eps,
                             },
                         );
+                        r.barrier();
                         self.k.mv.record(
                             r,
                             m.latent_up.ty,
