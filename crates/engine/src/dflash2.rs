@@ -398,11 +398,13 @@ impl<'g> Dflash2<'g> {
                 "dflash.target_layers = {target_layers:?}, expected {TARGET_LAYERS:?}"
             )));
         }
+        // Several conversions (the original RadixArk Q8_0 and Agention's Agent Q4_K_M) omit
+        // `dflash.target_feature`; their tensor layout is the same `hc_mixed` feature tap.
         let feat = f
             .kv
             .get("dflash.target_feature")
             .and_then(Value::as_str)
-            .unwrap_or("");
+            .unwrap_or("hc_mixed");
         if feat != "hc_mixed" {
             return Err(bad(format!(
                 "dflash.target_feature = {feat:?}, expected \"hc_mixed\""
@@ -481,11 +483,20 @@ impl<'g> Dflash2<'g> {
             return Err(e);
         }
 
+        // Some GGUFs store every tensor with trailing unit dimensions (4-D `[k, rows, 1, 1]`);
+        // compare the meaningful leading dims.
+        let shape_eq = |dims: &[u64], want: &[u64]| -> bool {
+            let mut end = dims.len();
+            while end > want.len() && dims[end - 1] == 1 {
+                end -= 1;
+            }
+            &dims[..end] == want
+        };
         let get_f32 = |name: &str, want_dims: &[u64]| -> Result<u64> {
             let (ty, dims, addr) = map
                 .get(name)
                 .ok_or_else(|| bad(format!("missing tensor {name}")))?;
-            if *ty != GgmlType::F32 || dims.as_slice() != want_dims {
+            if *ty != GgmlType::F32 || !shape_eq(dims, want_dims) {
                 return Err(bad(format!(
                     "{name}: expected F32 {want_dims:?}, got {ty} {dims:?}"
                 )));
@@ -496,21 +507,25 @@ impl<'g> Dflash2<'g> {
             let (ty, dims, addr) = map
                 .get(name)
                 .ok_or_else(|| bad(format!("missing tensor {name}")))?;
-            if dims.as_slice() != [k, rows] {
+            if !shape_eq(dims, &[k, rows]) {
                 return Err(bad(format!("{name}: expected [{k}, {rows}], got {dims:?}")));
             }
             Ok(MatW { ty: *ty, addr: *addr })
         };
-        let get_cb = |name: &str| -> Result<u64> {
+        let get_cb = |name: &str| -> Result<(u64, GgmlType)> {
             let (ty, dims, addr) = map
                 .get(name)
                 .ok_or_else(|| bad(format!("missing tensor {name}")))?;
-            if *ty != GgmlType::Q4_K || dims.as_slice() != [RANK as u64, N_VOCAB as u64] {
+            let ok_ty = matches!(
+                ty,
+                GgmlType::Q4_K | GgmlType::Q8_0 | GgmlType::BF16 | GgmlType::F32
+            );
+            if !ok_ty || !shape_eq(dims, &[RANK as u64, N_VOCAB as u64]) {
                 return Err(bad(format!(
-                    "{name}: expected Q4_K [{RANK}, {N_VOCAB}], got {ty} {dims:?}"
+                    "{name}: expected Q4_K/Q8_0/BF16/F32 [{RANK}, {N_VOCAB}], got {ty} {dims:?}"
                 )));
             }
-            Ok(*addr)
+            Ok((*addr, *ty))
         };
 
         let parsed = (|| -> Result<_> {
@@ -518,8 +533,13 @@ impl<'g> Dflash2<'g> {
             let enc_norm = get_f32("enc.output_norm.weight", &[EMBD as u64])?;
             let out_norm = get_f32("output_norm.weight", &[EMBD as u64])?;
             let sel_hidden = get_mat("selector_hidden.weight", EMBD as u64, RANK as u64)?;
-            let pred_cb = get_cb("selector_predecessor.weight")?;
-            let succ_cb = get_cb("selector_successor.weight")?;
+            let (pred_cb, pred_cb_ty) = get_cb("selector_predecessor.weight")?;
+            let (succ_cb, succ_cb_ty) = get_cb("selector_successor.weight")?;
+            if pred_cb_ty != succ_cb_ty {
+                return Err(bad(format!(
+                    "selector codebooks differ in type: predecessor {pred_cb_ty}, successor {succ_cb_ty}"
+                )));
+            }
             let mut lv = Vec::with_capacity(N_LAYERS);
             for l in 0..N_LAYERS {
                 lv.push(LayerW {
@@ -541,9 +561,18 @@ impl<'g> Dflash2<'g> {
                 });
             }
             let layers: [LayerW; N_LAYERS] = lv.try_into().ok().unwrap();
-            Ok((fc, enc_norm, out_norm, sel_hidden, pred_cb, succ_cb, layers))
+            Ok((
+                fc,
+                enc_norm,
+                out_norm,
+                sel_hidden,
+                pred_cb,
+                pred_cb_ty,
+                succ_cb,
+                layers,
+            ))
         })();
-        let (fc, enc_norm, out_norm, sel_hidden, pred_cb, succ_cb, layers) = match parsed {
+        let (fc, enc_norm, out_norm, sel_hidden, pred_cb, cb_ty, succ_cb, layers) = match parsed {
             Ok(v) => v,
             Err(e) => {
                 gpu.free(weights.buffer);
@@ -612,7 +641,18 @@ impl<'g> Dflash2<'g> {
             swiglu: gpu.kernel("df_swiglu", kernels::DF_SWIGLU, 32, &[])?,
             top16_s1: gpu.kernel("df_top16_s1", kernels::DF_TOP16_S1, 32, &[])?,
             top16_s2: gpu.kernel("df_top16_s2", kernels::DF_TOP16_S2, 32, &[])?,
-            select: gpu.kernel("df_select", kernels::DF_SELECT, 32, &[])?,
+            select: gpu.kernel(
+                "df_select",
+                kernels::DF_SELECT,
+                32,
+                &[match cb_ty {
+                    GgmlType::Q4_K => 0,
+                    GgmlType::Q8_0 => 1,
+                    GgmlType::BF16 => 2,
+                    GgmlType::F32 => 3,
+                    other => return Err(bad(format!("unsupported selector codebook type {other}"))),
+                }],
+            )?,
         };
         Ok(Dflash2 {
             k,
