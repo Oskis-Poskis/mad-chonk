@@ -293,8 +293,10 @@ pub struct NanoKernels {
     pub add: Kernel,
     pub attn_prep: Kernel,
     pub attn_score: Kernel,
+    pub attn_score_w: Kernel,
     pub attn_topk: Kernel,
     pub attn_sparse: Kernel,
+    pub attn_sparse_h4: Kernel,
     pub attn_combine: Kernel,
 }
 
@@ -323,8 +325,10 @@ impl NanoKernels {
             self.add,
             self.attn_prep,
             self.attn_score,
+            self.attn_score_w,
             self.attn_topk,
             self.attn_sparse,
+            self.attn_sparse_h4,
             self.attn_combine,
         ] {
             gpu.destroy_kernel(k);
@@ -369,8 +373,15 @@ impl NanoKernels {
             add: gpu.kernel("nano_add", kernels::NANO_ADD, 32, &[])?,
             attn_prep: gpu.kernel("nano_attn_prep", kernels::NANO_ATTN_PREP, 32, &[])?,
             attn_score: gpu.kernel("nano_attn_score", kernels::NANO_ATTN_SCORE, 32, &[])?,
+            attn_score_w: gpu.kernel("nano_attn_score_w", kernels::NANO_ATTN_SCORE_W, 32, &[])?,
             attn_topk: gpu.kernel("nano_attn_topk", kernels::NANO_ATTN_TOPK, 32, &[])?,
             attn_sparse: gpu.kernel("nano_attn_sparse", kernels::NANO_ATTN_SPARSE, 32, &[])?,
+            attn_sparse_h4: gpu.kernel(
+                "nano_attn_sparse_h4",
+                kernels::NANO_ATTN_SPARSE_H4,
+                32,
+                &[],
+            )?,
             attn_combine: gpu.kernel("nano_attn_combine", kernels::NANO_ATTN_COMBINE, 32, &[])?,
         })
     }
@@ -1061,7 +1072,7 @@ impl<'g> NanoDecoder<'g> {
             cmd: None,
             timed,
             pre: None,
-            step_score_groups: ctx.div_ceil(256).max(1),
+            step_score_groups: ctx.div_ceil(256).max(1) * 32,
             step_sparse_chunks: N_ATTN_CHUNKS,
         };
         dec.rerecord()?;
@@ -1404,7 +1415,7 @@ impl<'g> NanoDecoder<'g> {
                     r.barrier();
                     let scale = 1.0 / (IH as f32 * IHD as f32).sqrt();
                     r.dispatch(
-                        &self.k.attn_score,
+                        &self.k.attn_score_w,
                         [self.step_score_groups, 1, 1],
                         &AttnScoreArgs {
                             step,
@@ -1430,9 +1441,19 @@ impl<'g> NanoDecoder<'g> {
                     );
                     r.barrier();
                     let kq = 1.0 / (HD as f32).sqrt();
+                    let sparse_kernel = if self.step_sparse_chunks >= 16 {
+                        &self.k.attn_sparse_h4
+                    } else {
+                        &self.k.attn_sparse
+                    };
+                    let sparse_heads = if self.step_sparse_chunks >= 16 {
+                        NH / 4
+                    } else {
+                        NH
+                    };
                     r.dispatch(
-                        &self.k.attn_sparse,
-                        [self.step_sparse_chunks, NH, 1],
+                        sparse_kernel,
+                        [self.step_sparse_chunks, sparse_heads, 1],
                         &AttnSparseArgs {
                             sel: as_.sel,
                             nsel: as_.nsel,
@@ -1770,7 +1791,7 @@ impl<'g> NanoDecoder<'g> {
         assert_eq!(emb.len() as u64, E as u64);
         // Grids of the attention scan are bounded by the current position: the causal score kernel
         // only needs groups up to pos, and topk selects at most min(pos + 1, IDX_TOP) tokens.
-        let groups = (pos / 256 + 1).min(self.ctx.div_ceil(256).max(1));
+        let groups = (pos / 256 + 1).min(self.ctx.div_ceil(256).max(1)) * 32;
         let chunks =
             ((pos + 1).min(IDX_TOP).div_ceil(64) as usize).clamp(1, N_ATTN_CHUNKS as usize) as u32;
         if groups != self.step_score_groups || chunks != self.step_sparse_chunks {
@@ -1807,7 +1828,7 @@ mod tests {
     fn topk_select() {
         let g = Gpu::new().unwrap();
         let k = NanoKernels::new(&g).unwrap();
-        let nkv_max = 8192usize;
+        let nkv_max = 40000usize;
         let mut ar = g.arena(Heap::Device, 1 << 20).unwrap();
         let step = ar.alloc(256).unwrap().addr;
         let score = ar.alloc(nkv_max as u64 * 4).unwrap().addr;
@@ -1822,7 +1843,7 @@ mod tests {
             (seed >> 8) as f32 / (1u32 << 24) as f32
         };
         let mut cases: Vec<(String, Vec<f32>)> = vec![];
-        for &n in &[2048usize, 2049, 2050, 2051, 4096, 8192] {
+        for &n in &[2048usize, 2049, 2050, 2051, 4096, 8192, 12000, 32768, 40000] {
             cases.push((
                 format!("random-{n}"),
                 (0..n).map(|_| (rnd() - 0.5) * 2.0).collect(),
@@ -1831,6 +1852,16 @@ mod tests {
         cases.push((
             "all-equal-5000".into(),
             (0..5000).map(|_| 0.25f32).collect(),
+        ));
+        cases.push((
+            "all-equal-12000".into(),
+            (0..12000).map(|_| 0.25f32).collect(),
+        ));
+        cases.push((
+            "ties-12000".into(),
+            (0..12000)
+                .map(|i| if i % 7 == 0 { -0.5 } else { rnd() - 0.5 })
+                .collect(),
         ));
         cases.push((
             "ties-3000".into(),

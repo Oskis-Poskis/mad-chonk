@@ -168,6 +168,24 @@ the `load_experts` host-streaming path must carry ~4–6 layers' experts (or bui
   decode 200 tokens **144.2 tok/s** (was 132.4), warm 5406-token prefill **1969.8 ms / 2744.5 tok/s**.
   Parity: UD e2e 16/16 worst KL 5.1e-10, GSQ e2e 16/16 worst KL 2.5e-10, MTP worst KL 3.34e-10;
   prefill 21-token KL 1.23e-4, two-chunk 2.70e-3, snapshot max diff 0.
+- N3 long-context attention + prefill-layout pass: `nano_attn_score_w` scans indexer keys
+  warp-per-key (grid = next 256-position bucket / 8 workgroups, coalesced f16 loads, subgroup dots of
+  the four indexer heads); `nano_attn_topk` uses coalesced strided radix-histogram passes and, for
+  8193..=32768 keys, a warp-per-round final selection (coalesced loads, ascending tie order without
+  block barriers; old block path kept for <=8192 and >32768 keys; `topk_select` cases extended to
+  40000 keys and 12000-key ties). `nano_attn_sparse_h4` shares K/V loads across four query heads per
+  workgroup for `nchunks >= 16`; short contexts keep the per-head sparse kernel. Prefill arena layout
+  aliases `mo` onto `cur`, GDN `vn` onto `qkv`, MoE late buffers onto disjoint-lifetime slots, and
+  router-logit/latent buffers into the expert tile region (arena 372.2 -> 348.7 MiB at chunk 1024),
+  cutting hosted experts 1.547 -> 1.500 GiB (48 MiB less PCIe traffic per token) with prefill chunk
+  1024 unchanged. Server benchmark (UD hl9 ctx32768): short decode **145.3 tok/s** (1376.5 ms/200,
+  was 144.2), warm 5406-token prefill **1952.7 ms / 2768.5 tok/s** (was 1969.8 / 2744.5), 5406-prompt
+  decode 137.73 tok/s (was 137.07). Long-context step profile at pos 32000: timed total
+  8103.8 -> **7618.2 us** (-6.0%): `nano_attn_topk` 517.6 -> 216.0 us, `nano_attn_score` 181.3 ->
+  114.6 us, `nano_attn_sparse` 155.9 -> 138.0 us; short step timed total ~7.04-7.10 ms (score 48 -> 14
+  us). An exp-hoisting combine rewrite was tried and reverted (no gain). Parity unchanged: UD e2e 16/16
+  worst KL 5.1e-10, GSQ e2e 16/16 worst KL 2.5e-10, MTP worst KL 3.34e-10; prefill 3/3 (21-token
+  KL 1.23e-4, two-chunk 2.70e-3, snapshot max diff 0); long e2e selection path KL 1.3e-4.
 - N3 MTP draft: `matvec` MXFP4 (`mv_mxfp4.comp`, `inc/unit_mxfp4.glsl`, unit = 128 weights = 68 B) and
   `engine::nano::NanoMtpDecoder` (block 40 of the separate GGUF, reuses the attention/MoE/norm kernels).
   `tests/nano_mtp.rs`: catch-up pairing parity vs `reference::nano::forward_mtp` — worst KL 1.5e-10,

@@ -1,0 +1,111 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Nano sparse attention, one token, 4 q heads per workgroup: 16 q heads share 1 kv head, NoPE,
+// kq_scale = 1/16. Grid [nch, NH/4, 1], 256 threads. Each workgroup covers one 64-token chunk of
+// the selected tokens and 4 q heads; partials [head][chunk][258] feed attn_combine.
+#include "common.glsl"
+#extension GL_KHR_shader_subgroup_shuffle : require
+layout(local_size_x = 256) in;
+layout(push_constant, scalar) uniform P {
+    U32Buf sel;    // u32[nsel] selected token indices, ascending
+    U32Buf nsel;   // u32[0]
+    F32Buf q;      // f32[16 * 256] queries (NoPE)
+    F16Buf kc;     // f16 [ctx][256] k cache
+    F16Buf vc;     // f16 [ctx][256] v cache
+    F32Buf part;   // out f32[16][n_chunks][258]
+    float scale;   // kq_scale
+    uint nch;
+} p;
+shared float sq[4 * 256];
+shared float sl[4 * 64];
+shared float el[4 * 64];
+shared float red[8];
+shared float redl[8];
+void main() {
+    uint c = gl_WorkGroupID.x, h0 = gl_WorkGroupID.y * 4u, i = gl_LocalInvocationIndex;
+    uint n = p.nsel.v[0];
+    uint base = c * 64u;
+    if (base >= n) {
+        if (i < 4u) {
+            uint pb = ((h0 + i) * p.nch + c) * 258u;
+            p.part.v[pb] = -1.0 / 0.0;
+            p.part.v[pb + 1u] = 0.0;
+        }
+        return;
+    }
+    // stage the 4 q heads transposed: sq[hh][j * 4 + lane4] = q[hh][lane4 * 64 + j]
+    [[unroll]] for (uint hh = 0u; hh < 4u; hh++)
+        sq[hh * 256u + (i & 63u) * 4u + (i >> 6u)] = p.q.v[(h0 + hh) * 256u + i];
+    barrier();
+    uint t4 = i >> 2u, lane4 = i & 3u;
+    uint d0 = lane4 * 64u;
+    float d[4];
+    [[unroll]] for (uint hh = 0u; hh < 4u; hh++) d[hh] = 0.0;
+    bool ok = base + t4 < n;
+    if (ok) {
+        uint tok = p.sel.v[base + t4];
+        uint kb = tok * 256u + d0;
+        for (uint j = 0u; j < 64u; j++) {
+            float kv = float(p.kc.v[kb + j]);
+            uint sj = j * 4u + lane4;
+            [[unroll]] for (uint hh = 0u; hh < 4u; hh++)
+                d[hh] += sq[hh * 256u + sj] * kv;
+        }
+    }
+    [[unroll]] for (uint hh = 0u; hh < 4u; hh++) {
+        d[hh] += subgroupShuffleXor(d[hh], 1u);
+        d[hh] += subgroupShuffleXor(d[hh], 2u);
+    }
+    if (lane4 == 0u) {
+        [[unroll]] for (uint hh = 0u; hh < 4u; hh++)
+            sl[hh * 64u + t4] = ok ? d[hh] * p.scale : -1.0 / 0.0;
+    }
+    barrier();
+    // softmax over the chunk's 64 tokens per head: thread i owns head i/64, token i%64
+    uint head = i >> 6u, jj = i & 63u, sub = (i >> 5u) & 1u;
+    float sv = sl[head * 64u + jj];
+    float wm = subgroupMax(sv);
+    if (gl_SubgroupInvocationID == 0u) red[head * 2u + sub] = wm;
+    barrier();
+    float mx = max(red[head * 2u], red[head * 2u + 1u]);
+    if (mx == -1.0 / 0.0) mx = 0.0;
+    float ee = exp(sv - mx);
+    el[head * 64u + jj] = ee;
+    float wl = subgroupAdd(ee);
+    if (gl_SubgroupInvocationID == 0u) redl[head * 2u + sub] = wl;
+    barrier();
+    if (jj == 0u) {
+        uint pb = ((h0 + head) * p.nch + c) * 258u;
+        p.part.v[pb] = mx;
+        p.part.v[pb + 1u] = redl[head * 2u] + redl[head * 2u + 1u];
+    }
+    // value accumulation: thread i owns dim i for all 4 heads; v loaded once per selected token
+    float acc[4];
+    [[unroll]] for (uint hh = 0u; hh < 4u; hh++) acc[hh] = 0.0;
+    uint cnt = min(64u, n - base);
+    uint j = 0u;
+    for (; j + 4u <= cnt; j += 4u) {
+        uint t0 = p.sel.v[base + j], t1 = p.sel.v[base + j + 1u];
+        uint t2 = p.sel.v[base + j + 2u], t3 = p.sel.v[base + j + 3u];
+        float v0 = float(p.vc.v[t0 * 256u + i]);
+        float v1 = float(p.vc.v[t1 * 256u + i]);
+        float v2 = float(p.vc.v[t2 * 256u + i]);
+        float v3 = float(p.vc.v[t3 * 256u + i]);
+        [[unroll]] for (uint hh = 0u; hh < 4u; hh++) {
+            acc[hh] += el[hh * 64u + j] * v0;
+            acc[hh] += el[hh * 64u + j + 1u] * v1;
+            acc[hh] += el[hh * 64u + j + 2u] * v2;
+            acc[hh] += el[hh * 64u + j + 3u] * v3;
+        }
+    }
+    for (; j < cnt; j++) {
+        uint tk = p.sel.v[base + j];
+        float vv = float(p.vc.v[tk * 256u + i]);
+        [[unroll]] for (uint hh = 0u; hh < 4u; hh++)
+            acc[hh] += el[hh * 64u + j] * vv;
+    }
+    [[unroll]] for (uint hh = 0u; hh < 4u; hh++) {
+        uint pb = ((h0 + hh) * p.nch + c) * 258u;
+        p.part.v[pb + 2u + i] = acc[hh];
+    }
+}

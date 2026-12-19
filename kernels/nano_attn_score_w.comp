@@ -1,0 +1,48 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Nano indexer scores, one token: score[ik] = scale * sum_h max(iq[h] . ikc[ik], 0), ik <= pos.
+// Warp-per-key layout: grid [new_groups, 1, 1] with 256 threads = 8 warps, warp id = key ik;
+// lane l reads 4 f16 dims of ikc[ik] and the matching 4 f32 dims of each of the 4 indexer heads,
+// then a subgroup sum gives the 128-dim dots. ikc is f16[ctx][128], iq is f32[512] (4 LN'd heads),
+// scale = 1 / sqrt(4 * 128). Groups past pos return at once.
+#include "common.glsl"
+layout(buffer_reference, scalar, buffer_reference_align = 8) readonly buffer KV4 { uvec2 v[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer QV4 { vec4 v[]; };
+layout(local_size_x = 256) in;
+layout(push_constant, scalar) uniform P {
+    U32Buf step;   // u32[0] = position
+    F32Buf iq;     // f32[512] LN'd indexer queries
+    F32Buf wproj;  // f32[4] per-head weights
+    F16Buf ikc;    // f16 [ctx][128] indexer keys
+    F32Buf score;  // out f32[nkv]
+    float scale;
+    uint nkv;
+} p;
+void main() {
+    uint pos = p.step.v[0];
+    uint lane = gl_LocalInvocationIndex & 31u;
+    uint ik = gl_GlobalInvocationID.x >> 5u;
+    if (ik > pos) return;
+    uint64_t kb = uint64_t(p.ikc) + uint64_t(ik) * 256ul;
+    uvec2 kk = KV4(kb).v[lane];
+    f16vec2 lo = unpackFloat2x16(kk.x), hi = unpackFloat2x16(kk.y);
+    float k0 = float(lo.x), k1 = float(lo.y), k2 = float(hi.x), k3 = float(hi.y);
+    uint64_t qa = uint64_t(p.iq);
+    vec4 q0 = QV4(qa).v[lane];
+    vec4 q1 = QV4(qa).v[32u + lane];
+    vec4 q2 = QV4(qa).v[64u + lane];
+    vec4 q3 = QV4(qa).v[96u + lane];
+    float d0 = q0.x * k0 + q0.y * k1 + q0.z * k2 + q0.w * k3;
+    float d1 = q1.x * k0 + q1.y * k1 + q1.z * k2 + q1.w * k3;
+    float d2 = q2.x * k0 + q2.y * k1 + q2.z * k2 + q2.w * k3;
+    float d3 = q3.x * k0 + q3.y * k1 + q3.z * k2 + q3.w * k3;
+    d0 = subgroupAdd(d0);
+    d1 = subgroupAdd(d1);
+    d2 = subgroupAdd(d2);
+    d3 = subgroupAdd(d3);
+    if (lane == 0u) {
+        float s = max(d0, 0.0) * p.wproj.v[0] + max(d1, 0.0) * p.wproj.v[1]
+                + max(d2, 0.0) * p.wproj.v[2] + max(d3, 0.0) * p.wproj.v[3];
+        p.score.v[ik] = s * p.scale;
+    }
+}

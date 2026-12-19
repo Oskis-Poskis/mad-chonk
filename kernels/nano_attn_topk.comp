@@ -19,6 +19,10 @@ shared uint hist[2048];
 shared uint sh_prefix;
 shared uint sh_remain;
 shared uint wsum[32];
+shared uint sh_gt[32];
+shared uint sh_eq[32];
+shared uint sh_base[32];
+shared uint sh_eqbase[32];
 
 uint fkey(float f) {
     uint u = floatBitsToUint(f);
@@ -35,6 +39,7 @@ uint scan_excl(uint v) {
     return woff + inc - v;
 }
 
+
 void main() {
     uint nkv = p.step.v[0] + 1u;
     uint lid = gl_LocalInvocationIndex;
@@ -43,10 +48,6 @@ void main() {
         if (lid == 0u) p.nsel.v[0] = nkv;
         return;
     }
-    uint per = (nkv + 1023u) / 1024u;
-    uint b0 = min(lid * per, nkv);
-    uint n = min(b0 + per, nkv) - b0;
-
     uint prefix = 0u, mask = 0u, remain = p.k;
     for (uint ps = 0u; ps < 3u; ps++) {
         uint shift = ps == 0u ? 21u : (ps == 1u ? 10u : 0u);
@@ -54,8 +55,8 @@ void main() {
         hist[lid] = 0u;
         hist[lid + 1024u] = 0u;
         barrier();
-        for (uint j = 0u; j < n; j++) {
-            uint key = fkey(p.score.v[b0 + j]);
+        for (uint idx = lid; idx < nkv; idx += 1024u) {
+            uint key = fkey(p.score.v[idx]);
             if ((key & mask) == prefix) atomicAdd(hist[(key >> shift) & (nb - 1u)], 1u);
         }
         barrier();
@@ -74,24 +75,84 @@ void main() {
         mask |= (nb - 1u) << shift;
     }
     // prefix = the k-th largest key T; take every key > T and the first `remain` keys == T by index.
-    uint ne = 0u, ng = 0u;
-    for (uint j = 0u; j < n; j++) {
-        uint key = fkey(p.score.v[b0 + j]);
-        ne += key == prefix ? 1u : 0u;
-        ng += key > prefix ? 1u : 0u;
-    }
-    uint er = scan_excl(ne);
-    uint take_eq = er < remain ? min(ne, remain - er) : 0u;
-    uint off = scan_excl(ng + take_eq);
-    uint e = er;
-    for (uint j = 0u; j < n; j++) {
-        uint key = fkey(p.score.v[b0 + j]);
-        bool take = key > prefix;
-        if (key == prefix) {
-            take = e < remain;
-            e++;
+    if (nkv <= 8192u || nkv > 32768u) {
+        uint per = (nkv + 1023u) / 1024u;
+        uint b0 = min(lid * per, nkv);
+        uint n = min(b0 + per, nkv) - b0;
+        uint ne = 0u, ng = 0u;
+        for (uint j = 0u; j < n; j++) {
+            uint key = fkey(p.score.v[b0 + j]);
+            ne += key == prefix ? 1u : 0u;
+            ng += key > prefix ? 1u : 0u;
         }
-        if (take) p.sel.v[off++] = b0 + j;
+        uint er = scan_excl(ne);
+        uint take_eq = er < remain ? min(ne, remain - er) : 0u;
+        uint off = scan_excl(ng + take_eq);
+        uint e = er;
+        for (uint j = 0u; j < n; j++) {
+            uint key = fkey(p.score.v[b0 + j]);
+            bool take = key > prefix;
+            if (key == prefix) {
+                take = e < remain;
+                e++;
+            }
+            if (take) p.sel.v[off++] = b0 + j;
+        }
+        if (lid == 0u) p.nsel.v[0] = p.k;
+        return;
+    }
+    // Warp-per-round: warp w owns the 1024 contiguous indices of round w, so loads are coalesced
+    // and the ascending output offsets need only warp shuffles, not block barriers.
+    uint warp = lid >> 5u, lane = lid & 31u;
+    uint nrounds = (nkv + 1023u) / 1024u;
+    if (warp < nrounds) {
+        uint rbase = warp * 1024u;
+        uint gt = 0u, eq = 0u;
+        for (uint j = 0u; j < 32u; j++) {
+            uint idx = rbase + j * 32u + lane;
+            if (idx < nkv) {
+                uint key = fkey(p.score.v[idx]);
+                gt += key > prefix ? 1u : 0u;
+                eq += key == prefix ? 1u : 0u;
+            }
+        }
+        gt = subgroupAdd(gt);
+        eq = subgroupAdd(eq);
+        if (lane == 0u) {
+            sh_gt[warp] = gt;
+            sh_eq[warp] = eq;
+        }
+    }
+    barrier();
+    if (warp == 0u) {
+        uint gt = lane < nrounds ? sh_gt[lane] : 0u;
+        uint eq = lane < nrounds ? sh_eq[lane] : 0u;
+        uint gtoff = subgroupExclusiveAdd(gt);
+        uint eqoff = subgroupExclusiveAdd(eq);
+        if (lane < nrounds) {
+            sh_base[lane] = gtoff + min(eqoff, remain);
+            sh_eqbase[lane] = eqoff;
+        }
+    }
+    barrier();
+    if (warp < nrounds) {
+        uint base_out = sh_base[warp];
+        uint eq_base = sh_eqbase[warp];
+        uint eq_run = 0u, out_run = 0u;
+        uint rbase = warp * 1024u;
+        for (uint j = 0u; j < 32u; j++) {
+            uint idx = rbase + j * 32u + lane;
+            bool valid = idx < nkv;
+            uint key = valid ? fkey(p.score.v[idx]) : 0u;
+            bool is_gt = valid && key > prefix;
+            bool is_eq = valid && key == prefix;
+            uint eq_excl = subgroupExclusiveAdd(is_eq ? 1u : 0u);
+            bool take = is_gt || (is_eq && eq_base + eq_run + eq_excl < remain);
+            uint out_excl = subgroupExclusiveAdd(take ? 1u : 0u);
+            if (take) p.sel.v[base_out + out_run + out_excl] = idx;
+            eq_run += subgroupAdd(is_eq ? 1u : 0u);
+            out_run += subgroupAdd(take ? 1u : 0u);
+        }
     }
     if (lid == 0u) p.nsel.v[0] = p.k;
 }

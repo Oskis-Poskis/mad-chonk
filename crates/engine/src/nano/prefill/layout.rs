@@ -71,10 +71,11 @@ fn layout_sizes(split: bool, t: u32, ctx: u32, slots: u32, pairs: u32, items: u3
     let x16_o = p.alloc(x16);
     let pers = p.cur;
 
-    // mixer scratch: cur / mo are common to GDN and attention; the rest overlays inside
+    // mixer scratch: cur is dead after the mixer projections and mo is written by the output
+    // projection, so both share one slot; the rest overlays inside GDN / attention
     let mut m = Region::new();
     let cur = m.alloc(tb(E));
-    let mo = m.alloc(tb(E));
+    let mo = cur;
     let head = cur; // read after the layer loop
     let prefix = m.cur;
 
@@ -82,7 +83,7 @@ fn layout_sizes(split: bool, t: u32, ctx: u32, slots: u32, pairs: u32, items: u3
     let mut g = Region::new();
     let qkv = g.alloc(tb(GDN_CH));
     let conv = g.alloc(tb(GDN_CH));
-    let vn = g.alloc(tb(GDN_H * GDN_D * GDN_R));
+    let vn = qkv; // prep writes vn after the conv/ring kernels have finished reading qkv
     let gbeta = g.alloc(tb(128));
     let galpha = g.alloc(tb(64));
     let gor = g.alloc(tb(GDN_H * GDN_V));
@@ -111,8 +112,6 @@ fn layout_sizes(split: bool, t: u32, ctx: u32, slots: u32, pairs: u32, items: u3
     //   B: x16p (MoE up input, dead after the up GEMM) overlays eys (down output) and the late
     //      MoE outputs (rmsnorm / shared expert / add), written only after eys is consumed.
     let mut f = Region::new();
-    let mlogits = f.alloc(tb(NE));
-    let mlat = f.alloc(tb(LAT));
     let ids = f.alloc(slots as u64 * 4);
     let pair_of_slot = f.alloc(slots as u64 * 4);
     let slot_of_pair = f.alloc(pairs as u64 * 4);
@@ -126,23 +125,34 @@ fn layout_sizes(split: bool, t: u32, ctx: u32, slots: u32, pairs: u32, items: u3
     let b_off = (a_off + a_size).next_multiple_of(256);
     let x16p_s = gemm::x_bytes(pairs, LAT);
     let eys_s = pairs as u64 * LAT as u64 * 4;
-    let late_s = (tb(LAT) + tb(SHFF) + tb(SHFF) + tb(E) + tb(E) + tb(E)).next_multiple_of(256);
+    // B: slots alias buffers with disjoint lifetimes: mlat2/mlu, mshup/mout, mshh/msh
+    let s_a = tb(LAT).max(tb(E));
+    let s_b = tb(SHFF).max(tb(E));
+    let s_c = s_b;
+    let late_s = (s_a + s_b + s_c).next_multiple_of(256);
     let b_size = late_s.max(eys_s).max(x16p_s);
     let ffn_bytes = (b_off + b_size).next_multiple_of(256);
+    // router logits / latent input live before expert eh16 is written, inside the A region
+    let mlogits = a_off;
+    let mlat = mlogits + tb(NE);
     let eh16 = a_off;
     let mm = a_off;
     let mh = mm + mm_s;
     let x16p = b_off;
     let eys = b_off;
     let mlat2 = b_off;
-    let mshup = mlat2 + tb(LAT);
-    let mshh = mshup + tb(SHFF);
-    let msh = mshh + tb(SHFF);
-    let mlu = msh + tb(E);
-    let mout = mlu + tb(E);
-    assert!(late_s <= b_size && mout + tb(E) <= b_off + b_size);
+    let mlu = mlat2;
+    let mshup = mlat2 + s_a;
+    let mout = mshup;
+    let mshh = mshup + s_b;
+    let msh = mshh;
+    assert!(late_s <= b_size);
+    assert!(mlat2 + tb(LAT) <= b_off + b_size && mlu + tb(E) <= b_off + b_size);
+    assert!(mshup + tb(SHFF) <= b_off + b_size && mout + tb(E) <= b_off + b_size);
+    assert!(mshh + tb(SHFF) <= b_off + b_size && msh + tb(E) <= b_off + b_size);
     assert!(eys_s <= b_size && x16p_s <= b_size);
     assert!(mh + mh_s <= a_off + a_size && eh16_s <= a_size);
+    assert!(mlat + tb(LAT) <= a_off + a_size);
 
     let shared = pers.next_multiple_of(256);
     let total = shared + mixer_bytes.max(ffn_bytes);
