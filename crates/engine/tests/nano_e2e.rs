@@ -8,9 +8,8 @@
 //!
 //! `cargo test -p engine --release --test nano_e2e -- --ignored --nocapture`
 
-use engine::nano::NanoDecoder;
+use engine::nano::{NanoDecoder, load_weights};
 use engine::sample::SampleParams;
-use engine::weights::load_experts;
 use gpu::Gpu;
 use model::nano::NanoWeights;
 use reference::Trace;
@@ -68,7 +67,7 @@ fn greedy_vs_reference() {
     assert_eq!(w.cfg.n_layer, 40);
 
     let g = Gpu::new().unwrap();
-    let (dw, report) = load_experts(&g, &w.model, 256 << 20, host_layers).unwrap();
+    let (dw, report) = load_weights(&g, &w.model, &w.cfg, 256 << 20, host_layers, CTX).unwrap();
     println!(
         "weights: {:.1} GiB device, {:.1} GiB host experts, {:.1} s",
         gpu::gib(report.device_bytes),
@@ -162,7 +161,7 @@ fn greedy_vs_reference_long() {
     let w = NanoWeights::open(&mp).expect("open Nano");
 
     let g = Gpu::new().unwrap();
-    let (dw, _) = load_experts(&g, &w.model, 256 << 20, host_layers).unwrap();
+    let (dw, _) = load_weights(&g, &w.model, &w.cfg, 256 << 20, host_layers, CTX).unwrap();
     let mut dec = NanoDecoder::new(&g, &dw, &w.cfg, 4096, false).unwrap();
 
     // deterministic prompt tokens (LCG), away from the special-token ids

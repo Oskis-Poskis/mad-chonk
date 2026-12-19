@@ -2,9 +2,8 @@
 //! at a time on one `NanoDecoder` (reset, chunked prefill, decode steps), unloads after `idle` or
 //! when the job channel closes.
 
-use engine::nano::{NanoDecoder, NanoSnapshot, PF_CHUNK};
+use engine::nano::{NanoDecoder, NanoSnapshot, load_weights};
 use engine::sample::{MAX_HIST, Mt19937, SampleParams};
-use engine::weights::load_experts;
 use gpu::Gpu;
 use model::nano::NanoWeights;
 use server::worker::{Failure, GenRequest, GenStats, Job, Sink};
@@ -110,7 +109,8 @@ fn serve(
 ) -> Result<(), Failure> {
     let t_load = Instant::now();
     let g = Gpu::new().map_err(failure)?;
-    let (dw, report) = load_experts(&g, &w.model, opt.reserve, opt.host_layers).map_err(failure)?;
+    let (dw, report) = load_weights(&g, &w.model, &w.cfg, opt.reserve, opt.host_layers, opt.ctx)
+        .map_err(failure)?;
     eprintln!(
         "nano engine: loaded {:.1} GiB device, {:.1} GiB host experts, {:.1} s",
         gpu::gib(report.device_bytes),
@@ -318,7 +318,8 @@ fn generate(
         if cancel.load(Ordering::Relaxed) {
             return Ok(GenStats::default());
         }
-        let n = (pre - done).min(PF_CHUNK as usize);
+        let chunk = dec.prefill_chunk().map_err(failure)? as usize;
+        let n = (pre - done).min(chunk);
         let embs: Vec<f32> = prompt[done..done + n]
             .iter()
             .flat_map(|&t| emb_of(t))

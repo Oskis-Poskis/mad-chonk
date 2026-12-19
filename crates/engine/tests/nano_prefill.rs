@@ -8,9 +8,8 @@
 //!
 //! `cargo test -p engine --release --test nano_prefill -- --ignored --nocapture`
 
-use engine::nano::{NanoDecoder, PF_CHUNK};
+use engine::nano::{NanoDecoder, PF_CHUNK, load_weights};
 use engine::sample::SampleParams;
-use engine::weights::load_experts;
 use gpu::Gpu;
 use model::nano::NanoWeights;
 use reference::Trace;
@@ -69,7 +68,7 @@ fn open(mp: &std::ffi::OsStr) -> Ctx {
     let w = NanoWeights::open(mp).expect("open Nano");
     let g: &'static Gpu = Box::leak(Box::new(Gpu::new().unwrap()));
     let host_layers: usize = std::env::var("NANO_HOST_LAYERS").map_or(16, |s| s.parse().unwrap());
-    let (dw, report) = load_experts(g, &w.model, 256 << 20, host_layers).unwrap();
+    let (dw, report) = load_weights(g, &w.model, &w.cfg, 256 << 20, host_layers, CTX).unwrap();
     println!(
         "weights: {:.1} GiB device, {:.1} GiB host experts, {:.1} s",
         gpu::gib(report.device_bytes),

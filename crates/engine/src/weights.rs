@@ -17,7 +17,7 @@ use std::time::Instant;
 pub const HOST_ONLY: &[&str] = &["per_layer_token_embd.weight"];
 /// Tensors placed in the BAR heap.
 pub const BAR: &[&str] = &["token_embd.weight"];
-const STAGING: u64 = 64 << 20;
+pub(crate) const STAGING: u64 = 64 << 20;
 /// BAR bytes that must stay free after the weights for [`load`] to use that heap.
 const BAR_KEEP: u64 = 64 << 20;
 
@@ -122,6 +122,10 @@ fn read(model: &Model, t: &gguf::TensorInfo, at: u64, out: &mut [u8]) -> Result<
         .enumerate()
         .try_for_each(|(k, c)| model.read_at(t, at + (k * part) as u64, c, k))
         .map_err(|e| gpu::Error::Io(format!("{}: {e}", t.name)))
+}
+
+pub fn load_plan(gpu: &Gpu, model: &Model, p: Plan) -> Result<(DeviceWeights, LoadReport)> {
+    load_planned(gpu, model, p)
 }
 
 fn load_planned(gpu: &Gpu, model: &Model, p: Plan) -> Result<(DeviceWeights, LoadReport)> {

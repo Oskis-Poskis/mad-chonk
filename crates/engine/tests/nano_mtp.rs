@@ -7,9 +7,8 @@
 //!
 //! `cargo test -p engine --release --test nano_mtp -- --ignored --nocapture`
 
-use engine::nano::{E, NanoMtpDecoder};
+use engine::nano::{E, NanoMtpDecoder, load_weights};
 use engine::sample::SampleParams;
-use engine::weights::load_experts;
 use gpu::Gpu;
 use model::nano::{NanoMtp, NanoWeights};
 use reference::Trace;
@@ -103,7 +102,7 @@ fn mtp_matches_reference() {
     // GPU MTP head
     let g = Gpu::new().unwrap();
     let host_layers: usize = std::env::var("NANO_HOST_LAYERS").map_or(16, |s| s.parse().unwrap());
-    let (dw, report) = load_experts(&g, &w.model, 256 << 20, host_layers).unwrap();
+    let (dw, report) = load_weights(&g, &w.model, &w.cfg, 4 << 30, host_layers, 4096).unwrap();
     println!(
         "trunk: {:.1} GiB device, {:.1} GiB host, {:.1} s",
         gpu::gib(report.device_bytes),

@@ -25,6 +25,20 @@ impl Region {
     }
 }
 
+/// Total arena bytes for a chunk of `t` tokens, without constructing a GEMM.
+pub(super) fn arena_bytes(t: u32, ctx: u32) -> u64 {
+    layout_sizes(
+        false,
+        t,
+        ctx,
+        super::args::max_slots_for(t),
+        super::args::max_pairs_for(t),
+        super::args::max_items_for(t),
+    )
+    .1
+    .next_multiple_of(256)
+}
+
 /// Offsets (relative to the arena base) and total arena bytes.
 pub(super) fn layout(
     gemm: &Gemm,
@@ -34,14 +48,18 @@ pub(super) fn layout(
     pairs: u32,
     items: u32,
 ) -> (Bufs, u64) {
+    layout_sizes(gemm.split, t, ctx, slots, pairs, items)
+}
+
+fn layout_sizes(split: bool, t: u32, ctx: u32, slots: u32, pairs: u32, items: u32) -> (Bufs, u64) {
     let tb = |stride: u32| t as u64 * stride as u64 * 4;
+    let w_scratch = |rows: u32, k: u32| gemm::w_bytes(rows, k) * if split { 2 } else { 1 };
     // largest decoded weight: dense up (12288 rows x 3072) or down (3072 x 12288); largest packed
     // activation: dense down (PF_CHUNK tokens x 12288)
-    let wd = gemm
-        .w_scratch(DFF, E)
-        .max(gemm.w_scratch(E, DFF))
-        .max(gemm.w_scratch(GDN_H * GDN_D * GDN_R, E))
-        .max(gemm.w_scratch(NH * HD, E));
+    let wd = w_scratch(DFF, E)
+        .max(w_scratch(E, DFF))
+        .max(w_scratch(GDN_H * GDN_D * GDN_R, E))
+        .max(w_scratch(NH * HD, E));
     let x16 = gemm::x_bytes(t, DFF);
 
     // persistent: residual streams and GEMM tiles (cur2 / shortcut live across the mixer)

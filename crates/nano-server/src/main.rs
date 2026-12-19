@@ -25,7 +25,8 @@ amd-engine-nano-server: OpenAI-compatible HTTP server for Mistral 5 Nano (NemoCh
   --model FILE            the Nano trunk GGUF (default: $NANO_MODEL)
   --mtp FILE              MTP-head GGUF (accepted; MTP drafting is not wired into the server yet)
   --ctx N                 context tokens (default 65536; multiple of 4096 up to 1048576)
-  --host-expert-layers N  layers whose experts stay in host memory (default 10; 9 fits up to ctx 32768)
+  --host-expert-layers N  cap on trunk blocks whose routed experts may stay in host memory; the
+                          loader keeps only the tensors needed to fit VRAM (default 10, 0 = all GPU)
   --host ADDR             listen address (default 127.0.0.1)
   --port N                listen port (default 8090)
   --alias NAME            the model name in responses (default nano)

@@ -14,9 +14,11 @@ use crate::weights::{DeviceTensor, DeviceWeights};
 use gguf::GgmlType;
 use gpu::{Arena, Args, Buffer, Gpu, Heap, Kernel, Recorder, Result, Staging, kernels};
 
+mod load;
 mod mtp;
 mod prefill;
 mod snapshot;
+pub use load::load_weights;
 pub use mtp::{NanoMtpDecoder, NanoMtpW};
 pub use prefill::PF_CHUNK;
 pub use snapshot::NanoSnapshot;
@@ -150,7 +152,6 @@ pub struct NanoLayerW {
 }
 
 pub struct NanoWeightsW {
-    pub token_embd: Mat,
     pub output: Mat,
     pub output_norm: u64,
     pub hc_head_read: u64,
@@ -260,7 +261,6 @@ impl NanoWeightsW {
             })
             .collect();
         NanoWeightsW {
-            token_embd: Mat::of(t(w, "token_embd.weight")),
             output: Mat::of(t(w, "output.weight")),
             output_norm: addr(w, "output_norm.weight"),
             hc_head_read: addr(w, "hc_head_read.weight"),
@@ -737,6 +737,60 @@ fn bump_layer(cur: &mut u64, bytes: u64) -> u64 {
     a
 }
 
+/// Bytes of the decode scratch arena: per-token buffers plus the largest per-layer block (all
+/// layers reuse one block).
+fn scratch_bytes(cfg: &model::nano::NanoConfig, ctx: u32) -> u64 {
+    const ALIGN: u64 = 256;
+    fn need(total: &mut u64, n: u64) {
+        *total += n.next_multiple_of(ALIGN);
+    }
+    let mut total: u64 = 0;
+    for n in [
+        DW as u64 * 4, // res
+        E as u64 * 4,  // cur
+        E as u64 * 4,  // shortcut
+        E as u64 * 4,  // cur2
+        E as u64 * 4,  // head
+        E as u64 * 4,  // mo
+        cand_bytes(NANO_VOCAB),
+    ] {
+        need(&mut total, n);
+    }
+    let max_layer = (0..cfg.n_layer)
+        .map(|il| layer_scratch_bytes(cfg, il, ctx))
+        .max()
+        .unwrap_or(0);
+    need(&mut total, max_layer.max(ALIGN));
+    total
+}
+
+/// Bytes of the GDN state arena: per GDN layer the delta state and its conv ring.
+fn state_bytes(cfg: &model::nano::NanoConfig) -> u64 {
+    let n_gdn = cfg.attn.iter().filter(|&&a| !a).count() as u64;
+    ((GDN_H as u64 * GDN_D as u64 * GDN_D as u64 * 4 + 4 * GDN_CH as u64 * 4) * n_gdn)
+        .next_multiple_of(256)
+}
+
+/// Device bytes [`NanoDecoder::new`] allocates on top of the weights: scratch and state arenas,
+/// the attention caches, the mat-vec grid buffer, and (when the BAR heap shares the device heap)
+/// the logits and step buffers.
+pub(crate) fn decoder_fixed_bytes(
+    cfg: &model::nano::NanoConfig,
+    ctx: u32,
+    bar_shared: bool,
+) -> u64 {
+    let n_attn = cfg.attn.iter().filter(|&&a| a).count() as u64;
+    let caches = n_attn * ctx as u64 * (HD + HD + IHD) as u64 * 2;
+    let mut n = scratch_bytes(cfg, ctx)
+        + state_bytes(cfg)
+        + caches
+        + quant::iq_tables::vk_iq_grids_bytes().len() as u64;
+    if bar_shared {
+        n += NANO_VOCAB as u64 * 4 + STEP_BYTES;
+    }
+    n
+}
+
 impl<'g> NanoDecoder<'g> {
     pub fn new(
         gpu: &'g Gpu,
@@ -752,28 +806,12 @@ impl<'g> NanoDecoder<'g> {
         // scratch arena: per-token buffers + one shared per-layer scratch block. Every
         // sub-allocation starts at a 256-byte boundary. All layers reuse the same block: the
         // decode step and prefill run one layer at a time with barriers between layers.
-        const ALIGN: u64 = 256;
-        fn need(total: &mut u64, n: u64) {
-            *total += n.next_multiple_of(ALIGN);
-        }
-        let mut scratch_bytes: u64 = 0;
-        for n in [
-            DW as u64 * 4, // res
-            E as u64 * 4,  // cur
-            E as u64 * 4,  // shortcut
-            E as u64 * 4,  // cur2
-            E as u64 * 4,  // head
-            E as u64 * 4,  // mo
-            cand_bytes(NANO_VOCAB),
-        ] {
-            need(&mut scratch_bytes, n);
-        }
+        let scratch_bytes = scratch_bytes(cfg, ctx);
         let max_layer = (0..cfg.n_layer)
             .map(|il| layer_scratch_bytes(cfg, il, ctx))
             .max()
             .unwrap_or(0);
-        need(&mut scratch_bytes, max_layer);
-        let mut scratch = gpu.arena(Heap::Device, scratch_bytes.max(ALIGN))?;
+        let mut scratch = gpu.arena(Heap::Device, scratch_bytes)?;
 
         let res = f32_buf(&mut scratch, DW)?;
         let cur = f32_buf(&mut scratch, E)?;
@@ -885,10 +923,7 @@ impl<'g> NanoDecoder<'g> {
         }
 
         // states arena: GDN state + conv ring (zeroed)
-        let n_gdn = cfg.attn.iter().filter(|&&a| !a).count();
-        let state_bytes =
-            (GDN_H as u64 * GDN_D as u64 * GDN_D as u64 * 4 + 4 * GDN_CH as u64 * 4) * n_gdn as u64;
-        let mut states = gpu.arena(Heap::Device, state_bytes.next_multiple_of(256))?;
+        let mut states = gpu.arena(Heap::Device, state_bytes(cfg))?;
         let mut gdn_state: Vec<Option<GdnStateBuf>> = vec![None; cfg.n_layer];
         {
             let mut st = Staging::new(gpu, 64 << 20)?;
@@ -1532,9 +1567,26 @@ impl<'g> NanoDecoder<'g> {
         g.free(self.step);
     }
 
+    /// The prefill chunk size in tokens (multiple of 64, at most [`PF_CHUNK`]): the largest that
+    /// fits the device heap when the prefill state is first allocated.
+    pub fn prefill_chunk(&mut self) -> Result<u32> {
+        self.ensure_prefill()
+    }
+
+    fn ensure_prefill(&mut self) -> Result<u32> {
+        if self.pre.is_none() {
+            let chunk = prefill::fit_chunk(self.gpu, self.ctx)?;
+            self.pre = Some(Box::new(prefill::NanoPrefill::new(
+                self.gpu, self.ctx, chunk,
+            )?));
+        }
+        Ok(self.pre.as_ref().unwrap().chunk)
+    }
+
     /// Chunked prefill of `embs` (`n * 3072` f32 row-major token embeddings) at positions
     /// `pos0 .. pos0 + n`, advancing the GDN state and attention caches exactly as `step` would; the
-    /// BAR logits buffer holds the last token's logits afterwards. Chunks of [`PF_CHUNK`] tokens.
+    /// BAR logits buffer holds the last token's logits afterwards. Chunks are at most
+    /// [`PF_CHUNK`] tokens (`prefill_chunk()` reports the fitting size).
     pub fn prefill(&mut self, embs: &[f32], pos0: u32) -> Result<()> {
         assert_eq!(
             embs.len() % E as usize,
@@ -1550,9 +1602,7 @@ impl<'g> NanoDecoder<'g> {
             "prefill beyond ctx {}",
             self.ctx
         );
-        if self.pre.is_none() {
-            self.pre = Some(Box::new(prefill::NanoPrefill::new(self.gpu, self.ctx)?));
-        }
+        let chunk = self.ensure_prefill()? as usize;
         let Self {
             w,
             k,
@@ -1566,7 +1616,7 @@ impl<'g> NanoDecoder<'g> {
         let pre = pre.as_mut().unwrap();
         let mut done = 0usize;
         while done < total {
-            let n = (total - done).min(PF_CHUNK as usize);
+            let n = (total - done).min(chunk);
             let chunk = &embs[done * E as usize..(done + n) * E as usize];
             pre.record_chunk(
                 w,

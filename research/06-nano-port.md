@@ -132,6 +132,22 @@ the `load_experts` host-streaming path must carry ~4–6 layers' experts (or bui
   hl8 post-request 24.32 GB used / 1.44 GB free, decode 115.0 tok/s, warm prefill 2096 ms / 2579 tok/s;
   hl7 post-request 25.10 GB used / 0.66 GB free, decode 122.4 tok/s, warm prefill 2047 ms / 2641 tok/s
   (max at `PF_CHUNK=1024` under the 256 MiB `DEVICE_KEEP` check; hl6 does not fit).
+- N3 Nano placement + dynamic prefill chunk: `engine::nano::load_weights` (Nano server and tests)
+  skips the unused `token_embd.weight` GPU/BAR copy (432 MiB; host rows are decoded from the mmap)
+  and selects routed expert tensors for host memory by exact subset sum on the common tensor-byte
+  GCD (`select_host`, DP over trunk blocks and unit sums) within the `--host-expert-layers` block
+  cap, reserving decoder state + full prefill arena. On UD `--ctx 32768` this hosts **1.55 GiB**
+  instead of 2.32 GiB at hl7 (4 expert tensors instead of the first blocks' up/down stacks). The
+  prefill arena is now parameterised by chunk size (`NanoPrefill` chunk ≤ `PF_CHUNK`); `prefill_chunk()`
+  picks the largest multiple of 64 fitting the device heap with `DEVICE_KEEP` (1024 → 64 fallback,
+  exercised at chunk 128 on 300 tokens). Per-kernel decode profile (UD hl9, timed step 7.89 ms):
+  dense matvecs 3.92 ms (`mv_q5_k` 1.69, `mv_q4_k` 1.03 incl. LM head, `mv_q8_0` 0.55, `mv_f32`
+  0.32, `mv_q6_k` 0.29), expert matvecs 2.17 ms (2.71 ms at hl7), `nano_hc_read` 0.37, `nano_hc_write`
+  0.09, `nano_gdn_*` 0.65, attention kernels 0.44, `nano_moe_route` 0.18, `nano_rmsnorm`/relu2/add/
+  combine ~0.23, sampler ~0.03. Server benchmark (UD hl9 ctx32768): decode 200 tokens **132.4 tok/s**
+  (was 107.6), warm 5406-token prefill **1973 ms / 2740 tok/s** (was 2166 ms / 2496), post-request
+  free 267 MB with 1.55 GiB host. UD parity unchanged: e2e 16/16 worst KL 1.8e-9, prefill 21-token
+  KL 1.23e-4, MTP worst KL 3.3e-10; GSQ e2e 16/16 worst KL 6.9e-10.
 - N3 MTP draft: `matvec` MXFP4 (`mv_mxfp4.comp`, `inc/unit_mxfp4.glsl`, unit = 128 weights = 68 B) and
   `engine::nano::NanoMtpDecoder` (block 40 of the separate GGUF, reuses the attention/MoE/norm kernels).
   `tests/nano_mtp.rs`: catch-up pairing parity vs `reference::nano::forward_mtp` — worst KL 1.5e-10,

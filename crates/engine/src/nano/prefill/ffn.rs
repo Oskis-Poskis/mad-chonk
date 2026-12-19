@@ -45,7 +45,7 @@ impl NanoPrefill<'_> {
         let slots = n * NU;
         let slots_pad = slots.next_multiple_of(16);
         let pairs = pairs_bound(n);
-        let items = max_items();
+        let items = max_items_for(self.chunk);
         // router logits and latent (both from the ffn-pre-exp shortcut)
         self.pack_act(r, b.shortcut, E, E, n);
         self.dense_packed(r, &m.router, E, NE, n, b.mlogits, NE);

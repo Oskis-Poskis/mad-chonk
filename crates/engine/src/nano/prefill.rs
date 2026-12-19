@@ -27,9 +27,11 @@ pub(super) struct NanoPrefill<'g> {
     gemm: Gemm,
     b: Bufs,
     ctx: u32,
-    /// BAR: f32[PF_CHUNK][E] embeddings of the chunk, written by the host before the run.
+    /// Maximum tokens in one prefill chunk (a multiple of 64, at most [`PF_CHUNK`]).
+    pub(super) chunk: u32,
+    /// BAR: f32[chunk][E] embeddings of the chunk, written by the host before the run.
     emb: Buffer,
-    /// BAR: u32[PF_CHUNK] positions of the chunk, one slot per token.
+    /// BAR: u32[chunk] positions of the chunk, one slot per token.
     pos: Buffer,
     embed_b: Kernel,
     hc_read_b: Kernel,
@@ -55,16 +57,56 @@ pub(super) struct NanoPrefill<'g> {
     arena: Arena,
 }
 
+/// Device bytes the prefill allocates on top of the weights for a chunk of `chunk` tokens:
+/// the arena, the GEMM grid buffer, and (when the BAR heap shares the device heap) the BAR
+/// embedding and position buffers.
+pub(super) fn fixed_bytes(ctx: u32, chunk: u32, bar_shared: bool) -> u64 {
+    let mut n =
+        layout::arena_bytes(chunk, ctx) + quant::iq_tables::vk_iq_grids_bytes().len() as u64;
+    if bar_shared {
+        n += chunk as u64 * E as u64 * 4 + chunk as u64 * 4;
+    }
+    n
+}
+
+/// The largest chunk size (multiple of 64, at most [`PF_CHUNK`]) whose prefill allocations fit in
+/// the device heap right now, keeping [`gpu::DEVICE_KEEP`] free.
+pub(super) fn fit_chunk(gpu: &Gpu, ctx: u32) -> Result<u32> {
+    let bar_shared = gpu.heap_index(Heap::Bar)? == gpu.heap_index(Heap::Device)?;
+    let mut chunk = PF_CHUNK;
+    loop {
+        match gpu.check_budget(
+            Heap::Device,
+            fixed_bytes(ctx, chunk, bar_shared),
+            gpu::DEVICE_KEEP,
+        ) {
+            Ok(()) => return Ok(chunk),
+            Err(gpu::Error::OutOfBudget { .. }) if chunk > 64 => chunk -= 64,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 impl<'g> NanoPrefill<'g> {
-    pub(super) fn new(gpu: &'g Gpu, ctx: u32) -> Result<NanoPrefill<'g>> {
+    pub(super) fn new(gpu: &'g Gpu, ctx: u32, chunk: u32) -> Result<NanoPrefill<'g>> {
+        assert!(
+            (1..=PF_CHUNK).contains(&chunk) && chunk.is_multiple_of(64),
+            "prefill chunk {chunk}"
+        );
         let gemm = Gemm::new(gpu, false)?;
         gemm.form.set(crate::gemm::Form {
             ahead: 4,
             ..Default::default()
         });
-        let t = PF_CHUNK as u64;
-        let (offs, total) =
-            layout::layout(&gemm, PF_CHUNK, ctx, max_slots(), max_pairs(), max_items());
+        let t = chunk as u64;
+        let (offs, total) = layout::layout(
+            &gemm,
+            chunk,
+            ctx,
+            max_slots_for(chunk),
+            max_pairs_for(chunk),
+            max_items_for(chunk),
+        );
         let arena = gpu.arena(Heap::Device, total.next_multiple_of(256))?;
         let b = offs.at(arena.buffer.addr);
         let emb = gpu.buffer(Heap::Bar, t * E as u64 * 4)?;
@@ -75,6 +117,7 @@ impl<'g> NanoPrefill<'g> {
             gemm,
             b,
             ctx,
+            chunk,
             emb,
             pos,
             embed_b: gpu.kernel("nano_embed_b", kernels::NANO_EMBED_B, 32, &[])?,
@@ -233,7 +276,7 @@ impl<'g> NanoPrefill<'g> {
         eps: f32,
     ) -> Result<()> {
         let n = (embs.len() / E as usize) as u32;
-        assert!((1..=PF_CHUNK).contains(&n));
+        assert!((1..=self.chunk).contains(&n));
         assert_eq!(embs.len(), n as usize * E as usize);
         // SAFETY: the GPU is idle between calls; the BAR buffers are mapped and coherent.
         unsafe {

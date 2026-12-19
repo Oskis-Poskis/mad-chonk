@@ -3,9 +3,10 @@
 use super::super::*;
 use gguf::GgmlType;
 
-/// Worst-case padded pairs of a chunk: each of the 512 experts' runs is padded to 16 pairs.
-pub(super) fn max_pairs() -> u32 {
-    (super::PF_CHUNK * NU + NE * 15).next_multiple_of(256)
+/// Worst-case padded pairs of a chunk of at most `t` tokens: each of the 512 experts' runs is
+/// padded to 16 pairs.
+pub(super) fn max_pairs_for(t: u32) -> u32 {
+    (t * NU + NE * 15).next_multiple_of(256)
 }
 
 /// Worst-case padded pairs of a chunk of `n` tokens: at most `min(NE, n * NU)` experts are hit.
@@ -14,14 +15,14 @@ pub(super) fn pairs_bound(n: u32) -> u32 {
     (slots.next_multiple_of(16) + 15 * NE.min(slots)).next_multiple_of(64)
 }
 
-/// Worst-case work items: one per expert plus one per 128 pairs.
-pub(super) fn max_items() -> u32 {
-    NE + super::PF_CHUNK * NU / 128
+/// Worst-case work items: one per expert plus one per 128 pairs of a chunk of at most `t` tokens.
+pub(super) fn max_items_for(t: u32) -> u32 {
+    NE + (t * NU).div_ceil(128)
 }
 
-/// Slots of a full chunk (`super::PF_CHUNK * NU`), a multiple of 16 for the sort kernel's vector loads.
-pub(super) fn max_slots() -> u32 {
-    (super::PF_CHUNK * NU).next_multiple_of(16)
+/// Slots of a chunk of at most `t` tokens, a multiple of 16 for the sort kernel's vector loads.
+pub(super) fn max_slots_for(t: u32) -> u32 {
+    (t * NU).next_multiple_of(16)
 }
 
 // -- push-constant argument structs (mirror the shader blocks byte for byte) -------------------------
@@ -328,6 +329,7 @@ impl super::NanoPrefill<'_> {
             self.embed_b,
             self.hc_read_b,
             self.hc_write_b,
+            self.hc_write_b_f32,
             self.rmsnorm_b,
             self.route_b,
             self.combine_pf,

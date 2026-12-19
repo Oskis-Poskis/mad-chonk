@@ -2,6 +2,7 @@
 
 use super::{BAR, HOST_ONLY, Model};
 use gpu::{ALIGN, ARENA_MAX, Heap};
+use std::collections::HashSet;
 
 #[derive(Clone, Debug)]
 pub struct Placement {
@@ -52,15 +53,46 @@ pub fn plan_experts(model: &Model, bar: bool, layers: usize) -> Plan {
     build::<true>(model, bar, layers)
 }
 
+/// Placement with explicit skipped and host tensor indices (indices into [`Model::tensors`]).
+/// Skipped tensors are neither allocated nor uploaded; host tensors get the same native format and
+/// strides in GPU-addressable host memory as [`plan_experts`].
+pub fn plan_custom(model: &Model, bar: bool, skip: &HashSet<usize>, host: &HashSet<usize>) -> Plan {
+    build_with(
+        model,
+        bar,
+        !host.is_empty(),
+        |i, t| host.contains(&i) && expert_block(&t.name).is_some(),
+        |i, _| skip.contains(&i),
+    )
+}
+
 fn build<const HOST: bool>(model: &Model, bar: bool, layers: usize) -> Plan {
+    build_with(
+        model,
+        bar,
+        HOST,
+        |_, t| host_expert(&t.name, layers),
+        |_, _| false,
+    )
+}
+
+fn build_with(
+    model: &Model,
+    bar: bool,
+    host_enabled: bool,
+    is_host: impl Fn(usize, &gguf::TensorInfo) -> bool,
+    is_skip: impl Fn(usize, &gguf::TensorInfo) -> bool,
+) -> Plan {
     let ts = model.tensors();
     let mut order: Vec<usize> = (0..ts.len())
-        .filter(|&i| ts[i].shard == 0 && !HOST_ONLY.contains(&ts[i].name.as_str()))
+        .filter(|&i| {
+            ts[i].shard == 0 && !HOST_ONLY.contains(&ts[i].name.as_str()) && !is_skip(i, &ts[i])
+        })
         .collect();
     order.sort_by_key(|&i| ts[i].offset);
     let mut arenas: Vec<(Heap, u64)> = Vec::new();
     let mut placements = Vec::new();
-    let heaps: &[Heap] = if HOST {
+    let heaps: &[Heap] = if host_enabled {
         &[Heap::Device, Heap::Bar, Heap::Host]
     } else {
         &[Heap::Device, Heap::Bar]
@@ -69,7 +101,7 @@ fn build<const HOST: bool>(model: &Model, bar: bool, layers: usize) -> Plan {
         let mut cur: Option<usize> = None;
         for &i in &order {
             let t = &ts[i];
-            let h = if HOST && host_expert(&t.name, layers) {
+            let h = if host_enabled && is_host(i, t) {
                 Heap::Host
             } else if bar && BAR.contains(&t.name.as_str()) {
                 Heap::Bar
@@ -106,14 +138,19 @@ fn build<const HOST: bool>(model: &Model, bar: bool, layers: usize) -> Plan {
     Plan { placements, arenas }
 }
 
-fn host_expert(name: &str, layers: usize) -> bool {
-    let Some((block, tensor)) = name.strip_prefix("blk.").and_then(|s| s.split_once('.')) else {
-        return false;
-    };
+/// Trunk block whose routed expert matrices `name` belongs to (up, down or gate experts).
+pub fn expert_block(name: &str) -> Option<usize> {
+    let (block, tensor) = name.strip_prefix("blk.")?.split_once('.')?;
     matches!(
         tensor,
         "ffn_gate_exps.weight" | "ffn_up_exps.weight" | "ffn_down_exps.weight"
-    ) && block.parse::<usize>().is_ok_and(|i| i < layers)
+    )
+    .then(|| block.parse::<usize>().ok())
+    .flatten()
+}
+
+fn host_expert(name: &str, layers: usize) -> bool {
+    expert_block(name).is_some_and(|i| i < layers)
 }
 
 #[test]
