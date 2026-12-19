@@ -14,7 +14,9 @@ use crate::weights::{DeviceTensor, DeviceWeights};
 use gguf::GgmlType;
 use gpu::{Arena, Args, Buffer, Gpu, Heap, Kernel, Recorder, Result, Staging, kernels};
 
+mod mtp;
 mod prefill;
+pub use mtp::{NanoMtpDecoder, NanoMtpW};
 pub use prefill::PF_CHUNK;
 
 pub const E: u32 = 3072;

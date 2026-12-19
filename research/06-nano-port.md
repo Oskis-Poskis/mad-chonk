@@ -82,5 +82,10 @@ the `load_experts` host-streaming path must carry ~4–6 layers' experts (or bui
   for dense products, grouped expert GEMMs (512 experts, top-10, latent 768), batched elementwise kernels
   (`nano_*_b`), per-token GDN/attention kernels on token-major buffers. `tests/nano_prefill.rs`: 21-token
   prompt KL 1.1e-5 + 4 decode continuation steps match the oracle; 282-token (2 chunks) KL 1.1e-3.
-- TODO: MTP draft (separate GGUF), Mistral-v15 / NemoChonk template (`mistralai-NemoChonk.jinja` in llama.cpp
-  master), server route, host-expert placement + ngram prefetch oracle.
+- N3 MTP draft: `matvec` MXFP4 (`mv_mxfp4.comp`, `inc/unit_mxfp4.glsl`, unit = 128 weights = 68 B) and
+  `engine::nano::NanoMtpDecoder` (block 40 of the separate GGUF, reuses the attention/MoE/norm kernels).
+  `tests/nano_mtp.rs`: catch-up pairing parity vs `reference::nano::forward_mtp` — worst KL 1.5e-10,
+  hidden rel-L2 7.1e-6, 10/10 argmax equal (Q8_0 MTP GGUF; BF16 file uses the same BF16/Q8_0 matvecs).
+  `tests/nano_mxfp4.rs`: `mv_mxfp4` vs `quant::deq_mxfp4`, rel 4.7e-7.
+- TODO: Mistral-v15 / NemoChonk template (`mistralai-NemoChonk.jinja` in llama.cpp master), server route,
+  host-expert placement + ngram prefetch oracle, spec decode loop wiring (MTP drafts + trunk verify).

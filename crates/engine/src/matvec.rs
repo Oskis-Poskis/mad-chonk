@@ -68,10 +68,11 @@ pub struct MvGuArgs {
 }
 unsafe impl Args for MvGuArgs {}
 
-pub const TYPES: [GgmlType; 13] = [
+pub const TYPES: [GgmlType; 14] = [
     GgmlType::F32,
     GgmlType::BF16,
     GgmlType::Q8_0,
+    GgmlType::MXFP4,
     GgmlType::Q4_K,
     GgmlType::Q5_K,
     GgmlType::Q6_K,
@@ -90,6 +91,7 @@ pub fn unit_weights(ty: GgmlType) -> u64 {
         GgmlType::F32 => 4,
         GgmlType::BF16 => 8,
         GgmlType::Q8_0 => 64,
+        GgmlType::MXFP4 => 128,
         GgmlType::Q4_K | GgmlType::Q5_K => 64,
         GgmlType::Q6_K
         | GgmlType::IQ4_XS
@@ -237,6 +239,7 @@ impl MatVec {
             GgmlType::F32 => ("mv_f32", kernels::MV_F32),
             GgmlType::BF16 => ("mv_bf16", kernels::MV_BF16),
             GgmlType::Q8_0 => ("mv_q8_0", kernels::MV_Q8_0),
+            GgmlType::MXFP4 => ("mv_mxfp4", kernels::MV_MXFP4),
             GgmlType::Q4_K if mc => ("mv_q4_k_mc", kernels::MV_Q4_K_MC),
             GgmlType::Q4_K => ("mv_q4_k", kernels::MV_Q4_K),
             GgmlType::Q5_K if mc => ("mv_q5_k_mc", kernels::MV_Q5_K_MC),
