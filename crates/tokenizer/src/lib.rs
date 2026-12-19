@@ -1,7 +1,9 @@
-//! Tokenizer for Qwen4-35B-A3B: GGUF `tokenizer.ggml.model = gpt2`, `pre = qwen4`.
+//! Tokenizer: GGUF `tokenizer.ggml.model = gpt2`, `pre = qwen4` (Qwen4-35B-A3B) or `pre =
+//! tekken-num3` (Mistral 5 Nano / NemoChonk).
 //!
-//! Port of llama.cpp's behaviour (MIT): `unicode_regex_split_custom_qwen35` (src/unicode.cpp) for the
-//! pre-tokenizer, `llm_tokenizer_bpe_session::tokenize` (src/llama-vocab.cpp) for the merges, with
+//! Port of llama.cpp's behaviour (MIT): the pre-tokenizer (`unicode_regex_split_custom_qwen35` in
+//! src/unicode.cpp for qwen4, the `llama-vocab-regex.cpp` engine for tekken-num3, see `tekken.rs`),
+//! `llm_tokenizer_bpe_session::tokenize` (src/llama-vocab.cpp) for the merges, with
 //! `ignore_merges = true` (a pre-token that is itself a vocabulary entry is emitted directly), and
 //! `tokenizer_st_partition` for special tokens. Unicode tables are generated from llama.cpp's
 //! unicode-data.cpp so that character classes match exactly.
@@ -9,7 +11,13 @@
 use std::collections::HashMap;
 
 mod bpe;
+mod qwen35;
+mod tekken;
+mod tekken_build;
+mod tekken_matcher;
 mod unicode_data;
+
+use qwen35::split_qwen35;
 
 const UNDEFINED: u16 = 0x0001;
 const NUMBER: u16 = 0x0002;
@@ -29,135 +37,6 @@ pub fn cpt_flags(c: u32) -> u16 {
         f |= WHITESPACE;
     }
     f
-}
-
-fn tolower(c: u32) -> u32 {
-    match unicode_data::LOWERCASE.binary_search_by_key(&c, |&(a, _)| a) {
-        Ok(i) => unicode_data::LOWERCASE[i].1,
-        Err(_) => c,
-    }
-}
-
-/// Pre-tokenize one fragment (codepoints) into [start, end) codepoint ranges.
-/// Mirrors `unicode_regex_split_custom_qwen35`, including its quirks.
-pub fn split_qwen35(cpts: &[u32]) -> Vec<(usize, usize)> {
-    const OOR: u32 = 0xFFFF_FFFF;
-    let end = cpts.len();
-    let get = |p: usize| if p < end { cpts[p] } else { OOR };
-    let fl = |p: usize| if p < end { cpt_flags(cpts[p]) } else { 0 };
-    let mut out = Vec::new();
-    let mut prev = 0usize;
-    let mut add = |e: usize, prev: &mut usize| -> usize {
-        let len = e - *prev;
-        if len > 0 {
-            out.push((*prev, e));
-        }
-        *prev = e;
-        len
-    };
-    let is = |f: u16, m: u16| f & m != 0;
-    let mut pos = 0usize;
-    while pos < end {
-        let cpt = get(pos);
-        let flags = fl(pos);
-
-        // (?i:'s|'t|'re|'ve|'m|'ll|'d)
-        if cpt == '\'' as u32 && pos + 1 < end {
-            let n1 = tolower(get(pos + 1));
-            if n1 == 's' as u32 || n1 == 't' as u32 || n1 == 'm' as u32 || n1 == 'd' as u32 {
-                pos += add(pos + 2, &mut prev);
-                continue;
-            }
-            if pos + 2 < end {
-                let n2 = tolower(get(pos + 2));
-                if (n1 == 'r' as u32 && n2 == 'e' as u32)
-                    || (n1 == 'v' as u32 && n2 == 'e' as u32)
-                    || (n1 == 'l' as u32 && n2 == 'l' as u32)
-                {
-                    pos += add(pos + 3, &mut prev);
-                    continue;
-                }
-            }
-        }
-
-        // [^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+
-        if !(cpt == '\r' as u32 || cpt == '\n' as u32 || is(flags, NUMBER))
-            && (is(flags, LETTER)
-                || is(flags, ACCENT_MARK)
-                || is(fl(pos + 1), ACCENT_MARK)
-                || is(fl(pos + 1), LETTER))
-        {
-            pos += 1;
-            while is(fl(pos), LETTER | ACCENT_MARK) {
-                pos += 1;
-            }
-            add(pos, &mut prev);
-            continue;
-        }
-
-        // \p{N}
-        if is(flags, NUMBER) {
-            pos += 1;
-            add(pos, &mut prev);
-            continue;
-        }
-
-        // <space>?[^\s\p{L}\p{M}\p{N}]+[\r\n]*
-        let mut flags2 = if cpt == ' ' as u32 {
-            fl(pos + 1)
-        } else {
-            flags
-        };
-        let cls = WHITESPACE | LETTER | ACCENT_MARK | NUMBER;
-        if !is(flags2, cls) && flags != 0 {
-            if cpt == ' ' as u32 {
-                pos += 1;
-            }
-            while !is(flags2, cls) && flags2 != 0 {
-                pos += 1;
-                flags2 = fl(pos);
-            }
-            let mut c2 = get(pos);
-            while c2 == '\r' as u32 || c2 == '\n' as u32 {
-                pos += 1;
-                c2 = get(pos);
-            }
-            add(pos, &mut prev);
-            continue;
-        }
-
-        let mut nws = 0usize;
-        let mut last_rn = 0usize;
-        while is(fl(pos + nws), WHITESPACE) {
-            let c2 = get(pos + nws);
-            if c2 == '\r' as u32 || c2 == '\n' as u32 {
-                last_rn = pos + nws + 1;
-            }
-            nws += 1;
-        }
-        // \s*[\r\n]+
-        if last_rn > 0 {
-            pos = last_rn;
-            add(pos, &mut prev);
-            continue;
-        }
-        // \s+(?!\S)
-        if nws > 1 && get(pos + nws) != OOR {
-            pos += nws - 1;
-            add(pos, &mut prev);
-            continue;
-        }
-        // \s+
-        if nws > 0 {
-            pos += nws;
-            add(pos, &mut prev);
-            continue;
-        }
-        // no match
-        pos += 1;
-        add(pos, &mut prev);
-    }
-    out
 }
 
 /// GPT-2 byte → printable codepoint table (`unicode_byte_to_utf8_map`).
@@ -188,9 +67,20 @@ pub enum TokenType {
     Byte,
 }
 
+/// Pre-tokenizer selected by `tokenizer.ggml.pre`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pre {
+    Qwen4,
+    TekkenNum3,
+}
+
 pub struct Tokenizer {
     pub tokens: Vec<String>,
     pub types: Vec<TokenType>,
+    pub pre: Pre,
+    /// BOS token to prepend on `encode(text, true)` when the model has `add_bos_token` (llama.cpp's
+    /// `append_bos` for BPE models).
+    pub bos: Option<u32>,
     token_to_id: HashMap<String, u32>,
     merges: HashMap<String, HashMap<String, u32>>,
     /// special tokens for partitioning, longest text first
@@ -203,11 +93,24 @@ pub struct Tokenizer {
 
 impl Tokenizer {
     pub fn from_gguf(m: &gguf::Model) -> Result<Tokenizer, String> {
-        if m.kv_str("tokenizer.ggml.model").ok() != Some("gpt2")
-            || m.kv_str("tokenizer.ggml.pre").ok() != Some("qwen4")
-        {
-            return Err("tokenizer must be gpt2 / qwen4".into());
+        if m.kv_str("tokenizer.ggml.model").ok() != Some("gpt2") {
+            return Err("tokenizer model must be gpt2".into());
         }
+        let pre = match m.kv_str("tokenizer.ggml.pre").ok() {
+            Some("qwen4") => Pre::Qwen4,
+            Some("tekken-num3") => Pre::TekkenNum3,
+            _ => return Err("tokenizer pre must be qwen4 or tekken-num3".into()),
+        };
+        let bos = match m
+            .kv("tokenizer.ggml.add_bos_token")
+            .and_then(|v| v.as_bool())
+        {
+            Some(true) => Some(
+                m.kv_u64("tokenizer.ggml.bos_token_id")
+                    .map_err(|e| e.to_string())? as u32,
+            ),
+            _ => None,
+        };
         let arr = |k: &str| {
             m.kv(k)
                 .and_then(|v| v.as_array())
@@ -263,6 +166,8 @@ impl Tokenizer {
         Ok(Tokenizer {
             tokens,
             types,
+            pre,
+            bos,
             token_to_id,
             merges,
             specials,
@@ -281,8 +186,13 @@ impl Tokenizer {
         self.token_to_id.get(text).copied()
     }
 
-    /// Tokenize `text`. With `parse_special`, occurrences of control-token texts become those tokens.
+    /// Tokenize `text`. With `parse_special`, occurrences of control-token texts become those tokens,
+    /// and the model's BOS is prepended when it has `add_bos_token` (llama.cpp's `append_bos`).
     pub fn encode(&self, text: &str, parse_special: bool) -> Vec<u32> {
+        let mut out = Vec::new();
+        if parse_special {
+            out.extend(self.bos);
+        }
         // fragments: Ok(text slice) or Err(special id)
         let mut frags: Vec<Result<&str, u32>> = vec![Ok(text)];
         if parse_special {
@@ -309,7 +219,6 @@ impl Tokenizer {
                 frags = next;
             }
         }
-        let mut out = Vec::new();
         for f in frags {
             match f {
                 Err(id) => out.push(id),
@@ -322,7 +231,11 @@ impl Tokenizer {
     fn encode_fragment(&self, s: &str, out: &mut Vec<u32>) {
         let chars: Vec<char> = s.chars().collect();
         let cpts: Vec<u32> = chars.iter().map(|&c| c as u32).collect();
-        for (a, b) in split_qwen35(&cpts) {
+        let pieces = match self.pre {
+            Pre::Qwen4 => split_qwen35(&cpts),
+            Pre::TekkenNum3 => tekken::split_tekken_num3(&cpts),
+        };
+        for (a, b) in pieces {
             let piece: String = chars[a..b].iter().collect();
             let mut enc = String::with_capacity(piece.len() * 2);
             for &byte in piece.as_bytes() {
@@ -402,7 +315,9 @@ impl Tokenizer {
         }
         for (rank, v) in arr.iter().enumerate() {
             let s = v.as_str().ok_or("merge not a string")?;
-            let (a, b) = s.split_once(' ').ok_or_else(|| format!("bad merge {s:?}"))?;
+            let (a, b) = s
+                .split_once(' ')
+                .ok_or_else(|| format!("bad merge {s:?}"))?;
             let merged = format!("{a}{b}");
             if let Some(&id) = self.token_to_id.get(&merged) {
                 let r = (rank as u32).saturating_add(1);

@@ -1,6 +1,6 @@
 [package]
 name = "tokenizer"
-description = "Byte-level BPE tokenizer with the qwen4 pre-tokenizer, identical to llama.cpp"
+description = "Byte-level BPE tokenizer (qwen4 and tekken-num3 pre-tokenizers), identical to llama.cpp"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
