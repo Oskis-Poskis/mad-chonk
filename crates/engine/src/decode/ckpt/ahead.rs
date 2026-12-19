@@ -29,6 +29,8 @@ impl<'g> Decoder<'g> {
                 HSrc::Lost
             },
             mtp_pos: if mtp { len } else { self.mtp_pos },
+            df_first: self.dflash2.as_ref().map_or(0, |df| df.first),
+            df_valid: self.dflash2.as_ref().map_or(0, |df| df.valid),
             buf,
         };
         let at = self.slots.partition_point(|x| x.len < len);
@@ -66,7 +68,7 @@ impl<'g> Decoder<'g> {
                 Mixer::Attn(..) => whole(r, RINGS + il / 4),
             },
             Saved::Ple => whole(r, PLE),
-            Saved::Mtp => whole(r, parts.len() - 1),
+            Saved::Mtp => whole(r, RINGS + self.caches.len() - 1),
             Saved::Hidden(b, off) => r.copy(b, off, &slot.buf, start(HIDDEN), parts[HIDDEN].2),
         }
     }

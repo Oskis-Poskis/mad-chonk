@@ -34,6 +34,8 @@ pub struct Options {
     pub round_log: Option<std::path::PathBuf>,
     /// Image input (TODO V7): the mmproj file; `None` = text only, nothing of vision is built.
     pub vision: Option<VisionOptions>,
+    /// Optional DFlash2 parallel block-diffusion drafter GGUF.
+    pub dflash2: Option<std::path::PathBuf>,
     /// `<|im_start|>` and the token of the role `system` behind it: where a prompt's system part ends,
     /// a checkpoint is kept ([`super::marks::header_marks`], TODO DC9 / TT1); `None` = unknown.
     pub turn_start: Option<u32>,
@@ -58,6 +60,7 @@ impl Options {
             host_expert_layers: 0,
             round_log: None,
             vision: None,
+            dflash2: None,
             turn_start: None,
             system_role: None,
         }

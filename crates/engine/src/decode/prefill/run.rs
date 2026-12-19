@@ -97,6 +97,9 @@ impl<'g> Decoder<'g> {
                     self.pf_mixer(&mut r, pf, mw, n, a.res, pending, a.inj[m % 2]);
                     r.barrier();
                     if side == 0 {
+                        if let (Some(df), Some(slot)) = (&self.dflash2, crate::dflash2::target_slot($il)) {
+                            df.record_capture_prefill(&mut r, a.mixed, nr, slot);
+                        }
                         match &l.mixer {
                             Mixer::Gdn(w, st) => {
                                 let st =
@@ -283,6 +286,7 @@ impl<'g> Decoder<'g> {
         assert_eq!(self.awaiting, 0, "accept() the last window first");
         let (t0, acc0) = (trace::mono(), self.trace);
         self.flush()?;
+        self.dflash2_flush_pending()?;
         let t_flush = trace::mono();
         self.tier_before(tier::TRUNK, pos, n)?;
         if mtp {
@@ -366,6 +370,9 @@ impl<'g> Decoder<'g> {
             self.h_src = HSrc::Chunk { next: pos + nr };
         } else {
             self.h_src = HSrc::Lost;
+        }
+        if let Some(df) = self.dflash2.as_mut() {
+            df.inject_prefill(self.gpu, &self.k.mv, pos, nr)?;
         }
         Ok(t)
     }

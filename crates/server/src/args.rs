@@ -11,7 +11,7 @@ amd-engine-server: Qwen4-35B-A3B (UD-IQ4_XS) on a Radeon RX 7900 XTX behind an O
       [--device INDEX|NAME] [--host-expert-layers N] [--list-devices]
       [--mmproj FILE [--image-min-tokens 1024] [--image-max-tokens 1024] [--vision-reserve 256]]
       [--preload] [--idle-unload SECONDS] [--kv q8|f16] [--spec 2] [--margins 0.5,1[,m3] | --no-margins] [--call-margins 0.5,1,2 | --no-call-margins]
-      [--suffix auto|hybrid[:K]|K | --no-suffix] [--draft-bridge | --no-draft-bridge] [--shortlist 40960] [--draft-vocab stock|q4x-pl|FILE] [--prefix-cache-mb 0] [--prefill f16|dense|split]
+      [--suffix auto|hybrid[:K]|K | --no-suffix] [--draft-bridge | --no-draft-bridge] [--dflash2 FILE [--dflash2-min-conf F]] [--shortlist 40960] [--draft-vocab stock|q4x-pl|bpe-code|FILE] [--prefix-cache-mb 0] [--prefill f16|dense|split]
       [--round-log FILE] [--alias NAME] [--temp N] [--top-p N] [--top-k N] [--presence-penalty N]
       [--reasoning-budget N] [--no-tools-note] [--loop-adapter FILE --loop-passes 3]
 
@@ -55,10 +55,12 @@ Generation (the defaults are the measured configuration)
   --call-margins A,B,C inside tool calls: 3 MTP drafts verified by these margins (0.5,1,2 with --suffix
                        auto); --no-call-margins: the --spec / --margins policy there too
   --suffix SPEC        prompt copying: auto, hybrid[:K] (long match + cooldown), K >= 3, or off
-  --draft-bridge       extend MTP drafts via the suffix index into the verify window (arXiv:2612.23924; 100% lossless)
+  --draft-bridge       extend MTP or DFlash2 drafts via the suffix index into the verify window (arXiv:2612.23924; 100% lossless)
   --no-draft-bridge    disable DraftBridge even when AMD_ENGINE_DRAFT_BRIDGE=1
+  --dflash2 FILE       DFlash2 parallel block-diffusion drafter GGUF (7 parallel drafts/round; 100% lossless)
+  --dflash2-min-conf F truncate DFlash2 draft tail below selector confidence F in [0, 1] (0 = off)
   --shortlist N        size of the draft vocabulary (40960)
-  --draft-vocab SPEC   draft shortlist source: stock (default), q4x-pl, or .u32 file
+  --draft-vocab SPEC   draft shortlist source: stock (default), q4x-pl, bpe-code, or .u32 file
   --prefix-cache-mb N  two-level VRAM+RAM prefix cache budget in MiB with system+tools pinning (0 = off)
   --prefill FORMAT     number format of the prompt pass: f16, dense or split (f16)
   --round-log FILE     append one JSON line per generation round to FILE
@@ -76,6 +78,8 @@ Environment
   AMD_ENGINE_DRAFT_VOCAB  draft shortlist source (see --draft-vocab; unset = stock)
   AMD_ENGINE_SUFFIX    default when --suffix and --no-suffix are absent (auto)
   AMD_ENGINE_DRAFT_BRIDGE  1 = enable --draft-bridge MTP-to-suffix bridging (default off)
+  AMD_ENGINE_DFLASH2   path to DFlash2 drafter GGUF (see --dflash2)
+  AMD_ENGINE_DFLASH2_MIN_CONF  minimum selector confidence to keep DFlash2 draft tail (see --dflash2-min-conf)
   AMD_ENGINE_ADAPT_MTP 1 = shorten gated MTP3 on low first-draft acceptance (default off)
   AMD_ENGINE_SPEC_ADAPTIVE  1 = enable --spec-adaptive online EMA depth cap (default off)
   AMD_ENGINE_CKPT_EVERY  prompt checkpoint interval in tokens (default 2048; CKPT_EVERY alias)
@@ -93,7 +97,7 @@ The model is opened at start and loaded into VRAM by the first chat request (--p
 ";
 
 /// Options that take a value.
-const VALUES: [&str; 29] = [
+const VALUES: [&str; 31] = [
     "--host-expert-layers",
     "--reasoning-budget",
     "--model",
@@ -123,6 +127,8 @@ const VALUES: [&str; 29] = [
     "--presence-penalty",
     "--loop-adapter",
     "--loop-passes",
+    "--dflash2",
+    "--dflash2-min-conf",
 ];
 /// Options without one.
 const FLAGS: [&str; 9] = [

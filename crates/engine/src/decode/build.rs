@@ -438,6 +438,8 @@ impl<'g> Decoder<'g> {
             pf_sel: None,
             looped,
             loop_np: np.max(1),
+            dflash2: None,
+            df_pending: None,
         };
         {
             // greedy parameters for the drafts (llama.cpp drafts with the top-1 candidate)

@@ -62,6 +62,8 @@ pub(super) fn gen_stats(
         suffix_accepted: s.suffix_accepted,
         bridge_rounds: s.bridge_rounds,
         bridge_accepted: s.bridge_accepted,
+        dflash2_rounds: s.dflash2_rounds,
+        dflash2_accepted: s.dflash2_accepted,
         eog: g.eog,
         load_s,
         first_s: s.first_s,

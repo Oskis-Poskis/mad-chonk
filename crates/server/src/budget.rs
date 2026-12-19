@@ -168,6 +168,8 @@ pub(crate) fn merge(mut g: spec::Generated, second: spec::Generated) -> spec::Ge
     s.suffix_accepted += t.suffix_accepted;
     s.bridge_rounds += t.bridge_rounds;
     s.bridge_accepted += t.bridge_accepted;
+    s.dflash2_rounds += t.dflash2_rounds;
+    s.dflash2_accepted += t.dflash2_accepted;
     // the second run resumes from the first one's sequence: its checkpoints and prefill count too
     s.ckpts += t.ckpts;
     s.ckpt_s += t.ckpt_s;
