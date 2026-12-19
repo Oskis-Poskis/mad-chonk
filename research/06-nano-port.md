@@ -87,5 +87,10 @@ the `load_experts` host-streaming path must carry ~4–6 layers' experts (or bui
   `tests/nano_mtp.rs`: catch-up pairing parity vs `reference::nano::forward_mtp` — worst KL 1.5e-10,
   hidden rel-L2 7.1e-6, 10/10 argmax equal (Q8_0 MTP GGUF; BF16 file uses the same BF16/Q8_0 matvecs).
   `tests/nano_mxfp4.rs`: `mv_mxfp4` vs `quant::deq_mxfp4`, rel 4.7e-7.
-- TODO: Mistral-v15 / NemoChonk template (`mistralai-NemoChonk.jinja` in llama.cpp master), server route,
-  host-expert placement + ngram prefetch oracle, spec decode loop wiring (MTP drafts + trunk verify).
+- N3 template: `crates/template` gains the NemoChonk kind (embedded llama.cpp `mistralai-NemoChonk.jinja`,
+  selected for `general.architecture = nemochonk` when the GGUF has no chat template): Ministral-3 message
+  rewriting (`reasoning_content` -> thinking block), efforts low/high/max (off/none = default high, xhigh
+  rejected), tools/tool results/`[IMG]`/prefix/json_schema; `tests/nemochonk.rs` unit-tested (not yet
+  compared against a live llama-server `/apply-template`).
+- TODO: server route, host-expert placement + ngram prefetch oracle, spec decode loop wiring (MTP drafts +
+  trunk verify), Nano output marker parsing (`[THINK]`/`[TOOL_CALLS]...`).
