@@ -1,56 +1,113 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
+#extension GL_KHR_shader_subgroup_shuffle : require
 // Nano MoE routing, one token: 512 experts, p = sigmoid(logits), select top-10 by p + probs_b (largest
-// score first, lower index on ties), wts = p_sel / max(sum p_sel, 2^-14) * 3.16. One workgroup of 512
-// threads (16 waves), thread i = expert i.
+// score first, lower index on ties), wts = p_sel / max(sum p_sel, 2^-14) * 3.16. One workgroup of 1024
+// threads: a 3-pass radix select finds the 10th largest score key (same order-preserving f32 -> u32 map
+// as attn_topk), then the selected experts are sorted by (score desc, index asc) on thread 0.
 #include "common.glsl"
-layout(local_size_x = 512) in;
+layout(local_size_x = 1024) in;
 layout(push_constant, scalar) uniform P {
     F32Buf logits;  // f32[512] router logits
     F32Buf probs_b; // f32[512] selection bias (score space)
     U32Buf ids;     // out u32[10] selected experts, best first
     F32Buf wts;     // out f32[10] normalised weights
 } p;
-shared float red[16];
-shared uint redu[16];
-shared float psel[10];
-float group_max(float v) {
-    v = subgroupMax(v);
-    barrier();
-    if (subgroupElect()) red[gl_SubgroupID] = v;
-    barrier();
-    float m = red[0];
-    for (uint i = 1u; i < 16u; i++) m = max(m, red[i]);
-    return m;
+shared uint hist[2048];
+shared uint wsum[32];
+shared uint keys[512];
+shared float prs[512];
+shared uint sel_key[10];
+shared uint sel_idx[10];
+shared float sel_pr[10];
+shared uint sel_n;
+shared uint sh_prefix;
+shared uint sh_remain;
+uint fkey(float f) {
+    uint u = floatBitsToUint(f);
+    return u ^ ((u >> 31) == 0u ? 0x80000000u : 0xFFFFFFFFu);
 }
-uint group_min_u(uint v) {
-    v = subgroupMin(v);
+uint scan_excl(uint v) {
+    uint inc = subgroupInclusiveAdd(v);
+    if (gl_SubgroupInvocationID == gl_SubgroupSize - 1u) wsum[gl_SubgroupID] = inc;
     barrier();
-    if (subgroupElect()) redu[gl_SubgroupID] = v;
+    uint w = gl_SubgroupInvocationID < gl_NumSubgroups ? wsum[gl_SubgroupInvocationID] : 0u;
+    uint woff = subgroupShuffle(subgroupExclusiveAdd(w), gl_SubgroupID);
     barrier();
-    uint m = redu[0];
-    for (uint i = 1u; i < 16u; i++) m = min(m, redu[i]);
-    return m;
+    return woff + inc - v;
 }
 void main() {
-    uint i = gl_LocalInvocationIndex;
-    float pr = 1.0 / (1.0 + exp(-p.logits.v[i]));
-    float sc = pr + p.probs_b.v[i];
-    bool taken = false;
-    for (uint n = 0u; n < 10u; n++) {
-        float v = taken ? -1.0 / 0.0 : sc;
-        float m = group_max(v);
-        uint who = group_min_u(v == m && !taken ? i : 0xffffffffu);
-        if (i == who) {
-            taken = true;
-            p.ids.v[n] = i;
-            psel[n] = pr;
+    uint lid = gl_LocalInvocationIndex;
+    if (lid < 512u) {
+        float pr = 1.0 / (1.0 + exp(-p.logits.v[lid]));
+        float sc = pr + p.probs_b.v[lid];
+        prs[lid] = pr;
+        keys[lid] = fkey(sc);
+    }
+    if (lid == 0u) sel_n = 0u;
+    uint prefix = 0u, mask = 0u, remain = 10u;
+    for (uint ps = 0u; ps < 3u; ps++) {
+        uint shift = ps == 0u ? 21u : (ps == 1u ? 10u : 0u);
+        uint nb = ps == 2u ? 1024u : 2048u;
+        hist[lid] = 0u;
+        hist[lid + 1024u] = 0u;
+        barrier();
+        if (lid < 512u) {
+            uint key = keys[lid];
+            if ((key & mask) == prefix) atomicAdd(hist[(key >> shift) & (nb - 1u)], 1u);
+        }
+        barrier();
+        bool own = 2u * lid < nb;
+        uint hi = own ? nb - 1u - 2u * lid : 1u;
+        uint chi = own ? hist[hi] : 0u, clo = own ? hist[hi - 1u] : 0u;
+        uint above = scan_excl(chi + clo);
+        if (own && above < remain && remain <= above + chi + clo) {
+            bool inhi = above + chi >= remain;
+            sh_prefix = prefix | ((inhi ? hi : hi - 1u) << shift);
+            sh_remain = remain - above - (inhi ? 0u : chi);
+        }
+        barrier();
+        prefix = sh_prefix;
+        remain = sh_remain;
+        mask |= (nb - 1u) << shift;
+    }
+    uint is_eq = lid < 512u && keys[lid] == prefix ? 1u : 0u;
+    uint eq_rank = scan_excl(is_eq);
+    if (lid < 512u) {
+        uint key = keys[lid];
+        bool take = key > prefix || (key == prefix && eq_rank < remain);
+        if (take) {
+            uint slot = atomicAdd(sel_n, 1u);
+            sel_key[slot] = key;
+            sel_idx[slot] = lid;
+            sel_pr[slot] = prs[lid];
         }
     }
     barrier();
-    if (i < 10u) {
+    if (lid == 0u) {
+        for (uint a = 1u; a < 10u; a++) {
+            uint k = sel_key[a], ix = sel_idx[a];
+            float pr = sel_pr[a];
+            uint b = a;
+            while (b > 0u) {
+                uint pk = sel_key[b - 1u], pix = sel_idx[b - 1u];
+                bool before = pk > k || (pk == k && pix > ix);
+                if (!before) break;
+                sel_key[b] = pk;
+                sel_idx[b] = pix;
+                sel_pr[b] = sel_pr[b - 1u];
+                b--;
+            }
+            sel_key[b] = k;
+            sel_idx[b] = ix;
+            sel_pr[b] = pr;
+        }
         float sum = 0.0;
-        for (uint n = 0u; n < 10u; n++) sum += psel[n];
-        p.wts.v[i] = psel[i] / max(sum, 6.1035156e-5) * 3.16;
+        for (uint n = 0u; n < 10u; n++) {
+            p.ids.v[n] = sel_idx[n];
+            sum += sel_pr[n];
+        }
+        float denom = max(sum, 6.1035156e-5);
+        for (uint n = 0u; n < 10u; n++) p.wts.v[n] = sel_pr[n] / denom * 3.16;
     }
 }

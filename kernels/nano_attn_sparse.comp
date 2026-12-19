@@ -5,6 +5,8 @@
 // (m, l, acc[256]) of its chunk's tokens; attn_combine merges. 256 threads.
 #include "common.glsl"
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer XV4 { vec4 v[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 8) readonly buffer KV4 { uvec2 v[]; };
 layout(local_size_x = 256) in;
 layout(push_constant, scalar) uniform P {
     U32Buf sel;    // u32[nsel] selected token indices, ascending
@@ -24,13 +26,29 @@ void main() {
     uint c = gl_WorkGroupID.x, h = gl_WorkGroupID.y, t = gl_LocalInvocationIndex;
     uint n = p.nsel.v[0];
     uint base = c * 64u;
+    if (base >= n) {
+        if (t == 0u) {
+            uint pb = (h * p.nch + c) * 258u;
+            p.part.v[pb] = -1.0 / 0.0;
+            p.part.v[pb + 1u] = 0.0;
+        }
+        return;
+    }
     uint tok = 0u;
     float s = -1.0 / 0.0;
     if (t < 64u && base + t < n) {
         tok = p.sel.v[base + t];
+        uint64_t qa = uint64_t(p.q) + uint64_t(h) * 1024u;
+        uint64_t ka = uint64_t(p.kc) + uint64_t(tok) * 512u;
         float d = 0.0;
-        for (uint i = 0u; i < 256u; i++) {
-            d += p.q.v[h * 256u + i] * float(p.kc.v[tok * 256u + i]);
+        for (uint i = 0u; i < 64u; i++) {
+            uvec2 kk = KV4(ka).v[i];
+            f16vec2 lo = unpackFloat2x16(kk.x), hi = unpackFloat2x16(kk.y);
+            vec4 qv = XV4(qa).v[i];
+            d += qv.x * float(lo.x);
+            d += qv.y * float(lo.y);
+            d += qv.z * float(hi.x);
+            d += qv.w * float(hi.y);
         }
         s = d * p.scale;
     }
@@ -71,8 +89,21 @@ void main() {
     // phase 3: acc[dim] = sum_t el[t] * v[tok_t][dim], lane = dim
     if (t < 256u) {
         float acc = 0.0;
-        for (uint i = 0u; i < 64u; i++) {
-            if (base + i >= n) break;
+        uint cnt = min(64u, n - base);
+        uint i = 0u;
+        for (; i + 4u <= cnt; i += 4u) {
+            uint t0 = p.sel.v[base + i], t1 = p.sel.v[base + i + 1u];
+            uint t2 = p.sel.v[base + i + 2u], t3 = p.sel.v[base + i + 3u];
+            float v0 = float(p.vc.v[t0 * 256u + t]);
+            float v1 = float(p.vc.v[t1 * 256u + t]);
+            float v2 = float(p.vc.v[t2 * 256u + t]);
+            float v3 = float(p.vc.v[t3 * 256u + t]);
+            acc += el[i] * v0;
+            acc += el[i + 1u] * v1;
+            acc += el[i + 2u] * v2;
+            acc += el[i + 3u] * v3;
+        }
+        for (; i < cnt; i++) {
             uint tk = p.sel.v[base + i];
             acc += el[i] * float(p.vc.v[tk * 256u + t]);
         }

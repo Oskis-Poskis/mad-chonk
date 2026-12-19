@@ -1,9 +1,12 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
-// Nano indexer scores, one token: score[ik] = scale * sum_h max(iq[h] . ikc[ik], 0), ik <= pos (causal),
-// -inf beyond. ikc is f16 [ctx][128], iq is f32[512] (4 LN'd heads), scale = 1 / sqrt(4 * 128).
-// Grid [ceil(nkv / 256), 1, 1], one token per thread.
+// Nano indexer scores, one token: score[ik] = scale * sum_h max(iq[h] . ikc[ik], 0), ik <= pos (causal).
+// ikc is f16 [ctx][128], iq is f32[512] (4 LN'd heads), scale = 1 / sqrt(4 * 128).
+// Grid [ceil(nkv / 256), 1, 1], one token per thread. Only positions up to pos are written: attn_topk
+// reads score[0..pos], and groups past pos return at once.
 #include "common.glsl"
+layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer XV4 { vec4 v[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 8) readonly buffer KV4 { uvec2 v[]; };
 layout(local_size_x = 256) in;
 layout(push_constant, scalar) uniform P {
     U32Buf step;   // u32[0] = position
@@ -17,17 +20,24 @@ layout(push_constant, scalar) uniform P {
 void main() {
     uint pos = p.step.v[0];
     uint ik = gl_WorkGroupID.x * 256u + gl_LocalInvocationIndex;
-    if (ik > pos) {
-        p.score.v[ik] = -1.0 / 0.0;
-        return;
+    if (ik > pos) return;
+    uint64_t qa = uint64_t(p.iq);
+    uint64_t ka = uint64_t(p.ikc) + uint64_t(ik) * 512u;
+    float d0 = 0.0, d1 = 0.0, d2 = 0.0, d3 = 0.0;
+    for (uint i = 0u; i < 32u; i++) {
+        uvec2 kk = KV4(ka).v[i];
+        f16vec2 lo = unpackFloat2x16(kk.x), hi = unpackFloat2x16(kk.y);
+        float k0 = float(lo.x), k1 = float(lo.y), k2 = float(hi.x), k3 = float(hi.y);
+        vec4 q0 = XV4(qa).v[i];
+        vec4 q1 = XV4(qa).v[32u + i];
+        vec4 q2 = XV4(qa).v[64u + i];
+        vec4 q3 = XV4(qa).v[96u + i];
+        d0 += q0.x * k0; d0 += q0.y * k1; d0 += q0.z * k2; d0 += q0.w * k3;
+        d1 += q1.x * k0; d1 += q1.y * k1; d1 += q1.z * k2; d1 += q1.w * k3;
+        d2 += q2.x * k0; d2 += q2.y * k1; d2 += q2.z * k2; d2 += q2.w * k3;
+        d3 += q3.x * k0; d3 += q3.y * k1; d3 += q3.z * k2; d3 += q3.w * k3;
     }
-    float s = 0.0;
-    for (uint h = 0u; h < 4u; h++) {
-        float d = 0.0;
-        for (uint i = 0u; i < 128u; i++) {
-            d += p.iq.v[h * 128u + i] * float(p.ikc.v[ik * 128u + i]);
-        }
-        s += max(d, 0.0) * p.wproj.v[h];
-    }
+    float s = max(d0, 0.0) * p.wproj.v[0] + max(d1, 0.0) * p.wproj.v[1]
+            + max(d2, 0.0) * p.wproj.v[2] + max(d3, 0.0) * p.wproj.v[3];
     p.score.v[ik] = s * p.scale;
 }

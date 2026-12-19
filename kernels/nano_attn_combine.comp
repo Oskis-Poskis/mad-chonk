@@ -29,6 +29,7 @@ void main() {
     barrier();
     float sl = 0.0, sa = 0.0;
     for (uint c = 0u; c < p.nch; c++) {
+        if (sh_l[c] == 0.0) continue;
         float ec = exp(sh_m[c] - mx);
         sl += ec * sh_l[c];
         sa += ec * p.part.v[base + c * 258u + 2u + i];

@@ -1,0 +1,60 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Nano GDN causal conv (kernel 4) + silu + head prep, one token. The qkv of the current token is written
+// to a ring of 4 slots (indexed by position); the conv reads the last 4 slots. Grid [24, 7, 1]:
+// x = head, y = 0 q, 1..3 k step r = y - 1, 4..6 v step r = y - 4. 128 threads per workgroup.
+// q/k heads are L2-normalised over 128, v is padded from 64 to 128.
+#include "common.glsl"
+layout(local_size_x = 128) in;
+layout(push_constant, scalar) uniform P {
+    U32Buf step;    // u32[0] = position
+    F32Buf qkv;     // f32[16896] conv input (q | k | v projections)
+    F32Buf cw;      // f32[16896 * 4] conv weights, row ch: cw[ch * 4 + k]
+    F32Buf ring;    // f32[4 * 16896] qkv history ring (in place)
+    F32Buf qn;      // out f32[24 * 128] L2-normed q
+    F32Buf kn;      // out f32[3 * 24 * 128] L2-normed k per step
+    F32Buf vn;      // out f32[3 * 24 * 128] v per step, padded to 128
+} p;
+shared float red[4];
+float conv_ch(uint ch, uint base) {
+    p.ring.v[base * 16896u + ch] = p.qkv.v[ch];
+    float y = p.cw.v[ch * 4u + 3] * p.ring.v[base * 16896u + ch]
+        + p.cw.v[ch * 4u + 2] * p.ring.v[((base + 3u) & 3u) * 16896u + ch]
+        + p.cw.v[ch * 4u + 1] * p.ring.v[((base + 2u) & 3u) * 16896u + ch]
+        + p.cw.v[ch * 4u + 0] * p.ring.v[((base + 1u) & 3u) * 16896u + ch];
+    return y / (1.0 + exp(-y));
+}
+float group_sum(float v) {
+    v = subgroupAdd(v);
+    if (subgroupElect()) red[gl_SubgroupID] = v;
+    barrier();
+    float s = 0.0;
+    for (uint i = 0u; i < 4u; i++) s += red[i];
+    barrier();
+    return s;
+}
+void main() {
+    uint pos = p.step.v[0];
+    uint base = pos & 3u;
+    uint h = gl_WorkGroupID.x, g = gl_WorkGroupID.y, i = gl_LocalInvocationIndex;
+    if (g == 0u) {
+        uint ch = h * 128u + i;
+        float x = conv_ch(ch, base);
+        float inv = 1.0 / sqrt(group_sum(x * x) + 1e-6);
+        p.qn.v[h * 128u + i] = x * inv;
+    } else if (g <= 3u) {
+        uint r = g - 1u;
+        uint ch = 3072u + r * 3072u + h * 128u + i;
+        float x = conv_ch(ch, base);
+        float inv = 1.0 / sqrt(group_sum(x * x) + 1e-6);
+        p.kn.v[(r * 24u + h) * 128u + i] = x * inv;
+    } else {
+        uint r = g - 4u;
+        if (i < 64u) {
+            uint ch = 12288u + r * 1536u + h * 64u + i;
+            p.vn.v[(r * 24u + h) * 128u + i] = conv_ch(ch, base);
+        } else {
+            p.vn.v[(r * 24u + h) * 128u + i] = 0.0;
+        }
+    }
+}

@@ -1,14 +1,15 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
 // Nano hyper-connection read, one token: cur[i] = rmsnorm(sum_s read[s] * res[s * 3072 + i], gamma[i]).
-// res is [3][3072] (three streams). One workgroup of 1024 threads over the 3072 elements (3 per thread).
+// res is [3][3072] (three streams). One workgroup of 768 threads, one vec4 of the 3072 elements per thread.
 #include "common.glsl"
-layout(local_size_x = 1024) in;
+layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer XV4 { vec4 v[]; };
+layout(local_size_x = 768) in;
 layout(push_constant, scalar) uniform P {
     F32Buf res;    // f32[3 * 3072] residual streams
     F32Buf read;   // f32[3] stream weights
     F32Buf gamma;  // f32[3072] norm weights
-    F32Buf o;    // out f32[3072]
+    F32Buf o;      // out f32[3072]
     float eps;
 } p;
 shared float red[32];
@@ -17,24 +18,20 @@ float group_sum(float v) {
     if (subgroupElect()) red[gl_SubgroupID] = v;
     barrier();
     float s = 0.0;
-    for (uint i = 0u; i < 32u; i++) s += red[i];
+    for (uint i = 0u; i < 24u; i++) s += red[i];
     barrier();
     return s;
 }
 void main() {
     uint i = gl_LocalInvocationIndex;
     float r0 = p.read.v[0], r1 = p.read.v[1], r2 = p.read.v[2];
-    float ss = 0.0;
-    float x[3];
-    [[unroll]] for (uint j = 0u; j < 3u; j++) {
-        uint k = i + 1024u * j;
-        float v = r0 * p.res.v[k] + r1 * p.res.v[3072u + k] + r2 * p.res.v[6144u + k];
-        x[j] = v;
-        ss += v * v;
-    }
+    uint64_t ra = uint64_t(p.res);
+    vec4 a = XV4(ra).v[i];
+    vec4 b = XV4(ra + 12288u).v[i];
+    vec4 c = XV4(ra + 24576u).v[i];
+    vec4 x = r0 * a + r1 * b + r2 * c;
+    float ss = x.x * x.x + x.y * x.y + x.z * x.z + x.w * x.w;
     float inv = 1.0 / sqrt(group_sum(ss) / 3072.0 + p.eps);
-    [[unroll]] for (uint j = 0u; j < 3u; j++) {
-        uint k = i + 1024u * j;
-        p.o.v[k] = x[j] * inv * p.gamma.v[k];
-    }
+    vec4 g = XV4(uint64_t(p.gamma)).v[i];
+    XV4(uint64_t(p.o)).v[i] = x * inv * g;
 }

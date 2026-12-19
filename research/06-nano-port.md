@@ -148,6 +148,26 @@ the `load_experts` host-streaming path must carry ~4–6 layers' experts (or bui
   (was 107.6), warm 5406-token prefill **1973 ms / 2740 tok/s** (was 2166 ms / 2496), post-request
   free 267 MB with 1.55 GiB host. UD parity unchanged: e2e 16/16 worst KL 1.8e-9, prefill 21-token
   KL 1.23e-4, MTP worst KL 3.3e-10; GSQ e2e 16/16 worst KL 6.9e-10.
+- N3 decode kernel pass (fusions + vectorization + position-sized attention grids): fused
+  `nano_hc_read2` (two HC reads of the same residual), `nano_moe_combine_rmsnorm` (MoE combine +
+  routed RMSNorm), `nano_add_hc_write` (shared-expert add + HC write, f32/f16 mix), fused
+  `nano_gdn_conv_prep` (conv + SiLU + q/k/v prep, removing the `conv` scratch buffer and the
+  `moe_out`/`out` scratch buffers), and `nano_q8_multi` (Q8_0 beta+alpha and attention k/v/indexer-k
+  in one dispatch with the generic row/unit order). `nano_hc_read`/`nano_hc_read2` are 768-thread
+  vec4 kernels; `nano_moe_route` uses a 1024-thread 3-pass radix select over the score keys plus an
+  insertion sort of the 10 selected experts; `nano_attn_score` and `nano_attn_sparse` load QK weights
+  as vec4/uvec2 (same accumulation order), sparse phase 3 unrolls 4 selected tokens, and empty chunks
+  exit early (combine skips empty partials). The decode command records position-sized attention
+  grids: score groups `ceil((pos+1)/256)` and sparse chunks `ceil(min(pos+1, 2048)/64)` are
+  re-recorded only when a bucket grows (compact partial stride = active chunks). `default_lpr` caps
+  Q4_K at 8 lanes/row when units are not a multiple of 32 (K=3072: attn_k 1031 -> 896 us/step).
+  Profile (UD hl9, pos ~9 / pos ~230): timed step 7.89 ms -> **7.15 / 7.16 ms**; attention kernels
+  `nano_attn_score` 0.22 -> 0.047 ms, `nano_attn_sparse` 0.15 -> 0.064 ms (pos 230: 0.31 -> 0.087);
+  `nano_hc_read`+`nano_hc_read2` 0.49 -> 0.22 ms; `nano_gdn_norm` unchanged ~0.14 ms; new
+  `nano_moe_combine_rmsnorm` 0.056 ms (old combine+rmsnorm ~0.12). Server benchmark (UD hl9 ctx32768):
+  decode 200 tokens **144.2 tok/s** (was 132.4), warm 5406-token prefill **1969.8 ms / 2744.5 tok/s**.
+  Parity: UD e2e 16/16 worst KL 5.1e-10, GSQ e2e 16/16 worst KL 2.5e-10, MTP worst KL 3.34e-10;
+  prefill 21-token KL 1.23e-4, two-chunk 2.70e-3, snapshot max diff 0.
 - N3 MTP draft: `matvec` MXFP4 (`mv_mxfp4.comp`, `inc/unit_mxfp4.glsl`, unit = 128 weights = 68 B) and
   `engine::nano::NanoMtpDecoder` (block 40 of the separate GGUF, reuses the attention/MoE/norm kernels).
   `tests/nano_mtp.rs`: catch-up pairing parity vs `reference::nano::forward_mtp` — worst KL 1.5e-10,

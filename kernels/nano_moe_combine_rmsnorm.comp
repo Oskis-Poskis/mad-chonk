@@ -1,0 +1,41 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Nano MoE combine + routed norm, one token:
+//   m[i] = sum_{n < 10} wts[n] * ys[n * 768 + i],  y[i] = m[i] / sqrt(mean(m^2) + eps) * gamma[i].
+// Grid [3, 1, 1] -> one workgroup of 256 threads, 3 elements per thread (as rmsnorm over 768).
+#include "common.glsl"
+layout(local_size_x = 256) in;
+layout(push_constant, scalar) uniform P {
+    F32Buf ys;     // f32[10 * 768] per-expert down projections
+    F32Buf wts;    // f32[10] routing weights
+    F32Buf gamma;  // f32[768] routed norm weights
+    F32Buf y;      // out f32[768]
+    float eps;
+} p;
+shared float red[8];
+float group_sum(float v) {
+    v = subgroupAdd(v);
+    if (subgroupElect()) red[gl_SubgroupID] = v;
+    barrier();
+    float s = 0.0;
+    for (uint i = 0u; i < 8u; i++) s += red[i];
+    barrier();
+    return s;
+}
+void main() {
+    uint i = gl_LocalInvocationIndex;
+    float ss = 0.0;
+    float x[3];
+    [[unroll]] for (uint j = 0u; j < 3u; j++) {
+        uint k = i + 256u * j;
+        float acc = 0.0;
+        for (uint n = 0u; n < 10u; n++) acc += p.wts.v[n] * p.ys.v[n * 768u + k];
+        x[j] = acc;
+        ss += acc * acc;
+    }
+    float inv = 1.0 / sqrt(group_sum(ss) / 768.0 + p.eps);
+    [[unroll]] for (uint j = 0u; j < 3u; j++) {
+        uint k = i + 256u * j;
+        p.y.v[k] = x[j] * inv * p.gamma.v[k];
+    }
+}

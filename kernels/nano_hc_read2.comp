@@ -1,0 +1,52 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Nano hyper-connection read, two norms of the same residual, one token:
+//   o0[i] = rmsnorm(sum_s read0[s] * res[s * 3072 + i], gamma0[i]),
+//   o1[i] = rmsnorm(sum_s read1[s] * res[s * 3072 + i], gamma1[i]).
+// res is [3][3072] (three streams). One workgroup of 768 threads, one vec4 of the 3072 elements per thread.
+#include "common.glsl"
+layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer XV4 { vec4 v[]; };
+layout(local_size_x = 768) in;
+layout(push_constant, scalar) uniform P {
+    F32Buf res;    // f32[3 * 3072] residual streams
+    F32Buf read0;  // f32[3] stream weights
+    F32Buf gamma0; // f32[3072] norm weights
+    F32Buf o0;     // out f32[3072]
+    F32Buf read1;  // f32[3] stream weights
+    F32Buf gamma1; // f32[3072] norm weights
+    F32Buf o1;     // out f32[3072]
+    float eps;
+} p;
+shared float red[32];
+shared float red2[32];
+void main() {
+    uint i = gl_LocalInvocationIndex;
+    float a0 = p.read0.v[0], a1 = p.read0.v[1], a2 = p.read0.v[2];
+    float b0 = p.read1.v[0], b1 = p.read1.v[1], b2 = p.read1.v[2];
+    uint64_t ra = uint64_t(p.res);
+    vec4 r0 = XV4(ra).v[i];
+    vec4 r1 = XV4(ra + 12288u).v[i];
+    vec4 r2 = XV4(ra + 24576u).v[i];
+    vec4 x = a0 * r0 + a1 * r1 + a2 * r2;
+    vec4 y = b0 * r0 + b1 * r1 + b2 * r2;
+    float ss0 = x.x * x.x + x.y * x.y + x.z * x.z + x.w * x.w;
+    float ss1 = y.x * y.x + y.y * y.y + y.z * y.z + y.w * y.w;
+    float g0 = subgroupAdd(ss0), g1 = subgroupAdd(ss1);
+    if (subgroupElect()) {
+        red[gl_SubgroupID] = g0;
+        red2[gl_SubgroupID] = g1;
+    }
+    barrier();
+    float s0 = 0.0, s1 = 0.0;
+    for (uint n = 0u; n < 24u; n++) {
+        s0 += red[n];
+        s1 += red2[n];
+    }
+    barrier();
+    float inv0 = 1.0 / sqrt(s0 / 3072.0 + p.eps);
+    float inv1 = 1.0 / sqrt(s1 / 3072.0 + p.eps);
+    vec4 gv0 = XV4(uint64_t(p.gamma0)).v[i];
+    vec4 gv1 = XV4(uint64_t(p.gamma1)).v[i];
+    XV4(uint64_t(p.o0)).v[i] = x * inv0 * gv0;
+    XV4(uint64_t(p.o1)).v[i] = y * inv1 * gv1;
+}

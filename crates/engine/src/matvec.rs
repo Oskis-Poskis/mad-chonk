@@ -127,6 +127,9 @@ pub fn default_lpr(ty: GgmlType, units: u32, rows: u32) -> u32 {
     let l = lanes_per_row(units);
     match ty {
         GgmlType::Q5_K => l.min(16),
+        // Q4_K units are 64 weights; K = 3072 has 48 units, where 32 lanes leave half a wave idle on
+        // the second unit step. Nano attn_k (3072 -> 9216) measured 1031 -> 906 us per step at 8 lanes.
+        GgmlType::Q4_K if !units.is_multiple_of(32) => l.min(8),
         GgmlType::Q8_0 if units >= 64 || rows >= 2048 => l.min(16),
         _ => l,
     }

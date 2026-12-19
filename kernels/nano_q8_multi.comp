@@ -1,0 +1,70 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Nano fused Q8_0 mat-vec over up to three 3072-wide tensors sharing one input, one token:
+// segment 0 = rows [0, b1), segment 1 = [b1, b2), segment 2 = [b2, total). Grid [total / 2, 1, 1],
+// 64 threads (2 rows per workgroup, 32 lanes per row), the same row split and unit order as the
+// generic Q8_0 mat-vec at K = 3072 (LPR 32, WG 64; row_bytes 3264, 48 units).
+#include "common.glsl"
+#include "wbuf.glsl"
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer X4 { vec4 v[]; };
+layout(local_size_x = 64) in;
+layout(push_constant, scalar) uniform P {
+    F32Buf x;
+    uint64_t w0;
+    uint64_t w1;
+    uint64_t w2;
+    F32Buf y0;
+    F32Buf y1;
+    F32Buf y2;
+    uint b1;
+    uint b2;
+} p;
+vec4 x4(uint i) { return X4(p.x).v[i]; }
+float unit_dot(uint64_t ra, uint u) {
+    W32 w = W32(ra + uint64_t(68u * u));
+    uint q[17];
+    [[unroll]] for (uint i = 0u; i < 17u; i++) q[i] = w.v[i];
+    float r = 0.0;
+    [[unroll]] for (uint b = 0u; b < 2u; b++) {
+        uint base = 34u * b;
+        float d = unpackHalf2x16(base == 0u ? q[0] : (q[8] >> 16)).x;
+        float s = 0.0;
+        [[unroll]] for (uint g = 0u; g < 8u; g++) {
+            vec4 wv;
+            [[unroll]] for (uint e = 0u; e < 4u; e++) {
+                uint byte = base + 2u + 4u * g + e;
+                wv[e] = float(bitfieldExtract(int(q[byte >> 2]), int(8u * (byte & 3u)), 8));
+            }
+            s += dot(wv, x4(16u * u + 8u * b + g));
+        }
+        r += d * s;
+    }
+    return r;
+}
+void main() {
+    uint lid = gl_LocalInvocationIndex;
+    uint lane = lid & 31u, sub = lid >> 5u;
+    uint row = gl_WorkGroupID.x * 2u + sub;
+    uint64_t w, y;
+    uint off;
+    if (row < p.b1) {
+        w = uint64_t(p.w0);
+        y = uint64_t(p.y0);
+        off = row;
+    } else if (row < p.b2) {
+        off = row - p.b1;
+        w = uint64_t(p.w1);
+        y = uint64_t(p.y1);
+    } else {
+        off = row - p.b2;
+        w = uint64_t(p.w2);
+        y = uint64_t(p.y2);
+    }
+    uint64_t ra = w + uint64_t(off) * 3264u;
+    float acc = 0.0;
+    for (uint u = lane; u < 48u; u += 32u) acc += unit_dot(ra, u);
+    for (uint o = 16u; o > 0u; o >>= 1u) acc += subgroupShuffleXor(acc, o);
+    if (lane == 0u) F32Buf(y + uint64_t(off) * 4u).v[0] = acc;
+}
