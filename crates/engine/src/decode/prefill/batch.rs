@@ -64,11 +64,14 @@ pub(super) struct Kernels {
     sort: [Kernel; 3],
     gate_up: Kernel,
     down: Kernel,
+    /// Expert GEMMs by weight type, with ITEM_FIRST (row tiles of an item together: a batch's pair
+    /// tiles do not fit in cache as a whole).
+    exp: Vec<(GgmlType, Kernel)>,
     gather: Kernel,
     combine: Kernel,
 }
 impl Kernels {
-    pub(super) fn new(gpu: &Gpu) -> Result<Kernels> {
+    pub(super) fn new(gpu: &Gpu, expert: u32, ahead: u32, wahead: u32) -> Result<Kernels> {
         let sort = |stage| {
             let spv = kernels::PF_MOE_SORT_BATCH;
             gpu.kernel("pf_moe_sort_batch", spv, 32, &[stage])
@@ -76,17 +79,35 @@ impl Kernels {
         // the types `model::verify` admits; tiles one k-step ahead, row tiles of an item together
         let gate_up = kernels::GEMM_EXPGU_IQ4_XS;
         let down = kernels::GEMM_EXP_Q4_K;
+        let mut exp = Vec::new();
+        for (ty, name, spv) in [
+            (GgmlType::IQ4_XS, "gemm_exp_iq4_xs", kernels::GEMM_EXP_IQ4_XS),
+            (GgmlType::Q4_K, "gemm_exp_q4_k", kernels::GEMM_EXP_Q4_K),
+            (GgmlType::Q5_K, "gemm_exp_q5_k", kernels::GEMM_EXP_Q5_K),
+            (GgmlType::IQ3_S, "gemm_exp_iq3_s", kernels::GEMM_EXP_IQ3_S),
+            (GgmlType::IQ3_XXS, "gemm_exp_iq3_xxs", kernels::GEMM_EXP_IQ3_XXS),
+            (GgmlType::IQ2_S, "gemm_exp_iq2_s", kernels::GEMM_EXP_IQ2_S),
+            (GgmlType::IQ2_XS, "gemm_exp_iq2_xs", kernels::GEMM_EXP_IQ2_XS),
+            (GgmlType::IQ2_XXS, "gemm_exp_iq2_xxs", kernels::GEMM_EXP_IQ2_XXS),
+            (GgmlType::IQ1_M, "gemm_exp_iq1_m", kernels::GEMM_EXP_IQ1_M),
+        ] {
+            exp.push((ty, gpu.kernel(name, spv, 32, &[expert, ahead, wahead, 1])?));
+        }
         Ok(Kernels {
             sort: [sort(0)?, sort(1)?, sort(2)?],
             gate_up: gpu.kernel("gemm_expgu_iq4_xs", gate_up, 32, &[256, 1])?,
             down: gpu.kernel("gemm_exp_q4_k", down, 32, &[0, 1, 0, 1])?,
+            exp,
             gather: gpu.kernel("pf_moe_gather16", kernels::PF_MOE_GATHER16, 32, &[])?,
             combine: gpu.kernel("pf_moe_combine", kernels::PF_MOE_COMBINE, 32, &[])?,
         })
     }
     pub(super) fn each(self) -> impl Iterator<Item = Kernel> {
         let rest = [self.gate_up, self.down, self.gather, self.combine];
-        self.sort.into_iter().chain(rest)
+        self.sort
+            .into_iter()
+            .chain(rest)
+            .chain(self.exp.into_iter().map(|e| e.1))
     }
 }
 
@@ -342,7 +363,7 @@ impl<'g> Decoder<'g> {
         r.barrier();
         // gate + up + SwiGLU in one kernel when both are IQ4_XS with the same stride (TODO F13),
         // else the two products of their own type and the pack, as one chunk does
-        let exp_kernel = |ty: GgmlType| pf.exp.iter().find(|e| e.0 == ty).map(|e| &e.1);
+        let exp_kernel = |ty: GgmlType| k.exp.iter().find(|e| e.0 == ty).map(|e| &e.1);
         let fused = w.gate.ty == GgmlType::IQ4_XS
             && w.up.ty == GgmlType::IQ4_XS
             && w.gate.stride == w.up.stride
@@ -361,7 +382,7 @@ impl<'g> Decoder<'g> {
             let mut exp = |k: &Kernel, m: &crate::moe::Mat, c: u64| {
                 r.dispatch(
                     k,
-                    [items, FF / 64, 1],
+                    [FF / 64, items, 1],
                     &ExpArgs {
                         w: m.addr,
                         w_stride: m.stride,

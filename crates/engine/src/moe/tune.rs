@@ -112,6 +112,9 @@ fn route_bits() {
                 logits: input.addr,
                 ids: output.addr,
                 wts: output.addr + len / 2,
+                w_sg: 0,
+                x: 0,
+                sgate: 0,
             },
         );
         r.barrier_host();

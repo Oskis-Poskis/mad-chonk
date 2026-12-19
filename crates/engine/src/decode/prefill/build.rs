@@ -440,7 +440,7 @@ impl Prefill {
             img_on: false,
             stage_on: !std::env::var("PF_STAGE").is_ok_and(|v| v == "0"),
             batch: (pf_batch() > pf_max())
-                .then(|| batch::Kernels::new(gpu))
+                .then(|| batch::Kernels::new(gpu, expert, exp_ahead, exp_wahead))
                 .transpose()?,
             ring_end: None,
         })

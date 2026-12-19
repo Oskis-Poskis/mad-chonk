@@ -8,6 +8,7 @@ pub struct GdnKernels {
     pub(crate) norm: Kernel,
     pub(crate) conv_win: Kernel,
     pub(crate) delta_win: Kernel,
+    pub(crate) delta_fast: bool,
     #[cfg(feature = "kernel-tuning")]
     trials: Vec<(String, Kernel, u32)>,
     #[cfg(feature = "kernel-tuning")]
@@ -16,6 +17,7 @@ pub struct GdnKernels {
 
 impl GdnKernels {
     pub fn new(gpu: &Gpu) -> Result<GdnKernels> {
+        let delta_fast = std::env::var("AMD_ENGINE_GDN_FAST").as_deref() == Ok("1");
         let kernels = GdnKernels {
             #[cfg(feature = "kernel-tuning")]
             trials: Vec::new(),
@@ -25,7 +27,12 @@ impl GdnKernels {
             delta: gpu.kernel("gdn_delta", kernels::GDN_DELTA, 32, &[])?,
             norm: gpu.kernel("gdn_gnorm", kernels::GDN_GNORM, 32, &[])?,
             conv_win: gpu.kernel("gdn_conv_win", kernels::GDN_CONV_WIN, 32, &[])?,
-            delta_win: gpu.kernel("gdn_delta_win", kernels::GDN_DELTA_WIN, 32, &[])?,
+            delta_win: if delta_fast {
+                gpu.kernel("gdn_delta_win_fast", kernels::GDN_DELTA_WIN_FAST, 32, &[])?
+            } else {
+                gpu.kernel("gdn_delta_win", kernels::GDN_DELTA_WIN, 32, &[])?
+            },
+            delta_fast,
         };
         #[cfg(feature = "kernel-tuning")]
         let kernels = {
@@ -62,7 +69,7 @@ impl GdnKernels {
             let (_, kernel, groups) = &self.trials[i];
             return (kernel, [*groups, 32, 1]);
         }
-        (&self.delta_win, [4, 32, 1])
+        (&self.delta_win, [if self.delta_fast { 8 } else { 4 }, 32, 1])
     }
 
     /// Records one GDN layer for one token: reads `x` [2048], advances the state block at `state`,

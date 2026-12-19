@@ -86,6 +86,9 @@ impl<'g> Decoder<'g> {
                 logits: s.logits,
                 ids: s.ids,
                 wts: s.wts,
+                w_sg: 0,
+                x: 0,
+                sgate: 0,
             },
         );
         self.pf_swiglu(r, s.sg, s.su, s.sh, n * FF);

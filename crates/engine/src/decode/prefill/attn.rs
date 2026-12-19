@@ -22,7 +22,6 @@ impl<'g> Decoder<'g> {
         let (s, bytes) = attn_s(a.fam, pf_max() as u64, self.ctx);
         assert!(bytes <= a.fam_bytes);
         let g = &pf.gemm;
-        let blocks = crate::attn::score_stride(cache.ctx);
         // decoded weights, back to back
         let mut wb = Bump(a.wbig);
         let mats = [
@@ -174,7 +173,7 @@ impl<'g> Decoder<'g> {
     ) {
         let cols = ATT_ROUND.min(nr - b * ATT_ROUND);
         let c0 = (b * ATT_ROUND) as u64;
-        let rstep = pf.pstep.addr + PS_ROUND + 16 * b as u64;
+        let rstep = pf.a.rounds + 16 * b as u64;
         let blocks = crate::attn::score_stride(cache.ctx);
         // complete blocks at the round's last position
         let nv = (pos0 + b * ATT_ROUND + cols) / 4;
