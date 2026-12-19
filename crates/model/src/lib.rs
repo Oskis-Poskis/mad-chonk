@@ -18,6 +18,7 @@ mod config;
 pub use config::*;
 pub mod looped;
 pub mod draft;
+pub mod nano;
 mod load;
 pub mod verify;
 

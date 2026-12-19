@@ -1,0 +1,63 @@
+# 06 — Mistral 5 Nano (NemoChonk 95B-A7B) port plan (branch `nano-20261219`)
+
+Written 2026-12-19 from the GGUF headers (GSQ-RCO IQ2_XXS, unsloth MTP Q8_0) and llama.cpp master
+`src/models/nemochonk.cpp` (commit 80ca635e1 + 3ea58b123, MIT).
+
+## Model facts (GGUF arch `nemochonk`)
+
+| Field | Value |
+| --- | --- |
+| blocks | 40 trunk (+ block 40 = MTP, separate GGUF) |
+| n_embd | 3072 |
+| vocab | 262,144 (tekken BPE; bos 1, eos 2, pad 11) |
+| context | 1,048,576 |
+| attention layers | 3, 7, 12, 17, 22, 27, 32, 36 (8) — 16 q heads, **1 KV head**, head_dim 256, **NoPE** (no rope in llama.cpp's graph) |
+| sparse indexer | 4 heads × 128, LayerNorm (eps 1e-6) with bias, top-k 2048 **tokens**, lightning indexer `Σ_h w_h · relu(q_h · k)` |
+| GDN layers | the other 32: groups 24, state 128, dt_rank 24, inner 1536 (per-head v = 64), conv 4, **householder r = 3** |
+| FFN layers | MoE on 28 layers (512 experts, top-10, pub=4096, latent 768, relu² experts, shared expert 4096, routed RMSNorm 768, expert scale 3.16, bias in **score** space, sigmoid gating) |
+| dense FFN layers | 0, 1, 38, 39 (ff 12288, relu²) |
+| no-FFN layers | 2, 6, 11, 16, 21, 26, 31, 35 |
+| hyper-connections | **3 streams**: read [3], write [3], mix [3×3]; MoE layers have a second read `hc_moe_read` with `ffn_pre_exp_norm` |
+| PLE/engram | none |
+| MTP | separate GGUF block 40: attention + MoE + nextn.{eh_proj [6144→3072], enorm, hnorm, shared_head_norm}; unsloth Q8_0 file has MXFP4 experts, BF16 one is plain |
+
+GGUF tensors (GSQ-RCO IQ2_XXS): dense Q5_K/Q6_K/Q8_0/F16/F32, experts IQ2_XXS/IQ2_XS/IQ3_XXS.
+All types are already in `quant` (IQ1_S, needed only by the unsloth UD quant, is not).
+
+## Forward (llama.cpp `nemochonk.cpp`)
+
+- streams[3][3072] = repeat(embed)
+- per layer: `cur = rmsnorm(read(hc_attn_read, streams), attn_norm)` → mixer → `streams = mix·streams + write ⊗ cur`
+  - GDN: conv1d+silu over 16,896 channels [q 3072 | k 9216 (r groups of h·d) | v 4608 (r groups of h·v)]; L2-norm q/k pieces;
+    `g = softplus(alpha + dt_bias)·a`; beta = sigmoid; 3-step householder delta-net (`ggml_gated_delta_net_ext`, q left-padded,
+    g repeated, read last step); `· silu(gate)`; RMSNorm per head on v=64 · ssm_norm; `wo`.
+  - attention: q,k,v projections (no rope, no qk norm) + indexer mask; `wo`.
+  - FFN (if `ffn_norm`): `cur = rmsnorm(read(hc_ffn_read, streams), ffn_norm)`; MoE layers also
+    `shortcut = rmsnorm(read(hc_moe_read, streams), ffn_pre_exp_norm)`.
+    - MoE: logits = gate_inp·shortcut (512); latent = latent_down·shortcut (768); experts(relu², up/down, top-10 of 512,
+      bias in score space, weights norm, ×3.16, sigmoid); latent = rmsnorm(latent, routed_norm); out = shared(relu², up/down, 4096) + latent_up·latent
+    - dense: relu²(up(x)) → down.
+    - `streams = mix·streams + write ⊗ cur`
+- final: `x = rmsnorm(read(hc_head_read, streams), output_norm)`; logits = output·x.
+- MTP: `x = eh_proj·[rmsnorm(e, enorm) | rmsnorm(h, hnorm)]`; `res = x + attn(rmsnorm(x, attn_norm))`;
+  `cur = res + moe(rmsnorm(res, ffn_norm), rmsnorm(x, ffn_pre_exp_norm))`; hidden = rmsnorm(cur, shared_head_norm); logits = output·hidden.
+
+## Memory (GSQ-RCO IQ2_XXS = 26.25 GiB)
+
+dense+shared+head 3.57 GiB + 28 MoE layers × 0.81 GiB experts. 24.9 (UD) / 26.25 (GSQ) > 22 GiB budget:
+the `load_experts` host-streaming path must carry ~4–6 layers' experts (or build a smaller quant later).
+
+## Phases
+
+- **N1 model layer** (this branch): `model::nano` — `NanoConfig`, `NanoWeights`, `NanoLayer`, `NanoMtp` views + tests.
+- **N2 CPU reference** (`crates/reference/src/nano.rs`) validated against llama.cpp CPU logits (tensor-dump built against
+  llama.cpp-master CPU build). First correct output = milestone.
+- **N3 GPU decode**: reuse `matvec`/`gemm` skeletons for all projections; new structural kernels for HC×3, GDN r=3
+  (groups 24, v 64), sparse attention (16:1, top-2048 token indexer), MoE 512/top-10 latent, dense relu², RMSNorm.
+  Then prefill, MTP draft (separate GGUF; MXFP4 or BF16), tekken tokenizer + Mistral-v15 template, server route, host-expert placement.
+- **N4 tuning**: spec window/verify, DFlash2 not applicable (no NemoChonk drafter built into crimson).
+
+## Reused from crimson
+
+`gpu` (Vulkan layer, kernel registry), `quant`, `gguf`, `engine::matvec` + `engine::gemm` (shape-generic),
+`engine::sample`, `server` framework, `template` (minijinja).
