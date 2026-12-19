@@ -238,3 +238,28 @@ pub(super) const STRIDES: [u32; 33] = [
     E,
     E,
 ];
+
+impl super::NanoPrefill<'_> {
+    /// Destroys the prefill pipelines and buffers ([`NanoDecoder::destroy`]).
+    pub(crate) fn destroy(self, gpu: &Gpu) {
+        self.gemm.destroy(gpu);
+        gpu.free(self.arena.buffer);
+        gpu.free(self.emb);
+        gpu.free(self.pos);
+        for k in [
+            self.embed_b,
+            self.hc_read_b,
+            self.hc_write_b,
+            self.rmsnorm_b,
+            self.route_b,
+            self.combine_pf,
+            self.sort,
+            self.gather,
+        ] {
+            gpu.destroy_kernel(k);
+        }
+        for (_, k) in self.exp {
+            gpu.destroy_kernel(k);
+        }
+    }
+}

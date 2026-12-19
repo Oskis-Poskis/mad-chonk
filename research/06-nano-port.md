@@ -92,5 +92,12 @@ the `load_experts` host-streaming path must carry ~4–6 layers' experts (or bui
   rewriting (`reasoning_content` -> thinking block), efforts low/high/max (off/none = default high, xhigh
   rejected), tools/tool results/`[IMG]`/prefix/json_schema; `tests/nemochonk.rs` unit-tested (not yet
   compared against a live llama-server `/apply-template`).
-- TODO: server route, host-expert placement + ngram prefetch oracle, spec decode loop wiring (MTP drafts +
-  trunk verify), Nano output marker parsing (`[THINK]`/`[TOOL_CALLS]...`).
+- N3/N8 Nano server (new crate `crates/nano-server`, binary `amd-engine-nano-server`; Qwen4 server untouched):
+  `--model`/`NANO_MODEL`, `--ctx`, `--host-expert-layers`, `--preload`, `--idle-unload`, sampling defaults;
+  `/v1/chat/completions` (stream + non-stream, `reasoning_content`, tool calls), `/v1/models`, `/health`,
+  `/tokenize`, `/detokenize`, `/apply-template`, `/slots`, `/metrics`; worker thread with lazy load/unload,
+  `NanoDecoder::reset()/destroy()`, chunked prefill + decode steps with the GPU sampler (mt19937/penalties),
+  Nano marker parser (`[THINK]`/`[/THINK]`/`[TOOL_CALLS]NAME[ARGS]{json}`). CPU tests pass (10);
+  **not yet smoke-tested as a server** (needs the card / user go-ahead).
+- TODO: host-expert placement + ngram prefetch oracle, spec decode loop wiring (MTP drafts + trunk verify;
+  `--mtp` accepted but ignored), compare rendered prompts against live llama-server `/apply-template`.

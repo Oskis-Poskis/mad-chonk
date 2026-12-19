@@ -751,6 +751,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "nano-server"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "engine",
+ "futures-util",
+ "gpu",
+ "model",
+ "serde_json",
+ "server",
+ "template",
+ "tokenizer",
+ "tokio",
+]
+
+[[package]]
 name = "num-conv"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

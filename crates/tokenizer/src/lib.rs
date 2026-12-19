@@ -189,8 +189,14 @@ impl Tokenizer {
     /// Tokenize `text`. With `parse_special`, occurrences of control-token texts become those tokens,
     /// and the model's BOS is prepended when it has `add_bos_token` (llama.cpp's `append_bos`).
     pub fn encode(&self, text: &str, parse_special: bool) -> Vec<u32> {
+        self.encode_ex(text, parse_special, parse_special)
+    }
+
+    /// [`Tokenizer::encode`] with an explicit `add_bos` (llama.cpp's `add_special`): a rendered chat
+    /// prompt already starts with the BOS token text, so it is tokenized with `add_bos = false`.
+    pub fn encode_ex(&self, text: &str, parse_special: bool, add_bos: bool) -> Vec<u32> {
         let mut out = Vec::new();
-        if parse_special {
+        if add_bos {
             out.extend(self.bos);
         }
         // fragments: Ok(text slice) or Err(special id)

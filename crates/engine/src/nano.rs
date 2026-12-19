@@ -287,6 +287,33 @@ pub struct NanoKernels {
 }
 
 impl NanoKernels {
+    /// Destroys every pipeline ([`NanoDecoder::destroy`]).
+    pub fn destroy(self, gpu: &Gpu) {
+        self.mv.destroy(gpu);
+        self.smp.destroy(gpu);
+        for k in [
+            self.embed,
+            self.hc_read,
+            self.hc_write,
+            self.gdn_conv,
+            self.gdn_prep,
+            self.gdn_delta,
+            self.gdn_norm,
+            self.moe_route,
+            self.relu2,
+            self.moe_combine,
+            self.rmsnorm,
+            self.add,
+            self.attn_prep,
+            self.attn_score,
+            self.attn_topk,
+            self.attn_sparse,
+            self.attn_combine,
+        ] {
+            gpu.destroy_kernel(k);
+        }
+    }
+
     pub fn new(gpu: &Gpu) -> Result<NanoKernels> {
         Ok(NanoKernels {
             mv: MatVec::new(gpu)?,
@@ -1406,6 +1433,35 @@ impl<'g> NanoDecoder<'g> {
             self.step.addr + STEP_OUT,
             true,
         );
+    }
+
+    /// Zeroes the GDN state and conv rings (a fresh sequence starts at position 0; the attention
+    /// caches are overwritten as the new sequence is written).
+    pub fn reset(&mut self) -> Result<()> {
+        self.cmd = None;
+        let mut r = self.gpu.record(false)?;
+        r.fill(&self.states.buffer, 0, self.states.buffer.size, 0);
+        r.barrier();
+        let cmd = r.finish()?;
+        self.gpu.run(&cmd)?;
+        Ok(())
+    }
+
+    /// Frees the Nano buffers and kernels; the weights are freed separately (`DeviceWeights::free`).
+    pub fn destroy(mut self) {
+        let g = self.gpu;
+        self.cmd = None;
+        if let Some(p) = self.pre.take() {
+            p.destroy(g);
+        }
+        self.k.destroy(g);
+        g.free(self.scratch.buffer);
+        g.free(self.states.buffer);
+        for b in self.caches.drain(..) {
+            g.free(b);
+        }
+        g.free(self.logits_buf);
+        g.free(self.step);
     }
 
     /// Chunked prefill of `embs` (`n * 3072` f32 row-major token embeddings) at positions
