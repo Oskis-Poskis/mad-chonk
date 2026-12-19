@@ -170,8 +170,8 @@ fn greedy_vs_reference_long() {
     let mut s = 0x9E37_79B9_7F4A_7C15u64;
     for _ in 0..n_prompt {
         s = s
-            .wrapping_mul(6364_1362_2384_6793_005)
-            .wrapping_add(1442_6950_4088_8963_407);
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
         seq.push((s >> 33) as u32 % 260_000 + 100);
     }
 
@@ -187,6 +187,11 @@ fn greedy_vs_reference_long() {
         seq.push(o.token);
     }
 
+    // Oracle: the first 2048 tokens in one call (n_kv = 2048 <= IDX_TOP, so every query takes the
+    // full-causal path — identical to the GPU's incremental decode up to here), then the rest in a
+    // second call: its first query has pos = 2048, n_kv = 2049 > IDX_TOP, so it takes the selection
+    // path. A single batched call over the whole prompt would be wrong: its early queries see
+    // n_kv = 2050 and their -inf future-token scores tie-break into the top 2048.
     let r = NanoReference::new(
         &w,
         NanoOpts {
@@ -194,9 +199,14 @@ fn greedy_vs_reference_long() {
             kv_f16: true,
         },
     );
+    let mut st = NanoState::new(&w);
+    let t_pre = 2048;
+    let t_all = n_prompt + n_gen - 1;
+    assert!(t_all > t_pre);
+    r.forward(&mut st, &seq[..t_pre], NanoLogits::None, &mut Trace::off());
     let out = r.forward(
-        &mut NanoState::new(&w),
-        &seq[..n_prompt + n_gen - 1],
+        &mut st,
+        &seq[t_pre..t_all],
         NanoLogits::Last,
         &mut Trace::off(),
     );

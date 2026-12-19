@@ -80,9 +80,9 @@ void main() {
         ne += key == prefix ? 1u : 0u;
         ng += key > prefix ? 1u : 0u;
     }
-    uint pk = scan_excl(ne | (ng << 16u));
-    uint er = pk & 0xFFFFu;
-    uint off = (pk >> 16u) + min(er, remain);
+    uint er = scan_excl(ne);
+    uint take_eq = er < remain ? min(ne, remain - er) : 0u;
+    uint off = scan_excl(ng + take_eq);
     uint e = er;
     for (uint j = 0u; j < n; j++) {
         uint key = fkey(p.score.v[b0 + j]);

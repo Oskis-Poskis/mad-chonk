@@ -1427,3 +1427,103 @@ impl<'g> NanoDecoder<'g> {
         Ok((out, t))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `nano_attn_topk` against a CPU sort on synthetic scores: nkv <= k (full causal path) and
+    /// nkv > k (radix select, incl. negative scores and ties). No model file is read.
+    /// `cargo test -p engine --release --lib nano::tests::topk_select -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs the GPU"]
+    fn topk_select() {
+        let g = Gpu::new().unwrap();
+        let k = NanoKernels::new(&g).unwrap();
+        let nkv_max = 8192usize;
+        let mut ar = g.arena(Heap::Device, 1 << 20).unwrap();
+        let step = ar.alloc(256).unwrap().addr;
+        let score = ar.alloc(nkv_max as u64 * 4).unwrap().addr;
+        let sel = ar.alloc((IDX_TOP as usize * 4 + 256) as u64).unwrap().addr;
+        let nsel = ar.alloc(256).unwrap().addr;
+        let base = ar.buffer.addr;
+        let mut st = Staging::new(&g, 1 << 20).unwrap();
+
+        let mut seed = 0x1234_5678u32;
+        let mut rnd = move || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let mut cases: Vec<(String, Vec<f32>)> = vec![];
+        for &n in &[2048usize, 2049, 2050, 2051, 4096, 8192] {
+            cases.push((
+                format!("random-{n}"),
+                (0..n).map(|_| (rnd() - 0.5) * 2.0).collect(),
+            ));
+        }
+        cases.push((
+            "all-equal-5000".into(),
+            (0..5000).map(|_| 0.25f32).collect(),
+        ));
+        cases.push((
+            "ties-3000".into(),
+            (0..3000)
+                .map(|i| if i % 7 == 0 { -0.5 } else { rnd() - 0.5 })
+                .collect(),
+        ));
+        cases.push((
+            "bimodal-6000".into(),
+            (0..6000)
+                .map(|i| {
+                    if i % 1000 == 0 {
+                        5.0
+                    } else {
+                        -1.0 - (i % 13) as f32
+                    }
+                })
+                .collect(),
+        ));
+
+        for (name, sc) in &cases {
+            let n = sc.len();
+            assert!(n <= nkv_max);
+            let bytes: Vec<u8> = sc.iter().flat_map(|v| v.to_le_bytes()).collect();
+            st.upload(&g, &ar.buffer, score - base, &bytes).unwrap();
+            st.upload(&g, &ar.buffer, step - base, &((n as u32 - 1).to_le_bytes()))
+                .unwrap();
+            st.flush(&g).unwrap();
+            let mut r = g.record(false).unwrap();
+            r.dispatch(
+                &k.attn_topk,
+                [1, 1, 1],
+                &AttnTopkArgs {
+                    step,
+                    score,
+                    sel,
+                    nsel,
+                    k: IDX_TOP,
+                },
+            );
+            let cmd = r.finish().unwrap();
+            g.run(&cmd).unwrap();
+
+            let mut ns = [0u8; 4];
+            g.download(&ar.buffer, nsel - base, &mut ns).unwrap();
+            let got_n = u32::from_le_bytes(ns) as usize;
+            let mut sb = vec![0u8; got_n.max(1) * 4];
+            g.download(&ar.buffer, sel - base, &mut sb).unwrap();
+            let got: Vec<u32> = sb
+                .chunks_exact(4)
+                .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+                .collect();
+            let want_n = n.min(IDX_TOP as usize);
+            let mut idx: Vec<usize> = (0..n).collect();
+            idx.sort_by(|&a, &b| sc[b].total_cmp(&sc[a]).then(a.cmp(&b)));
+            let mut want: Vec<u32> = idx[..want_n].iter().map(|&i| i as u32).collect();
+            want.sort_unstable();
+            assert_eq!(got_n, want_n, "{name}: nsel");
+            assert_eq!(&got[..want_n], &want[..], "{name}: selection");
+            println!("topk {name}: nkv {n} ok ({want_n} selected)");
+        }
+    }
+}
