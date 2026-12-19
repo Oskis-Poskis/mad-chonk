@@ -66,7 +66,11 @@ pub struct Shapes {
     pub narrow_cols: u32,
     /// `AMD_ENGINE_MVR_IQ_FAST=1` (opt-in, default off): W16 wide loads + branchless sign-XOR + AHEAD=2 + tuned rpg for SC117 mvr_iq*.
     pub mvr_iq_fast: bool,
-    pub mvr_iq_rpg: [u32; 2],
+    /// `AMD_ENGINE_MVR_IQ_NANO=0` (default on): the same fast rows kernels for the Nano expert shapes
+    /// (K = 768 up, K = 4096 down).
+    pub mvr_iq_nano: bool,
+    /// Rows per workgroup of the fast IQ rows kernels: K 2048, K 512, K 768, K 4096.
+    pub mvr_iq_rpg: [u32; 4],
     /// `AMD_ENGINE_MVD_Q6_K` (`1` | `2048` | `4096`, default off): rows-walking wide-load Q6_K kernel.
     pub mvd_q6_k: (bool, bool),
     pub mvd6_rpg: u32,
@@ -209,7 +213,8 @@ impl Shapes {
         narrow: NARROW,
         narrow_cols: 4,
         mvr_iq_fast: false,
-        mvr_iq_rpg: [32, 128],
+        mvr_iq_nano: true,
+        mvr_iq_rpg: [32, 128, 32, 32],
         mvd_q6_k: (false, false),
         mvd6_rpg: 16,
         mvd_q4_k: (false, false),
@@ -271,9 +276,12 @@ impl Shapes {
                     },
                 ),
                 mvr_iq_fast: std::env::var("AMD_ENGINE_MVR_IQ_FAST").as_deref() == Ok("1"),
+                mvr_iq_nano: std::env::var("AMD_ENGINE_MVR_IQ_NANO").as_deref() != Ok("0"),
                 mvr_iq_rpg: [
                     env_u32("MVR_IQ_RPG_2048").unwrap_or(d.mvr_iq_rpg[0]),
                     env_u32("MVR_IQ_RPG_512").unwrap_or(d.mvr_iq_rpg[1]),
+                    env_u32("MVR_IQ_RPG_768").unwrap_or(d.mvr_iq_rpg[2]),
+                    env_u32("MVR_IQ_RPG_4096").unwrap_or(d.mvr_iq_rpg[3]),
                 ],
                 mvd_q6_k: match std::env::var("AMD_ENGINE_MVD_Q6_K").as_deref() {
                     Ok("1") | Ok("both") => (true, true),
@@ -451,6 +459,30 @@ impl Shapes {
                 kernels::MVR_IQ2_XXS_512_FAST,
                 self.mvr_iq_rpg[1],
                 3,
+            )),
+            (GgmlType::IQ2_XXS, 768) if rows >= 64 && !self.dedup && self.mvr_iq_nano => Some((
+                "mvr_iq2_xxs_768_fast",
+                kernels::MVR_IQ2_XXS_768_FAST,
+                self.mvr_iq_rpg[2],
+                4,
+            )),
+            (GgmlType::IQ2_XS, 768) if rows >= 64 && !self.dedup && self.mvr_iq_nano => Some((
+                "mvr_iq2_xs_768_fast",
+                kernels::MVR_IQ2_XS_768_FAST,
+                self.mvr_iq_rpg[2],
+                5,
+            )),
+            (GgmlType::IQ3_XXS, 768) if rows >= 64 && !self.dedup && self.mvr_iq_nano => Some((
+                "mvr_iq3_xxs_768_fast",
+                kernels::MVR_IQ3_XXS_768_FAST,
+                self.mvr_iq_rpg[2],
+                6,
+            )),
+            (GgmlType::IQ2_XXS, 4096) if rows >= 64 && !self.dedup && self.mvr_iq_nano => Some((
+                "mvr_iq2_xxs_4096_fast",
+                kernels::MVR_IQ2_XXS_4096_FAST,
+                self.mvr_iq_rpg[3].min(64),
+                7,
             )),
             (GgmlType::IQ3_S, 2048) if rows >= 64 && !self.dedup => Some((
                 "mvr_iq3_s_2048",
