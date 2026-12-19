@@ -303,6 +303,13 @@ pub(super) fn exp_kernels(gpu: &Gpu) -> Result<(Vec<(GgmlType, Kernel)>, Vec<(Gg
             "gemm_exp_r2p_iq2_xxs",
             kernels::GEMM_EXP_R2P_IQ2_XXS,
         ),
+        (
+            GgmlType::IQ1_S,
+            "gemm_exp_iq1_s",
+            kernels::GEMM_EXP_IQ1_S,
+            "gemm_exp_r2p_iq1_s",
+            kernels::GEMM_EXP_R2P_IQ1_S,
+        ),
     ] {
         up.push((ty, gpu.kernel(r2p, r2p_spv, 32, &[4])?));
         down.push((ty, gpu.kernel(name, spv, 32, &[0, 4, 0])?));

@@ -34,6 +34,7 @@ pub(super) struct NanoPrefill<'g> {
     embed_b: Kernel,
     hc_read_b: Kernel,
     hc_write_b: Kernel,
+    hc_write_b_f32: Kernel,
     rmsnorm_b: Kernel,
     route_b: Kernel,
     combine_pf: Kernel,
@@ -79,6 +80,7 @@ impl<'g> NanoPrefill<'g> {
             embed_b: gpu.kernel("nano_embed_b", kernels::NANO_EMBED_B, 32, &[])?,
             hc_read_b: gpu.kernel("nano_hc_read_b", kernels::NANO_HC_READ_B, 32, &[])?,
             hc_write_b: gpu.kernel("nano_hc_write_b", kernels::NANO_HC_WRITE_B, 32, &[])?,
+            hc_write_b_f32: gpu.kernel("nano_hc_write_b", kernels::NANO_HC_WRITE_B, 32, &[1])?,
             rmsnorm_b: gpu.kernel("nano_rmsnorm_b", kernels::NANO_RMSNORM_B, 32, &[])?,
             route_b: gpu.kernel("nano_moe_route_b", kernels::NANO_MOE_ROUTE_B, 32, &[])?,
             combine_pf: gpu.kernel("nano_moe_combine_pf", kernels::NANO_MOE_COMBINE_PF, 32, &[])?,
@@ -198,8 +200,13 @@ impl<'g> NanoPrefill<'g> {
     }
 
     fn hc_write_b(&self, r: &mut Recorder<'_>, hc: NanoHcW, update: u64, n: u32, s_upd: u32) {
+        let kernel = if hc.mix_f32 {
+            &self.hc_write_b_f32
+        } else {
+            &self.hc_write_b
+        };
         r.dispatch(
-            &self.hc_write_b,
+            kernel,
             [HC, n * 12, 1],
             &HcWriteBArgs {
                 res: self.b.res,

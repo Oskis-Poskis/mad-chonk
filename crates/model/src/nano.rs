@@ -11,7 +11,7 @@
 //!
 //! Tensor layout notes:
 //! - `hc_{attn,ffn}_{read,write}.weight` are vectors of `hc` (3); `hc_{attn,ffn}_mix.weight` is
-//!   `[hc][hc]` row-major (F16; row `r` = weights of output stream `r` over input streams).
+//!   `[hc][hc]` row-major (F16 or F32; row `r` = weights of output stream `r` over input streams).
 //! - GDN tensors are separate (not fused): `attn_q` [h·d → 3072], `attn_k` [h·d·r → 9216],
 //!   `attn_v` [h·v·r → 4608], `attn_gate` [h·v → 1536], `attn_output` (the `wo`), `ssm_conv1d` [4, 16896],
 //!   `ssm_alpha` [24], `ssm_beta` [72], `ssm_a` [24], `ssm_dt.bias` [24], `ssm_norm` [1536].
@@ -256,7 +256,7 @@ impl NanoConfig {
 pub struct NanoHc {
     pub read: View,  // [3] F32
     pub write: View, // [3] F32
-    pub mix: View,   // [3, 3] F16
+    pub mix: View,   // [3, 3] F16 or F32
 }
 
 #[derive(Debug, Clone)]

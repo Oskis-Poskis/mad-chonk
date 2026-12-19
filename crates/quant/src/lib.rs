@@ -354,6 +354,33 @@ pub fn deq_iq2_xxs(b: &[u8], y: &mut [f32]) {
     }
 }
 
+/// IQ1_S block (50 B): f16 d, 32 B qs, 8 x u16 qh.
+pub fn deq_iq1_s(b: &[u8], y: &mut [f32]) {
+    use iq_tables::IQ1S_GRID;
+    const IQ1S_DELTA: f32 = 0.125;
+    for (blk, out) in b.chunks_exact(50).zip(y.chunks_exact_mut(QK_K)) {
+        let d = f16_to_f32(rd16(blk, 0));
+        let qs = &blk[2..34];
+        for ib in 0..8usize {
+            let qh = rd16(blk, 34 + 2 * ib);
+            let dl = d * (2 * ((qh >> 12) & 7) as i32 + 1) as f32;
+            let delta = if (qh & 0x8000) != 0 {
+                -IQ1S_DELTA
+            } else {
+                IQ1S_DELTA
+            };
+            let o = &mut out[32 * ib..32 * ib + 32];
+            for l in 0..4usize {
+                let gidx = qs[4 * ib + l] as usize | (((qh >> (3 * l)) & 7) as usize) << 8;
+                let g = IQ1S_GRID[gidx].to_le_bytes();
+                for k in 0..8usize {
+                    o[8 * l + k] = dl * (g[k] as i8 as f32 + delta);
+                }
+            }
+        }
+    }
+}
+
 /// IQ1_M block (56 B): 32 B qs, 16 B qh, 4 x u16 scales (top nibbles form f16 d).
 pub fn deq_iq1_m(b: &[u8], y: &mut [f32]) {
     use iq_tables::IQ1S_GRID;
@@ -431,6 +458,7 @@ pub fn dequantize(ty: GgmlType, b: &[u8], y: &mut [f32]) {
         GgmlType::IQ2_S => deq_iq2_s(b, y),
         GgmlType::IQ2_XS => deq_iq2_xs(b, y),
         GgmlType::IQ2_XXS => deq_iq2_xxs(b, y),
+        GgmlType::IQ1_S => deq_iq1_s(b, y),
         GgmlType::IQ1_M => deq_iq1_m(b, y),
         GgmlType::MXFP4 => deq_mxfp4(b, y),
         t => panic!("dequantize: type {t} is not used by this model"),

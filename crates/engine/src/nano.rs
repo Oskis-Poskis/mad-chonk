@@ -72,7 +72,8 @@ impl Mat {
 pub struct NanoHcW {
     pub read: u64,
     pub write: u64,
-    pub mix: u64, // f16 [3][3]
+    pub mix: u64, // f16 or f32 [3][3]
+    pub mix_f32: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -169,10 +170,14 @@ impl NanoWeightsW {
         let layers = (0..cfg.n_layer)
             .map(|il| {
                 let p = format!("blk.{il}.");
-                let hc = |which: &str| NanoHcW {
-                    read: addr(w, &format!("{p}hc_{which}_read.weight")),
-                    write: addr(w, &format!("{p}hc_{which}_write.weight")),
-                    mix: addr(w, &format!("{p}hc_{which}_mix.weight")),
+                let hc = |which: &str| {
+                    let mix = t(w, &format!("{p}hc_{which}_mix.weight"));
+                    NanoHcW {
+                        read: addr(w, &format!("{p}hc_{which}_read.weight")),
+                        write: addr(w, &format!("{p}hc_{which}_write.weight")),
+                        mix: mix.addr,
+                        mix_f32: mix.ty == GgmlType::F32,
+                    }
                 };
                 let mixer = if cfg.attn[il] {
                     NanoMixerW::Attn(NanoAttnW {
@@ -272,6 +277,7 @@ pub struct NanoKernels {
     pub embed: Kernel,
     pub hc_read: Kernel,
     pub hc_write: Kernel,
+    pub hc_write_f32: Kernel,
     pub gdn_conv: Kernel,
     pub gdn_prep: Kernel,
     pub gdn_delta: Kernel,
@@ -297,6 +303,7 @@ impl NanoKernels {
             self.embed,
             self.hc_read,
             self.hc_write,
+            self.hc_write_f32,
             self.gdn_conv,
             self.gdn_prep,
             self.gdn_delta,
@@ -323,6 +330,7 @@ impl NanoKernels {
             embed: gpu.kernel("nano_embed", kernels::NANO_EMBED, 32, &[])?,
             hc_read: gpu.kernel("nano_hc_read", kernels::NANO_HC_READ, 32, &[])?,
             hc_write: gpu.kernel("nano_hc_write", kernels::NANO_HC_WRITE, 32, &[])?,
+            hc_write_f32: gpu.kernel("nano_hc_write", kernels::NANO_HC_WRITE, 32, &[1])?,
             gdn_conv: gpu.kernel("nano_gdn_conv", kernels::NANO_GDN_CONV, 32, &[])?,
             gdn_prep: gpu.kernel("nano_gdn_prep", kernels::NANO_GDN_PREP, 32, &[])?,
             gdn_delta: gpu.kernel("nano_gdn_delta", kernels::NANO_GDN_DELTA, 32, &[])?,
@@ -993,8 +1001,13 @@ impl<'g> NanoDecoder<'g> {
     }
 
     fn hc_write(&self, r: &mut Recorder<'_>, hc: NanoHcW, update: u64) {
+        let kernel = if hc.mix_f32 {
+            &self.k.hc_write_f32
+        } else {
+            &self.k.hc_write
+        };
         r.dispatch(
-            &self.k.hc_write,
+            kernel,
             [HC, E / 256, 1],
             &HcWriteArgs {
                 res: self.res,

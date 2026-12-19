@@ -4,6 +4,7 @@
 #include "wbuf.glsl"
 
 #define IQ1S_GRID_OFFSET   0ul
+#define IQ1S_GRID_GPU_OFFSET 4096ul
 #define IQ2XXS_GRID_OFFSET 12288ul
 #define IQ2XS_GRID_OFFSET  14336ul
 #define IQ2S_GRID_OFFSET   18432ul

@@ -14,6 +14,19 @@ shared uvec2 iq_sign16_lds[16];
 
 void iq_init_lds(uint64_t lut, uint t) {
     W32 lsrc = W32(lut + IQ_LUT_OFF);
+#if IQ_KIND == 6
+    // IQ1_S: the GPU table holds 8 nibbles per grid entry, each value+1 in {0,1,2}; unpack them
+    // into two signed f16x4 LUT entries per grid entry.
+    for (uint g = t; g < IQ_LUT_WORDS / 2u; g += 256u) {
+        uint pk = lsrc.v[g];
+        vec2 h0 = vec2(float(int(pk & 15u) - 1), float(int((pk >> 8) & 15u) - 1));
+        vec2 h1 = vec2(float(int((pk >> 16) & 15u) - 1), float(int((pk >> 24) & 15u) - 1));
+        vec2 h2 = vec2(float(int((pk >> 4) & 15u) - 1), float(int((pk >> 12) & 15u) - 1));
+        vec2 h3 = vec2(float(int((pk >> 20) & 15u) - 1), float(int((pk >> 28) & 15u) - 1));
+        iq_lds[2u * g] = uvec2(packHalf2x16(h0), packHalf2x16(h1));
+        iq_lds[2u * g + 1u] = uvec2(packHalf2x16(h2), packHalf2x16(h3));
+    }
+#else
     for (uint i = t; i < IQ_LUT_WORDS; i += 256u) {
         uint g = lsrc.v[i];
         iq_lds[i] = uvec2(
@@ -21,6 +34,7 @@ void iq_init_lds(uint64_t lut, uint t) {
             packHalf2x16(vec2(float((g >> 16) & 255u), float(g >> 24)))
         );
     }
+#endif
     if (t < 16u) {
         iq_sign16_lds[t] = uvec2(
             ((t & 1u) << 15) | ((t & 2u) << 30),
@@ -269,6 +283,59 @@ void iq_eval_sub32_2(IqRaw r, uint is, vec4 x0[8], vec4 x1[8], out float v0, out
     }
     v0 = db * sm0;
     v1 = db * sm1;
+}
+#elif IQ_KIND == 6 // IQ1_S (50 B = 25 u16): f16 scale + qs/qh loads, signed grid LUT (shared 32 KB)
+struct IqRaw { uint d; uint q32; uint qh; };
+IqRaw iq_load_sub32(uint64_t addr, uint is) {
+    W16 w = W16(addr);
+    IqRaw r;
+    r.d   = uint(w.v[0]);
+    r.q32 = U32A2(addr + uint64_t(2u + 4u * is)).v[0];
+    r.qh  = uint(w.v[17u + is]);
+    return r;
+}
+float iq_eval_sub32(IqRaw r, uint is, vec4 xr[8]) {
+    float d = unpackHalf2x16(r.d).x;
+    uint qh = r.qh;
+    float dl = d * float(2u * ((qh >> 12) & 7u) + 1u);
+    float delta = (qh & 0x8000u) != 0u ? -0.125 : 0.125;
+    uint q32 = r.q32;
+    float sx = 0.0;
+    [[unroll]] for (uint m = 0u; m < 8u; m++) sx += xr[m].x + xr[m].y + xr[m].z + xr[m].w;
+    float sm = 0.0;
+    [[unroll]] for (uint l = 0u; l < 4u; l++) {
+        uint gidx = ((q32 >> (8u * l)) & 255u) | (((qh >> (3u * l)) & 7u) << 8);
+        uvec2 a = iq_lds[2u * gidx];
+        uvec2 b = iq_lds[2u * gidx + 1u];
+        vec4 w0 = vec4(unpackHalf2x16(a.x), unpackHalf2x16(a.y));
+        vec4 w1 = vec4(unpackHalf2x16(b.x), unpackHalf2x16(b.y));
+        sm += dot(w0, xr[2u * l]) + dot(w1, xr[2u * l + 1u]);
+    }
+    return dl * (sm + delta * sx);
+}
+void iq_eval_sub32_2(IqRaw r, uint is, vec4 x0[8], vec4 x1[8], out float v0, out float v1) {
+    float d = unpackHalf2x16(r.d).x;
+    uint qh = r.qh;
+    float dl = d * float(2u * ((qh >> 12) & 7u) + 1u);
+    float delta = (qh & 0x8000u) != 0u ? -0.125 : 0.125;
+    uint q32 = r.q32;
+    float sx0 = 0.0, sx1 = 0.0;
+    [[unroll]] for (uint m = 0u; m < 8u; m++) {
+        sx0 += x0[m].x + x0[m].y + x0[m].z + x0[m].w;
+        sx1 += x1[m].x + x1[m].y + x1[m].z + x1[m].w;
+    }
+    float sm0 = 0.0, sm1 = 0.0;
+    [[unroll]] for (uint l = 0u; l < 4u; l++) {
+        uint gidx = ((q32 >> (8u * l)) & 255u) | (((qh >> (3u * l)) & 7u) << 8);
+        uvec2 a = iq_lds[2u * gidx];
+        uvec2 b = iq_lds[2u * gidx + 1u];
+        vec4 w0 = vec4(unpackHalf2x16(a.x), unpackHalf2x16(a.y));
+        vec4 w1 = vec4(unpackHalf2x16(b.x), unpackHalf2x16(b.y));
+        sm0 += dot(w0, x0[2u * l]) + dot(w1, x0[2u * l + 1u]);
+        sm1 += dot(w0, x1[2u * l]) + dot(w1, x1[2u * l + 1u]);
+    }
+    v0 = dl * (sm0 + delta * sx0);
+    v1 = dl * (sm1 + delta * sx1);
 }
 #endif
 #endif

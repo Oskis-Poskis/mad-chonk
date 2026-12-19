@@ -22,7 +22,9 @@ Written 2026-12-19 from the GGUF headers (GSQ-RCO IQ2_XXS, unsloth MTP Q8_0) and
 | MTP | separate GGUF block 40: attention + MoE + nextn.{eh_proj [6144→3072], enorm, hnorm, shared_head_norm}; unsloth Q8_0 file has MXFP4 experts, BF16 one is plain |
 
 GGUF tensors (GSQ-RCO IQ2_XXS): dense Q5_K/Q6_K/Q8_0/F16/F32, experts IQ2_XXS/IQ2_XS/IQ3_XXS.
-All types are already in `quant` (IQ1_S, needed only by the unsloth UD quant, is not).
+The UD-IQ2_XXS quant (24.90 GiB, 1.35 GiB smaller) swaps some expert down stacks to IQ1_S/IQ2_S/IQ2_XS and
+up stacks to IQ2_XS/IQ2_XXS, dense tensors to Q4_K/Q5_K/Q6_K/Q8_0/IQ4_XS, and `hc_*_mix` to F32; IQ1_S is
+now in `quant` (bit-exact vs ggml).
 
 ## Forward (llama.cpp `nemochonk.cpp`)
 
@@ -107,8 +109,8 @@ the `load_experts` host-streaming path must carry ~4–6 layers' experts (or bui
   hl9 ctx32768 post-request VRAM is 24.83 GB used / 923 MB free (arena request 1.15 → 0.82 GB). Warm
   5406-token prompt (hl9 ctx32768): 2408 → 2188 ms, 2245 → 2470 tok/s. Parity: 21-token KL 1.00e-5,
   two-chunk (1032) KL 4.21e-3, snapshot restore bit-identical (max diff 0), long-context (2100) KL 3.4e-6.
-  hl8 still does not fit at `PF_CHUNK=1024` under the 256 MiB `DEVICE_KEEP` check (needs 0.613 GiB, free
-  0.429 GiB); UD-IQ2_XXS (1.35 GiB smaller) is the path to hl8.
+  hl8 does not fit on the GSQ file at `PF_CHUNK=1024` under the 256 MiB `DEVICE_KEEP` check (needs
+  0.613 GiB, free 0.429 GiB); the smaller UD-IQ2_XXS file (supported below) does fit at hl8/hl7.
 - N3 decode tuning: fast rows-walking IQ kernels for the Nano expert shapes — K=768 (`mvr_iq2_xxs_768_fast`,
   `mvr_iq2_xs_768_fast`, `mvr_iq3_xxs_768_fast`, 32 lanes/row, 24 active) and K=4096
   (`mvr_iq2_xxs_4096_fast`, 128 lanes/row, 2 streams), sharing `inc/mvr_iq_fast_common.glsl`; enabled for
@@ -116,6 +118,20 @@ the `load_experts` host-streaming path must carry ~4–6 layers' experts (or bui
   `nano_hc_read` 256 → 1024 threads (0.68 → 0.40 ms/step), `nano_gdn_delta` grid [4,24] → [32,24]
   (0.41 → 0.17 ms). Expert matvec time 4.32 → 3.81 ms/step, average step 10.40 → 9.70 ms; server decode
   200 tokens hl9: 98.6 → 105.5 tok/s. Decode e2e 16/16 argmax, worst KL 1.4e-9; MTP KL 2.3e-12 (hl16).
+- N3 UD-IQ2_XXS support: `quant::deq_iq1_s` (bit-exact vs ggml: 13 tensors / 638,976 values; every UD
+  type bit-exact), IQ1_S in generic `matvec` and prefill GEMMs (`inc/w16_iq1_s.glsl`, `inc/unit_iq1_s.glsl`,
+  `mv_iq1_s.comp`, `gemm_exp_iq1_s.comp`, `gemm_exp_r2p_iq1_s.comp`), IQ1_S grid access from the packed
+  2-bit table (`IQ1S_GRID_GPU_OFFSET`) and fast rows kernels for K=4096 (`mvr_iq1_s_4096_fast`,
+  `mvr_iq2_s_4096_fast`, `mvr_iq2_xs_4096_fast`; IQ1_S decoder kind 6 uses a 32 KB shared f16 LUT plus
+  delta/sum-x correction). F32 `hc_*_mix` via spec constant `MIX_F32` in `nano_hc_write`/`nano_hc_write_b`
+  (F16 default unchanged; `NanoHcW::mix_f32` from the tensor type). UD parity at hl16 prefill tests /
+  hl9 e2e: 21-token KL 1.23e-4, two-chunk (1032) KL 2.70e-3, snapshot bit-identical, e2e 16/16 argmax
+  worst KL 1.8e-9, long-context (2100 prompt, 4 generated) argmax equal KL 1.1e-4, MTP worst KL 3.3e-10; generic rows fallback (`AMD_ENGINE_MVR_IQ_NANO=0`) e2e worst
+  KL 1.1e-9. Benchmarks (`--ctx 32768`): hl9 decode 200 tokens 107.6 tok/s, warm 5406-token prefill
+  2166 ms / 2496 tok/s (GSQ hl9: 105.5 tok/s, 2188 ms / 2470 tok/s). UD fits lower host-layer counts:
+  hl8 post-request 24.32 GB used / 1.44 GB free, decode 115.0 tok/s, warm prefill 2096 ms / 2579 tok/s;
+  hl7 post-request 25.10 GB used / 0.66 GB free, decode 122.4 tok/s, warm prefill 2047 ms / 2641 tok/s
+  (max at `PF_CHUNK=1024` under the 256 MiB `DEVICE_KEEP` check; hl6 does not fit).
 - N3 MTP draft: `matvec` MXFP4 (`mv_mxfp4.comp`, `inc/unit_mxfp4.glsl`, unit = 128 weights = 68 B) and
   `engine::nano::NanoMtpDecoder` (block 40 of the separate GGUF, reuses the attention/MoE/norm kernels).
   `tests/nano_mtp.rs`: catch-up pairing parity vs `reference::nano::forward_mtp` — worst KL 1.5e-10,

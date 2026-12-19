@@ -68,7 +68,7 @@ pub struct MvGuArgs {
 }
 unsafe impl Args for MvGuArgs {}
 
-pub const TYPES: [GgmlType; 14] = [
+pub const TYPES: [GgmlType; 15] = [
     GgmlType::F32,
     GgmlType::BF16,
     GgmlType::Q8_0,
@@ -82,6 +82,7 @@ pub const TYPES: [GgmlType; 14] = [
     GgmlType::IQ2_S,
     GgmlType::IQ2_XS,
     GgmlType::IQ2_XXS,
+    GgmlType::IQ1_S,
     GgmlType::IQ1_M,
 ];
 
@@ -100,6 +101,7 @@ pub fn unit_weights(ty: GgmlType) -> u64 {
         | GgmlType::IQ2_S
         | GgmlType::IQ2_XS
         | GgmlType::IQ2_XXS
+        | GgmlType::IQ1_S
         | GgmlType::IQ1_M => 16,
         t => panic!("matvec: type {t} not supported"),
     }
@@ -253,6 +255,7 @@ impl MatVec {
             GgmlType::IQ2_S => ("mv_iq2_s", kernels::MV_IQ2_S),
             GgmlType::IQ2_XS => ("mv_iq2_xs", kernels::MV_IQ2_XS),
             GgmlType::IQ2_XXS => ("mv_iq2_xxs", kernels::MV_IQ2_XXS),
+            GgmlType::IQ1_S => ("mv_iq1_s", kernels::MV_IQ1_S),
             GgmlType::IQ1_M => ("mv_iq1_m", kernels::MV_IQ1_M),
             t => panic!("matvec: type {t} not supported"),
         }

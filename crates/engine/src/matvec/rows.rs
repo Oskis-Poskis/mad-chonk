@@ -484,6 +484,24 @@ impl Shapes {
                 self.mvr_iq_rpg[3].min(64),
                 7,
             )),
+            (GgmlType::IQ2_S, 4096) if rows >= 64 && !self.dedup && self.mvr_iq_nano => Some((
+                "mvr_iq2_s_4096_fast",
+                kernels::MVR_IQ2_S_4096_FAST,
+                self.mvr_iq_rpg[3].min(64),
+                8,
+            )),
+            (GgmlType::IQ2_XS, 4096) if rows >= 64 && !self.dedup && self.mvr_iq_nano => Some((
+                "mvr_iq2_xs_4096_fast",
+                kernels::MVR_IQ2_XS_4096_FAST,
+                self.mvr_iq_rpg[3].min(64),
+                9,
+            )),
+            (GgmlType::IQ1_S, 4096) if rows >= 64 && !self.dedup && self.mvr_iq_nano => Some((
+                "mvr_iq1_s_4096_fast",
+                kernels::MVR_IQ1_S_4096_FAST,
+                self.mvr_iq_rpg[3].min(64),
+                10,
+            )),
             (GgmlType::IQ3_S, 2048) if rows >= 64 && !self.dedup => Some((
                 "mvr_iq3_s_2048",
                 kernels::MVR_IQ3_S_2048,

@@ -1,0 +1,7 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#define IQ_KIND 6
+#define IQ_BLK_BYTES 50u
+#define IQ_LUT_OFF IQ1S_GRID_GPU_OFFSET
+#define IQ_LUT_WORDS 4096u
+#include "mvr_iq_4096_fast.glsl"
