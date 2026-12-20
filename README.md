@@ -1,52 +1,40 @@
 # mad-chonk
 
-A Vulkan compute engine for **NemoChonk (Mistral 5 Nano 95B-A7B)** on the Radeon RX 7900 XTX.
-It is an independent NemoChonk engine built from [Crimson](https://github.com/Maggus407/Crimson)'s
-codebase: Rust host, hand-written GLSL compute kernels, an OpenAI-compatible server.
+A Vulkan compute engine for local models on the Radeon RX 7900 XTX. It contains two
+single-model engines derived from [Crimson](https://github.com/Maggus407/Crimson):
 
-The model is a 40-block sparse-attention + gated-delta-net + MoE architecture (95B total, about
-7B active). This fork targets the NemoChonk-Nano-95B-A7B-Preview GGUF layout and the
-`tekken-num3` tokenizer.
+- **mad-nano** — NemoChonk (Mistral 5 Nano 95B-A7B) through `amd-engine-nano-server`.
+- **mad-queen** — Qwen4-35B-A3B through `amd-engine-server` and the `amd-engine` CLI.
+
+Both use a Rust host, hand-written GLSL compute kernels, and an OpenAI-compatible HTTP server.
 
 ## Speed
 
-NemoChonk-Nano-95B-A7B-Preview, UD-IQ2_XXS, RX 7900 XTX 24 GB, `--ctx 32768
---host-expert-layers 9 --preload`, greedy. Same-session ABBA A/B between the prior branch state
-(`81de017`) and the final tree:
+Measured on an RX 7900 XTX with greedy generation:
 
-| | Previous | Final | Change |
-| --- | ---: | ---: | ---: |
-| Decode, 23-token prompt, 200 tokens | 146.8 tok/s | 170.5 tok/s | +16.2% |
-| Prefill, 18,397-token prompt | 2,124.7 tok/s | 2,910.5 tok/s | +37.0% |
-| TTFT, short prompt | 83.1 ms | 71.8 ms | |
-| TTFT, long prompt | 8.66 s | 6.32 s | |
+| Engine | Model | Context | Prefill | Decode |
+| --- | --- | ---: | ---: | ---: |
+| mad-nano | NemoChonk-Nano-95B-A7B-Preview, UD-IQ2_XXS | 32768 | 2,910.5 tok/s | 170.5 tok/s |
+| mad-queen | Qwen4-35B-A3B, UD-IQ4_XS | 131072 | 5,000–5,250 tok/s | about 300 tok/s |
 
-Medians of 10 decode and 6 prefill requests per binary (two server runs each). The response
-text was identical before and after. Absolute rates move by a few percent with desktop load
-and GPU clocks, so use same-session A/B numbers for comparisons.
+For mad-nano, the final same-session ABBA run improved prefill by 37.0% and decode by 16.2%
+over the previous branch state, with identical output. Absolute rates vary a few percent with
+desktop load and clocks. For context, llama.cpp on the same machine measured 62.7–66.4 tok/s
+decode and 717–756 tok/s prefill on the same NemoChonk workload.
 
-For context, llama.cpp master `76559a2ae` (HIP, `-ngl 99 -fa on -ncmoe 8`) measured
-717–756 tok/s for pp8192 and 62.7–66.4 tok/s for tg256 across runs on this machine.
+## Requirements
 
-What moved the numbers:
+Linux with Mesa RADV, a Radeon RX 7900 XTX (gfx1100) with `VK_KHR_cooperative_matrix`, Rust
+1.99.1 (pinned in `rust-toolchain.toml`), and `glslangValidator` 16.6 or newer. Model weights
+are not included in this repository.
 
-- **Prefill**: WMMA indexer-score and sparse-attention kernels, a parallel three-pass MoE sort,
-  shared f16 IQ grid tables, and a host-expert placement that prefers the upper-middle block
-  range.
-- **Decode**: an online hot-expert cache in the shared prefill arena (4 layers, about 347 MiB;
-  2 experts per layer per step), 64-row GDN state compaction, and faster IQ rows kernels.
-- **Removed**: the fused `nano_gdn_out` path, which was slower than `nano_gdn_norm` plus the
-  generic matvec.
+```sh
+cargo build --release
+```
 
-Parity on the final tree (UD-IQ2_XXS): prefill 3/3, e2e 16/16 argmax (worst KL 8.6e-10, logits
-rel-L2 1.0e-5), long e2e argmax equal (KL 4.0e-4), MTP worst KL 3.95e-11 / hidden rel-L2
-2.20e-6, MXFP4 rel 4.7e-7. Run GPU tests one at a time with `--test-threads=1`.
+## mad-nano (NemoChonk)
 
-## Build and run
-
-Requirements: Linux, a Radeon RX 7900 XTX (gfx1100) with Mesa RADV and
-`VK_KHR_cooperative_matrix`, Rust 1.99.1 (pinned in `rust-toolchain.toml`), and
-`glslangValidator` 16.6 or newer.
+Build and run the NemoChonk server:
 
 ```sh
 cargo build --release -p nano-server
@@ -56,7 +44,9 @@ target/release/amd-engine-nano-server \
   --ctx 32768 --host-expert-layers 9 --preload
 ```
 
-The server listens on `127.0.0.1:8090`. It has no authentication; keep it on loopback.
+The server listens on `127.0.0.1:8090` with default model alias `nano`. `--ctx` defaults to
+65536 and `--host-expert-layers` to 10 (0 keeps all experts on the GPU). `--mtp` is accepted,
+but MTP drafting is not wired into this server yet.
 
 ```sh
 curl http://127.0.0.1:8090/v1/chat/completions \
@@ -69,27 +59,79 @@ curl http://127.0.0.1:8090/v1/chat/completions \
   }'
 ```
 
-The default model alias is `nano`. Endpoints: `/v1/chat/completions`, `/v1/models`, `/tokenize`,
-`/detokenize`, `/apply-template`, `/slots`, `/metrics`, `/health`. `--ctx` defaults to 65536 and
-`--host-expert-layers` to 10 (0 keeps all experts on the GPU). `--mtp` is accepted, but MTP
-drafting is not wired into the server yet.
+Endpoints: `/v1/chat/completions`, `/v1/models`, `/tokenize`, `/detokenize`,
+`/apply-template`, `/slots`, `/metrics`, `/health`.
 
-The tested file is from the [Unsloth NemoChonk GGUF
-repo](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF). The engine accepts
-this 40-block NemoChonk shape only. The weights are under the [Mistral 5 ecosystem open weight
-license](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/main/LICENSE.md),
-not the MIT license of this repository.
+The tested model is the [Unsloth NemoChonk
+GGUF](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF). The engine accepts
+that layout with `UD-IQ2_XXS` weights. Weights keep their own license; see
+[`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md).
 
-The repository keeps Crimson's full history and the rest of the tree. The NemoChonk path is
-`crates/nano-server`, `crates/engine/src/nano*`, `crates/model/src/nano.rs`, and
-`crates/reference/src/nano.rs`; the port notes and measurements are in `research/06-nano-port.md`.
+## mad-queen (Qwen4)
+
+Inspect a Qwen4 model without touching the GPU, then start the server:
+
+```sh
+cargo build --release -p server -p cli
+
+export QWEN4_MODEL=/path/to/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
+target/release/amd-engine --model "$QWEN4_MODEL" info
+target/release/amd-engine-server --model "$QWEN4_MODEL" --port 8090 --ctx 131072
+```
+
+The second shard is read from beside the first.
+
+The Qwen4 path accepts Qwen4-35B-A3B GGUF models, including the `UD-IQ4_XS` layout and the
+SC117 quant layouts (such as the Swift Heretic GSQ-RCO `IQ3_XXS` build). The server listens
+on `127.0.0.1:8090` with default model alias `amd-engine`. `--ctx` defaults to 131072;
+65536 and 262144 are also supported.
+
+```sh
+curl http://127.0.0.1:8090/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "model": "amd-engine",
+    "messages": [{"role": "user", "content": "Write a haiku about VRAM."}],
+    "max_tokens": 2000
+  }'
+```
+
+Endpoints: `/v1/chat/completions`, `/v1/models`, `/tokenize`, `/apply-template`, `/metrics`,
+`/slots`, and `/v1/messages` (Anthropic API). The model reasons before answering:
+`reasoning_content` counts toward `max_tokens`, and `"chat_template_kwargs":
+{"enable_thinking": false}` skips reasoning. See [`docs/server.md`](docs/server.md) for the
+full API.
+
+## Security and testing
+
+Both servers bind to `127.0.0.1` by default and have **no authentication**; keep them on
+loopback or behind your own trusted proxy. They share prompt/KV caches within the process.
+A GPU reset can close the desktop session, so save work before the first run.
+
+`./check.sh` runs file-length checks, formatting, Clippy, and the workspace tests. Tests that
+need the GPU or model files are skipped or `#[ignore]`d; run GPU tests one at a time with
+`--test-threads=1`.
+
+## Repository layout
+
+- `crates/nano-server` — mad-nano HTTP server (`amd-engine-nano-server`).
+- `crates/server`, `crates/cli` — mad-queen HTTP server (`amd-engine-server`) and model CLI
+  (`amd-engine`).
+- `crates/engine`, `crates/gpu`, `kernels/` — shared engine, Vulkan host layer, and GLSL
+  kernels.
+- `crates/model`, `crates/gguf`, `crates/quant`, `crates/tokenizer`, `crates/template`,
+  `crates/reference`, `crates/vision` — model loading, quant formats, reference code, and
+  supporting components.
+- `docs/server.md` — server API guide. `bench/` — benchmark protocol and prompts.
 
 ## Credits
 
 - **Crimson** (Maggus407) — the base codebase and engine.
-- **zubenelakrab/AMD-RX7900XT-Qwen4-Engine** (Pablo Aguilar) — decode and prefill optimizations,
-  DFlash2 drafter, wide-K kernels, WMMA prefill/restore, and `scripts/long_ctx_gate.py`.
-- **MAD-Engine** (sxiii) — needle `tail`/`--triple`, multilingual workload, and `chunked_prep`.
+- **zubenelakrab/AMD-RX7900XT-Qwen4-Engine** (Pablo Aguilar) — decode and prefill
+  optimizations, DFlash2 drafter, wide-K kernels, WMMA prefill/restore, and
+  `scripts/long_ctx_gate.py`.
+- **MAD-Engine** (sxiii) — needle `tail`/`--triple`, multilingual workload, and
+  `chunked_prep`.
 - **jarojarojaro-jaro** — SC117 quant support, IQ kernels, draft shortlist, prefix cache, and
   related kernel work in this branch.
 - **FoxesRCool1** — 8,192-token routed-expert prefill batches (PR #17).
@@ -100,5 +142,6 @@ The repository keeps Crimson's full history and the rest of the tree. The NemoCh
 - **scoria** and **hipfire** — design references.
 - **DeepSeek** and **Qwen** — co-authors of the NemoChonk work.
 
-The code is MIT licensed; see `LICENSE` and `THIRD-PARTY-NOTICES.md` for third-party notices and
-license texts. Model weights are not part of this repository and keep their own license.
+The code is MIT licensed; see [`LICENSE`](LICENSE) and
+[`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) for third-party notices and license texts.
+Model weights are not part of this repository and keep their own license.
