@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="640" viewBox="0 0 1000 640" role="img" aria-labelledby="speed-title speed-desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="900" viewBox="0 0 1000 900" role="img" aria-labelledby="speed-title speed-desc">
   <title id="speed-title">mad-chonk speed vs llama.cpp on RX 7900 XTX</title>
-  <desc id="speed-desc">A hyper-optimized Vulkan inference engine for Qwen4 MoE and Mistral 5 on the Radeon RX 7900 XTX. Greedy generation speed in tokens per second. mad-chonk-nano (NemoChonk UD-IQ2_XXS, 32768 context): prefill 717–756 with llama.cpp vs 2,910.5 with mad-chonk; decode 62.7–66.4 vs 170.5. mad-chonk-qwen4 (Qwen4-35B-A3B Swift Heretic IQ3_XXS, 262144 context): prefill 3,600–3,900 vs 5,300–5,500; decode 160–200 vs 330–370.</desc>
+  <desc id="speed-desc">A hyper-optimized Vulkan inference engine for Qwen4 MoE and Mistral 5 on the Radeon RX 7900 XTX. Greedy generation speed in tokens per second. mad-chonk-nano (NemoChonk UD-IQ2_XXS, 32768 context): prefill 717–756 with llama.cpp vs 2,910.5 with mad-chonk; decode 62.7–66.4 vs 170.5. mad-chonk-qwen4 (Qwen4-35B-A3B Swift Heretic IQ3_XXS, 262144 context): prefill 3,600–3,900 vs 5,300–5,500; decode 160–200 vs 330–370. A workload matrix below adds window, input, output, first-token and decode columns for future benchmark sweeps.</desc>
   <style>
     .sans { font-family: "Helvetica", "Nimbus Sans", "Liberation Sans", Arial, sans-serif; }
     .mono { font-family: "IBM Plex Mono", "SFMono-Regular", Menlo, Consolas, "DejaVu Sans Mono", monospace; }
@@ -18,17 +18,22 @@
     .val-hot { font-size: 19px; font-weight: 700; letter-spacing: -0.35px; fill: #93D6B2; font-variant-numeric: tabular-nums; }
     .unit { font-size: 10px; font-weight: 400; fill: #6F6F6F; }
     .foot { font-size: 9.5px; font-weight: 400; letter-spacing: 0.3px; fill: #8B8B8B; }
+    .thead { font-size: 9.5px; font-weight: 700; letter-spacing: 1.25px; fill: #7A7A7A; }
+    .cell { font-size: 12px; font-weight: 500; fill: #CFCFCF; }
+    .cell-eng { font-size: 10px; font-weight: 700; letter-spacing: 1.2px; fill: #93D6B2; }
+    .cell-dim { font-size: 12px; font-weight: 400; fill: #5E5E5E; }
+    .cell-note { font-size: 9.5px; font-weight: 400; letter-spacing: 0.3px; fill: #6F6F6F; }
   </style>
   <defs>
     <clipPath id="outer">
-      <rect width="1000" height="640" rx="12"/>
+      <rect width="1000" height="900" rx="12"/>
     </clipPath>
   </defs>
 
   <g clip-path="url(#outer)">
-    <rect width="1000" height="640" fill="#101010"/>
+    <rect width="1000" height="900" fill="#0A0A0A"/>
   </g>
-  <rect x="0.5" y="0.5" width="999" height="639" rx="12" fill="none" stroke="#2B2B2B" stroke-width="1"/>
+  <rect x="0.5" y="0.5" width="999" height="899" rx="12" fill="none" stroke="#242424" stroke-width="1"/>
 
   <g class="sans">
     <!-- Header -->
@@ -36,83 +41,155 @@
     <text x="54" y="38" class="mono kicker">MAD-CHONK</text>
     <text x="40" y="84" class="title">Speed</text>
     <text x="40" y="105" class="mono subtitle">A hyper-optimized Vulkan inference engine for Qwen4 MoE and Mistral 5 on the Radeon RX 7900 XTX.</text>
-    <line x1="40" y1="122" x2="960" y2="122" stroke="#282828" stroke-width="1"/>
+    <line x1="40" y1="122" x2="960" y2="122" stroke="#242424" stroke-width="1"/>
 
     <!-- mad-chonk-nano card -->
     <g>
-      <rect x="40.5" y="138.5" width="919" height="221" fill="#141414" stroke="#282828" stroke-width="1"/>
+      <rect x="40.5" y="138.5" width="919" height="221" fill="#101010" stroke="#242424" stroke-width="1"/>
 
       <text x="64" y="163" class="mono tag">MAD-CHONK-NANO</text>
       <text x="64" y="192" class="model">NemoChonk</text>
       <text x="64" y="211" class="mono model-sub">Mistral 5 Nano 95B-A7B</text>
 
-      <rect x="738.5" y="150.5" width="85" height="23" fill="#181818" stroke="#282828" stroke-width="1"/>
+      <rect x="738.5" y="150.5" width="85" height="23" fill="#141414" stroke="#242424" stroke-width="1"/>
       <text x="781" y="166" text-anchor="middle" class="mono badge">UD-IQ2_XXS</text>
-      <rect x="830.5" y="150.5" width="105" height="23" fill="#181818" stroke="#282828" stroke-width="1"/>
+      <rect x="830.5" y="150.5" width="105" height="23" fill="#141414" stroke="#242424" stroke-width="1"/>
       <text x="883" y="166" text-anchor="middle" class="mono badge">32768 context</text>
 
       <text x="380" y="237" class="mono col">LLAMA.CPP</text>
       <text x="696" y="237" class="mono col col-hot">MAD-CHONK</text>
-      <line x1="64" y1="247" x2="936" y2="247" stroke="#282828" stroke-width="1"/>
-      <line x1="64" y1="297" x2="936" y2="297" stroke="#1C1C1C" stroke-width="1"/>
+      <line x1="64" y1="247" x2="936" y2="247" stroke="#242424" stroke-width="1"/>
+      <line x1="64" y1="297" x2="936" y2="297" stroke="#1E1E1E" stroke-width="1"/>
 
       <!-- Prefill -->
       <text x="64" y="275" class="metric">Prefill</text>
       <text x="380" y="275" class="mono val">717–756<tspan dx="5" class="mono unit">tok/s</tspan></text>
-      <rect x="380" y="285" width="240" height="3" fill="#252525"/>
-      <rect x="380" y="285" width="62.3" height="3" fill="#4A4A4A"/>
+      <rect x="380" y="285" width="240" height="3" fill="#1F1F1F"/>
+      <rect x="380" y="285" width="62.3" height="3" fill="#454545"/>
       <text x="696" y="275" class="mono val-hot">2,910.5<tspan dx="5" class="mono unit">tok/s</tspan></text>
-      <rect x="696" y="285" width="240" height="3" fill="#252525"/>
+      <rect x="696" y="285" width="240" height="3" fill="#1F1F1F"/>
       <rect x="696" y="285" width="240" height="3" fill="#93D6B2"/>
 
       <!-- Decode -->
       <text x="64" y="325" class="metric">Decode</text>
       <text x="380" y="325" class="mono val">62.7–66.4<tspan dx="5" class="mono unit">tok/s</tspan></text>
-      <rect x="380" y="335" width="240" height="3" fill="#252525"/>
-      <rect x="380" y="335" width="93.5" height="3" fill="#4A4A4A"/>
+      <rect x="380" y="335" width="240" height="3" fill="#1F1F1F"/>
+      <rect x="380" y="335" width="93.5" height="3" fill="#454545"/>
       <text x="696" y="325" class="mono val-hot">170.5<tspan dx="5" class="mono unit">tok/s</tspan></text>
-      <rect x="696" y="335" width="240" height="3" fill="#252525"/>
+      <rect x="696" y="335" width="240" height="3" fill="#1F1F1F"/>
       <rect x="696" y="335" width="240" height="3" fill="#93D6B2"/>
     </g>
 
     <!-- mad-chonk-qwen4 card -->
     <g>
-      <rect x="40.5" y="376.5" width="919" height="221" fill="#141414" stroke="#282828" stroke-width="1"/>
+      <rect x="40.5" y="376.5" width="919" height="221" fill="#101010" stroke="#242424" stroke-width="1"/>
 
       <text x="64" y="401" class="mono tag">MAD-CHONK-QWEN4</text>
       <text x="64" y="430" class="model">Qwen4-35B-A3B</text>
       <text x="64" y="449" class="mono model-sub">Swift Heretic</text>
 
-      <rect x="752.5" y="388.5" width="65" height="23" fill="#181818" stroke="#282828" stroke-width="1"/>
+      <rect x="752.5" y="388.5" width="65" height="23" fill="#141414" stroke="#242424" stroke-width="1"/>
       <text x="785" y="404" text-anchor="middle" class="mono badge">IQ3_XXS</text>
-      <rect x="824.5" y="388.5" width="111" height="23" fill="#181818" stroke="#282828" stroke-width="1"/>
+      <rect x="824.5" y="388.5" width="111" height="23" fill="#141414" stroke="#242424" stroke-width="1"/>
       <text x="880" y="404" text-anchor="middle" class="mono badge">262144 context</text>
 
       <text x="380" y="475" class="mono col">LLAMA.CPP</text>
       <text x="696" y="475" class="mono col col-hot">MAD-CHONK</text>
-      <line x1="64" y1="485" x2="936" y2="485" stroke="#282828" stroke-width="1"/>
-      <line x1="64" y1="535" x2="936" y2="535" stroke="#1C1C1C" stroke-width="1"/>
+      <line x1="64" y1="485" x2="936" y2="485" stroke="#242424" stroke-width="1"/>
+      <line x1="64" y1="535" x2="936" y2="535" stroke="#1E1E1E" stroke-width="1"/>
 
       <!-- Prefill -->
       <text x="64" y="513" class="metric">Prefill</text>
       <text x="380" y="513" class="mono val">3,600–3,900<tspan dx="5" class="mono unit">tok/s</tspan></text>
-      <rect x="380" y="523" width="240" height="3" fill="#252525"/>
-      <rect x="380" y="523" width="170.2" height="3" fill="#4A4A4A"/>
+      <rect x="380" y="523" width="240" height="3" fill="#1F1F1F"/>
+      <rect x="380" y="523" width="170.2" height="3" fill="#454545"/>
       <text x="696" y="513" class="mono val-hot">5,300–5,500<tspan dx="5" class="mono unit">tok/s</tspan></text>
-      <rect x="696" y="523" width="240" height="3" fill="#252525"/>
+      <rect x="696" y="523" width="240" height="3" fill="#1F1F1F"/>
       <rect x="696" y="523" width="240" height="3" fill="#93D6B2"/>
 
       <!-- Decode -->
       <text x="64" y="563" class="metric">Decode</text>
       <text x="380" y="563" class="mono val">160–200<tspan dx="5" class="mono unit">tok/s</tspan></text>
-      <rect x="380" y="573" width="240" height="3" fill="#252525"/>
-      <rect x="380" y="573" width="129.7" height="3" fill="#4A4A4A"/>
+      <rect x="380" y="573" width="240" height="3" fill="#1F1F1F"/>
+      <rect x="380" y="573" width="129.7" height="3" fill="#454545"/>
       <text x="696" y="563" class="mono val-hot">330–370<tspan dx="5" class="mono unit">tok/s</tspan></text>
-      <rect x="696" y="573" width="240" height="3" fill="#252525"/>
+      <rect x="696" y="573" width="240" height="3" fill="#1F1F1F"/>
       <rect x="696" y="573" width="240" height="3" fill="#93D6B2"/>
     </g>
 
+    <!-- Workload benchmark matrix: additional stats for future sweeps -->
+    <g>
+      <rect x="40.5" y="614.5" width="919" height="231" fill="#101010" stroke="#242424" stroke-width="1"/>
+
+      <text x="64" y="641" class="mono kicker">BENCHMARKS</text>
+      <text x="936" y="641" text-anchor="end" class="mono cell-note">additional stats · pending</text>
+
+      <!-- column headers -->
+      <text x="64" y="667" class="mono thead">WORKLOAD</text>
+      <text x="250" y="667" class="mono thead">WINDOW</text>
+      <text x="342" y="667" class="mono thead">INPUT</text>
+      <text x="446" y="667" class="mono thead">OUTPUT</text>
+      <text x="540" y="667" class="mono thead">PREFILL</text>
+      <text x="696" y="667" class="mono thead">FIRST OUTPUT</text>
+      <text x="830" y="667" class="mono thead">DECODE</text>
+      <line x1="64" y1="678" x2="936" y2="678" stroke="#242424" stroke-width="1"/>
+
+      <!-- rows -->
+      <text x="64" y="701" class="mono cell-eng">NANO<tspan dx="10" class="mono cell">Reasoning</tspan></text>
+      <text x="250" y="701" class="mono cell">32K</text>
+      <text x="342" y="701" class="mono cell-dim">—</text>
+      <text x="446" y="701" class="mono cell-dim">—</text>
+      <text x="540" y="701" class="mono cell-dim">—</text>
+      <text x="696" y="701" class="mono cell-dim">—</text>
+      <text x="830" y="701" class="mono cell-dim">—</text>
+      <line x1="64" y1="711" x2="936" y2="711" stroke="#181818" stroke-width="1"/>
+
+      <text x="64" y="724" class="mono cell-eng">NANO<tspan dx="10" class="mono cell">Copy</tspan></text>
+      <text x="250" y="724" class="mono cell">32K</text>
+      <text x="342" y="724" class="mono cell-dim">—</text>
+      <text x="446" y="724" class="mono cell-dim">—</text>
+      <text x="540" y="724" class="mono cell-dim">—</text>
+      <text x="696" y="724" class="mono cell-dim">—</text>
+      <text x="830" y="724" class="mono cell-dim">—</text>
+      <line x1="64" y1="734" x2="936" y2="734" stroke="#181818" stroke-width="1"/>
+
+      <text x="64" y="747" class="mono cell-eng">NANO<tspan dx="10" class="mono cell">Code guide</tspan></text>
+      <text x="250" y="747" class="mono cell">32K</text>
+      <text x="342" y="747" class="mono cell-dim">—</text>
+      <text x="446" y="747" class="mono cell-dim">—</text>
+      <text x="540" y="747" class="mono cell-dim">—</text>
+      <text x="696" y="747" class="mono cell-dim">—</text>
+      <text x="830" y="747" class="mono cell-dim">—</text>
+      <line x1="64" y1="757" x2="936" y2="757" stroke="#181818" stroke-width="1"/>
+
+      <text x="64" y="770" class="mono cell-eng">QWEN4<tspan dx="10" class="mono cell">Reasoning</tspan></text>
+      <text x="250" y="770" class="mono cell">256K</text>
+      <text x="342" y="770" class="mono cell-dim">—</text>
+      <text x="446" y="770" class="mono cell-dim">—</text>
+      <text x="540" y="770" class="mono cell-dim">—</text>
+      <text x="696" y="770" class="mono cell-dim">—</text>
+      <text x="830" y="770" class="mono cell-dim">—</text>
+      <line x1="64" y1="780" x2="936" y2="780" stroke="#181818" stroke-width="1"/>
+
+      <text x="64" y="793" class="mono cell-eng">QWEN4<tspan dx="10" class="mono cell">Copy</tspan></text>
+      <text x="250" y="793" class="mono cell">256K</text>
+      <text x="342" y="793" class="mono cell-dim">—</text>
+      <text x="446" y="793" class="mono cell-dim">—</text>
+      <text x="540" y="793" class="mono cell-dim">—</text>
+      <text x="696" y="793" class="mono cell-dim">—</text>
+      <text x="830" y="793" class="mono cell-dim">—</text>
+      <line x1="64" y1="803" x2="936" y2="803" stroke="#181818" stroke-width="1"/>
+
+      <text x="64" y="816" class="mono cell-eng">QWEN4<tspan dx="10" class="mono cell">Code guide</tspan></text>
+      <text x="250" y="816" class="mono cell">256K</text>
+      <text x="342" y="816" class="mono cell-dim">—</text>
+      <text x="446" y="816" class="mono cell-dim">—</text>
+      <text x="540" y="816" class="mono cell-dim">—</text>
+      <text x="696" y="816" class="mono cell-dim">—</text>
+      <text x="830" y="816" class="mono cell-dim">—</text>
+    </g>
+
     <!-- Footer -->
-    <text x="40" y="622" class="mono foot">RX 7900 XTX · greedy generation · tokens per second · llama.cpp references measured on the same card · prompt lengths differ by engine</text>
+    <text x="40" y="876" class="mono foot">RX 7900 XTX · greedy generation · tokens per second · llama.cpp references measured on the same card · prompt lengths differ by engine</text>
   </g>
 </svg>
