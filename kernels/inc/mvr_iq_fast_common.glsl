@@ -9,7 +9,14 @@ layout(buffer_reference, scalar, buffer_reference_align = 2) readonly buffer U32
 // Pre-unpacked f16x4 lattice LUT (uvec2) + packed f16x4 sign-mask table (128 B).
 // Integer lattice values 0..255 are exact in IEEE-754 binary16; XORing sign bits before
 // unpackHalf2x16 lets RDNA 3 emit fused v_fma_mix_f32 (eliminating all v_cvt_f32_ubyte and >600 VALUs).
-#if IQ_KIND >= 3
+#if IQ_KIND == 6
+// IQ1_S: 2-bit packed grid entries (4 KB) + 256-entry table of four f16 values per 8-bit
+// chunk (2 KB), instead of the 32 KB unpacked f16 table. The small tables lift the shared
+// memory occupancy limit from 2 to 4+ workgroups per CU and make the per-workgroup copy 16x
+// cheaper.
+shared uvec2 iq_lds[256];
+shared uint iq_pack[1024];
+#elif IQ_KIND >= 3
 // IQ2/IQ1 grid entries are 8 f16 values = one uvec4 (128-bit LDS load per entry).
 shared uvec4 iq_lds[IQ_LUT_WORDS / 2u];
 #else
@@ -32,6 +39,22 @@ shared uvec2 iq_sign16_lds[16];
 #endif
 
 void iq_init_lds(uint64_t lut, uint t) {
+#if IQ_KIND == 6
+    // 4 KB packed grid + 2 KB four-f16 value table. Every thread builds one value-table entry
+    // from the 2-bit code to f16 map (0 -> 0, 1 -> 1, 2 -> -0, 3 -> -1).
+    W32 pk = W32(lut + IQ1S_GRID_OFFSET);
+    for (uint i = t; i < 1024u; i += gl_WorkGroupSize.x) iq_pack[i] = pk.v[i];
+    if (t < 256u) {
+        uint h0 = (((t & 3u) & 2u) << 14) | (((t & 3u) & 1u) * 0x3C00u);
+        uint c1 = (t >> 2u) & 3u;
+        uint h1 = ((c1 & 2u) << 14) | ((c1 & 1u) * 0x3C00u);
+        uint c2 = (t >> 4u) & 3u;
+        uint h2 = ((c2 & 2u) << 14) | ((c2 & 1u) * 0x3C00u);
+        uint c3 = (t >> 6u) & 3u;
+        uint h3 = ((c3 & 2u) << 14) | ((c3 & 1u) * 0x3C00u);
+        iq_lds[t] = uvec2(h0 | (h1 << 16), h2 | (h3 << 16));
+    }
+#else
     // Copy the pre-unpacked f16 grid table into shared memory with 128-bit loads.
     W128 fsrc = W128(lut + IQ_F16_TABLE);
 #if IQ_KIND >= 3
@@ -45,7 +68,6 @@ void iq_init_lds(uint64_t lut, uint t) {
         iq_lds[2u * i + 1u] = v.zw;
     }
 #endif
-#if IQ_KIND != 6
     if (t < 16u) {
         iq_sign16_lds[t] = uvec2(
             ((t & 1u) << 15) | ((t & 2u) << 30),
@@ -314,7 +336,7 @@ void iq_eval_sub32_2(IqRaw r, uint is, vec4 x0[8], vec4 x1[8], float sx0, float 
     v0 = db * sm0;
     v1 = db * sm1;
 }
-#elif IQ_KIND == 6 // IQ1_S (50 B = 25 u16): f16 scale + qs/qh loads, signed grid LUT (shared 32 KB)
+#elif IQ_KIND == 6 // IQ1_S (50 B = 25 u16): f16 scale + qs/qh loads, 2-bit packed grid LUT
 struct IqRaw { uint d; uint q32; uint qh; };
 IqRaw iq_load_sub32(uint64_t addr, uint is) {
     W16 w = W16(addr);
@@ -333,9 +355,12 @@ float iq_eval_sub32(IqRaw r, uint is, vec4 xr[8], float sx) {
     float sm = 0.0;
     [[unroll]] for (uint l = 0u; l < 4u; l++) {
         uint gidx = ((q32 >> (8u * l)) & 255u) | (((qh >> (3u * l)) & 7u) << 8);
-        uvec4 ge = iq_lds[gidx];
-        vec4 w0 = vec4(unpackHalf2x16(ge.x), unpackHalf2x16(ge.y));
-        vec4 w1 = vec4(unpackHalf2x16(ge.z), unpackHalf2x16(ge.w));
+        uint pk = iq_pack[gidx >> 1u];
+        uint entry = (gidx & 1u) != 0u ? (pk >> 16) : (pk & 0xffffu);
+        uvec2 lo = iq_lds[entry & 255u];
+        uvec2 hi = iq_lds[entry >> 8u];
+        vec4 w0 = vec4(unpackHalf2x16(lo.x), unpackHalf2x16(lo.y));
+        vec4 w1 = vec4(unpackHalf2x16(hi.x), unpackHalf2x16(hi.y));
         sm += dot(w0, xr[2u * l]) + dot(w1, xr[2u * l + 1u]);
     }
     return dl * (sm + delta * sx);
@@ -349,9 +374,12 @@ void iq_eval_sub32_2(IqRaw r, uint is, vec4 x0[8], vec4 x1[8], float sx0, float 
     float sm0 = 0.0, sm1 = 0.0;
     [[unroll]] for (uint l = 0u; l < 4u; l++) {
         uint gidx = ((q32 >> (8u * l)) & 255u) | (((qh >> (3u * l)) & 7u) << 8);
-        uvec4 ge = iq_lds[gidx];
-        vec4 w0 = vec4(unpackHalf2x16(ge.x), unpackHalf2x16(ge.y));
-        vec4 w1 = vec4(unpackHalf2x16(ge.z), unpackHalf2x16(ge.w));
+        uint pk = iq_pack[gidx >> 1u];
+        uint entry = (gidx & 1u) != 0u ? (pk >> 16) : (pk & 0xffffu);
+        uvec2 lo = iq_lds[entry & 255u];
+        uvec2 hi = iq_lds[entry >> 8u];
+        vec4 w0 = vec4(unpackHalf2x16(lo.x), unpackHalf2x16(lo.y));
+        vec4 w1 = vec4(unpackHalf2x16(hi.x), unpackHalf2x16(hi.y));
         sm0 += dot(w0, x0[2u * l]) + dot(w1, x0[2u * l + 1u]);
         sm1 += dot(w0, x1[2u * l]) + dot(w1, x1[2u * l + 1u]);
     }
