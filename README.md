@@ -13,7 +13,7 @@
 
 </div>
 
-## Speed
+<a id="speed"></a>
 
 ![Speed on RX 7900 XTX: mad-chonk-nano and mad-chonk-qwen4 vs llama.cpp](docs/speed.svg)
 
