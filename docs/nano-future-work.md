@@ -4,6 +4,68 @@ Status: paused with no accepted kernel changes this round. Working tree is clean
 `c22bbaa`; the shipped kernel baseline is `23bf764` (4-row K=768 kernel + RPG/X_DIV
 specialization) plus the IQ1_S compact shared LUT in `5242599`.
 
+> 2026-12-21 update: long-context work landed on top of this baseline and Nano's default
+> `--ctx` is now `131072`. The 2026-12-20 decode-kernel notes below are otherwise historical.
+
+## Long-context 128K (2026-12-21)
+
+- Decode indexer score (`nano_attn_score_w.comp`): warp-per-key with `KPW=4` keys per warp
+  (4 query-head vectors kept in registers across the 4 keys), grid `* 8` workgroups instead of
+  `* 32`. Bitwise identical to the old kernel on synthetic scores at positions 0, 3k, 40k,
+  119810 and 131k.
+- Decode top-k for `nkv > IDX_TOP` (position ≥ 2048): replaced the single-workgroup kernel with a
+  parallel radix select in `crates/engine/src/nano/topk.rs` and five kernels:
+  `nano_attn_topk_{hist,find,count,scan,write}.comp`. `hist` uses a per-workgroup 2048-bin LDS
+  histogram and flushes only nonzero bins (`HIST_GRID=192`), cutting its 120K timed cost from
+  ~500 us to ~55 us/step total across the 8 sparse layers. Total long-context top-k is ~190 us
+  per decode step (hist 56, write 68, find 29, count 24, scan 14); `nkv <= IDX_TOP` stays on the
+  original single-workgroup path.
+- Prefill attention runs in 384-token sub-batches (`PF_ATTN_BATCH`) for score / top-k / sparse
+  WMMA; the score buffer is `PF_ATTN_BATCH * ctx * 4` bytes instead of `PF_CHUNK * ctx * 4`
+  (192 MiB vs 512 MiB at 128K). `nano_attn_score_wmma.comp` early-returns workgroups past the
+  sub-batch's max position, and `nano_attn_topk_b.comp` uses coalesced vec4 histogram/count passes.
+  At 128K the smaller arena lets the loader keep more expert bytes on device: 21.9 GiB device +
+  2.6 GiB host (6 hot-cache layers, 400.6 MiB) vs baseline 21.6 GiB device + 2.9 GiB host
+  (7 hot-cache layers, 723.6 MiB).
+- Server results at 131072 context, RX 7900 XTX, `UD-IQ2_XXS`, 512 generated tokens:
+  - h9: decode 172.8 / 173.1 / 163.6 tok/s (reason/copy/long), long128k 156.8 tok/s; prefill
+    1497.6 / 2399.3 / 2735.2 tok/s, long128k 2553.4 tok/s (TTFT 46.92 s).
+  - baseline h9 long128k: decode 132.1 tok/s, prefill 2087.2 tok/s, TTFT 57.40 s → +18.7%
+    decode, +22.3% prefill.
+  - default h10: 167.7 / 171.8 / 162.5 tok/s, long128k 155.4 tok/s; long128k prefill 2562.6 tok/s,
+    TTFT 46.75 s.
+  - 32K h9 holds the baseline: decode 173.6 / 174.1 / 165.5 tok/s (baseline 174.6 / 174.7 / 166.4),
+    prefill 1591.7 / 2520.5 / 2862.7 tok/s (baseline 1589.1 / 2548.2 / 2875.4).
+  - Interleaved 300-step ABBA A/B at 128K h9 matched hashes on every prompt: decode 171.9 / 172.7 /
+    163.9 vs baseline 172.4 / 171.1 / 163.9 tok/s; prefill 1519 / 2395 / 2733 vs 1454 / 2242 /
+    2679 tok/s. Long128k pair: 153.9 vs 132.3 decode, 2563 vs 2083 prefill, TTFT 46.74 vs 57.52 s,
+    same hash.
+  - All four 512-token prompts produce the exact baseline token hashes (`862903192aadbb1e`,
+    `1d69e998e9313053`, `3ecae1a098a5af07`, `248be7484ea8dc3a`).
+- Validation: `nano::tests::topk_select` and `nano::topk::tests::parallel_long_topk_matches_cpu`
+  (GPU vs CPU sort up to 131072 keys, ties/all-equal/bimodal), greedy-vs-reference e2e (16 generated
+  tokens, worst KL 1.4e-9), `./check.sh --quick`, `tools/lint-lines.sh`, `cargo fmt --all --check`,
+  Clippy, and interleaved A/B. Artifacts are under
+  `/home/samsepi0l/amd-engine/ab-20261220/nano-ctx/`.
+
+## Q8 KV cache assessment (2026-12-21)
+
+- Nano's f16 sparse-attention caches cost 1280 B per token per sparse layer (K 512 + V 512 +
+  indexer key 256); across the 8 sparse layers that is 10 KiB/token, 1.25 GiB at 128K and
+  2.5 GiB at 256K. At 256K the prefill score scratch also doubles 192 → 384 MiB.
+- Qwen4 already has reusable Q8_0 K/V code (`attn_prep.comp`, `attn_sparse.glsl`, `pf_attn_q8.comp`,
+  `pf_attn_tiles.glsl` dequant-to-LDS staging; 272 B per 256-wide row with f16 scales), but keeps
+  its indexer keys f16 and its addressing is Qwen4-specific.
+- Recommended first step: Q8 K/V + f16 indexer key behind per-plane switches. It saves 480 MiB at
+  128K / 960 MiB at 256K without changing top-k selections; all-Q8 would save 600 MiB / 1.2 GiB
+  but quantizing `ikc` touches the dominant long-context score scan and can change selected
+  tokens. K/V-only is nearly decode-neutral because the f16 indexer scan dominates traffic.
+- Even all-Q8 at 256K would still need ~2.9 GiB host experts (Q8 K/V + f16 IK ~3.1 GiB) vs 2.6 GiB
+  at 128K, so quantized KV reduces but does not eliminate host offload. Implementation also needs
+  loader/layout budget updates, snapshot/MTP strides, and validation
+  (quantizer-cell parity, KL/top-1 gates, greedy identity, exact/Jaccard top-k match, interleaved
+  A/B).
+
 ## Shipped baseline
 
 - Nano model: `NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS`.

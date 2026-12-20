@@ -5,6 +5,10 @@
 // 1024 threads, memory-based radix select (3 passes of 11 / 11 / 10 bits) since nkv can reach the context.
 // Scores can be negative (the indexer weights are), so the f32 bits are mapped to an order-preserving
 // u32: positives get the sign bit set, negatives are inverted.
+//
+// The final selection pass is warp-per-round: warp w owns the 1024-index rounds w, w+32, ..., so each
+// warp's loads are coalesced and the ascending output offsets come from a workgroup prefix scan of the
+// round counts (no uncoalesced per-thread chunks).
 #include "common.glsl"
 #extension GL_KHR_shader_subgroup_shuffle : require
 layout(local_size_x = 1024) in;
@@ -16,13 +20,11 @@ layout(push_constant, scalar) uniform P {
     uint k;
 } p;
 shared uint hist[2048];
+shared uint sh_base[1024];
+shared uint sh_eqbase[1024];
 shared uint sh_prefix;
 shared uint sh_remain;
 shared uint wsum[32];
-shared uint sh_gt[32];
-shared uint sh_eq[32];
-shared uint sh_base[32];
-shared uint sh_eqbase[32];
 
 uint fkey(float f) {
     uint u = floatBitsToUint(f);
@@ -38,7 +40,6 @@ uint scan_excl(uint v) {
     barrier();
     return woff + inc - v;
 }
-
 
 void main() {
     uint nkv = p.step.v[0] + 1u;
@@ -75,41 +76,15 @@ void main() {
         mask |= (nb - 1u) << shift;
     }
     // prefix = the k-th largest key T; take every key > T and the first `remain` keys == T by index.
-    if (nkv <= 8192u || nkv > 32768u) {
-        uint per = (nkv + 1023u) / 1024u;
-        uint b0 = min(lid * per, nkv);
-        uint n = min(b0 + per, nkv) - b0;
-        uint ne = 0u, ng = 0u;
-        for (uint j = 0u; j < n; j++) {
-            uint key = fkey(p.score.v[b0 + j]);
-            ne += key == prefix ? 1u : 0u;
-            ng += key > prefix ? 1u : 0u;
-        }
-        uint er = scan_excl(ne);
-        uint take_eq = er < remain ? min(ne, remain - er) : 0u;
-        uint off = scan_excl(ng + take_eq);
-        uint e = er;
-        for (uint j = 0u; j < n; j++) {
-            uint key = fkey(p.score.v[b0 + j]);
-            bool take = key > prefix;
-            if (key == prefix) {
-                take = e < remain;
-                e++;
-            }
-            if (take) p.sel.v[off++] = b0 + j;
-        }
-        if (lid == 0u) p.nsel.v[0] = p.k;
-        return;
-    }
-    // Warp-per-round: warp w owns the 1024 contiguous indices of round w, so loads are coalesced
-    // and the ascending output offsets need only warp shuffles, not block barriers.
+    // hist is no longer needed: reuse it for the round gt/eq counts.
+    uint nrounds = (nkv + 1023u) >> 10u;
     uint warp = lid >> 5u, lane = lid & 31u;
-    uint nrounds = (nkv + 1023u) / 1024u;
-    if (warp < nrounds) {
-        uint rbase = warp * 1024u;
+    barrier();
+    for (uint r = warp; r < nrounds; r += 32u) {
+        uint rbase = r << 10u;
         uint gt = 0u, eq = 0u;
         for (uint j = 0u; j < 32u; j++) {
-            uint idx = rbase + j * 32u + lane;
+            uint idx = rbase + (j << 5u) + lane;
             if (idx < nkv) {
                 uint key = fkey(p.score.v[idx]);
                 gt += key > prefix ? 1u : 0u;
@@ -119,29 +94,27 @@ void main() {
         gt = subgroupAdd(gt);
         eq = subgroupAdd(eq);
         if (lane == 0u) {
-            sh_gt[warp] = gt;
-            sh_eq[warp] = eq;
+            hist[r] = gt;
+            hist[1024u + r] = eq;
         }
     }
     barrier();
-    if (warp == 0u) {
-        uint gt = lane < nrounds ? sh_gt[lane] : 0u;
-        uint eq = lane < nrounds ? sh_eq[lane] : 0u;
-        uint gtoff = subgroupExclusiveAdd(gt);
-        uint eqoff = subgroupExclusiveAdd(eq);
-        if (lane < nrounds) {
-            sh_base[lane] = gtoff + min(eqoff, remain);
-            sh_eqbase[lane] = eqoff;
-        }
+    uint gt_in = lid < nrounds ? hist[lid] : 0u;
+    uint eq_in = lid < nrounds ? hist[1024u + lid] : 0u;
+    uint gtoff = scan_excl(gt_in);
+    uint eqoff = scan_excl(eq_in);
+    if (lid < nrounds) {
+        sh_base[lid] = gtoff + min(eqoff, remain);
+        sh_eqbase[lid] = eqoff;
     }
     barrier();
-    if (warp < nrounds) {
-        uint base_out = sh_base[warp];
-        uint eq_base = sh_eqbase[warp];
+    for (uint r = warp; r < nrounds; r += 32u) {
+        uint base_out = sh_base[r];
+        uint eq_base = sh_eqbase[r];
         uint eq_run = 0u, out_run = 0u;
-        uint rbase = warp * 1024u;
+        uint rbase = r << 10u;
         for (uint j = 0u; j < 32u; j++) {
-            uint idx = rbase + j * 32u + lane;
+            uint idx = rbase + (j << 5u) + lane;
             bool valid = idx < nkv;
             uint key = valid ? fkey(p.score.v[idx]) : 0u;
             bool is_gt = valid && key > prefix;

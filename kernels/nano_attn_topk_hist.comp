@@ -1,0 +1,38 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Nano indexer top-k, parallel radix histogram pass (decode): count matching score keys per bin over
+// a grid of workgroups. Pass 0 uses mask 0 / prefix 0; later passes read state[0] = prefix from the
+// find kernel. Histogram is zeroed by nano_attn_topk_find after each scan.
+#include "common.glsl"
+layout(local_size_x = 256) in;
+layout(push_constant, scalar) uniform P {
+    U32Buf step;   // u32[0] = position
+    F32Buf score;  // f32[nkv]
+    U32Buf hist;   // u32[nb] histogram
+    U32Buf state;  // u32[0] = prefix, u32[1] = remain
+    uint shift;
+    uint mask;
+    uint nb;
+} p;
+uint fkey(float f) {
+    uint u = floatBitsToUint(f);
+    return u ^ ((u >> 31) == 0u ? 0x80000000u : 0xFFFFFFFFu);
+}
+shared uint sh_hist[2048];
+void main() {
+    uint nkv = p.step.v[0] + 1u;
+    uint prefix = p.mask == 0u ? 0u : p.state.v[0];
+    uint lid = gl_LocalInvocationIndex;
+    for (uint b = lid; b < 2048u; b += 256u) sh_hist[b] = 0u;
+    barrier();
+    uint stride = gl_NumWorkGroups.x * 256u;
+    for (uint idx = gl_GlobalInvocationID.x; idx < nkv; idx += stride) {
+        uint key = fkey(p.score.v[idx]);
+        if ((key & p.mask) == prefix) atomicAdd(sh_hist[(key >> p.shift) & (p.nb - 1u)], 1u);
+    }
+    barrier();
+    for (uint b = lid; b < p.nb; b += 256u) {
+        uint c = sh_hist[b];
+        if (c != 0u) atomicAdd(p.hist.v[b], c);
+    }
+}

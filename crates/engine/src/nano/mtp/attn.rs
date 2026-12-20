@@ -1,6 +1,7 @@
 //! MTP attention block: q/k/v + indexer projections, sparse attention on the MTP cache, output projection.
 
 use super::*;
+use crate::nano::topk::AttnTopkArgs;
 
 impl NanoMtpDecoder<'_> {
     /// `cur` (b.rmsnorm(x, attn_norm)) -> `ao` (sparse attention out) -> `aout` (wo). Ends with a barrier.

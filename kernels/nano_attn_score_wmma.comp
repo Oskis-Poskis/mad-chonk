@@ -70,6 +70,8 @@ void main() {
         qsh[u + 1u] = packHalf2x16(v.zw);
     }
     barrier();
+    uint max_pos = max(max(pos4[0], pos4[1]), max(pos4[2], pos4[3]));
+    if (ik_base > max_pos) return;
     // wave w: two 16-ik tiles (w*2, w*2+1)
     ACC acc[2];
     [[unroll]] for (uint j = 0u; j < 2u; j++) acc[j] = ACC(0.0);

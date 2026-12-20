@@ -101,7 +101,7 @@ fn layout_sizes(split: bool, t: u32, ctx: u32, slots: u32, pairs: u32, items: u3
     let aiqb = a.alloc(tb(IH * IHD));
     let awp = a.alloc(tb(64));
     let ao = a.alloc(tb(NH * HD));
-    let score = a.alloc(tb(ctx));
+    let score = a.alloc((t.min(super::PF_ATTN_BATCH) as u64) * ctx as u64 * 4);
     let sel = a.alloc(tb(IDX_TOP));
     let nsel = a.alloc(tb(1));
     let mixer_bytes = (prefix + g.cur).max(prefix + a.cur);

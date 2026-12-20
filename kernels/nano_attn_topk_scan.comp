@@ -1,0 +1,38 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+// Nano indexer top-k, selection offsets (decode): exclusive-scan the per-round gt/eq counts and
+// overwrite counts[r] with the round's output base (all gt keys + the first remain eq keys),
+// counts[1024 + r] with the round's eq base.
+#include "common.glsl"
+layout(local_size_x = 1024) in;
+layout(push_constant, scalar) uniform P {
+    U32Buf step;   // u32[0] = position
+    U32Buf counts; // u32[2048]: in gt/eq, out base/eqbase
+    U32Buf state;  // u32[0] = prefix, u32[1] = remain
+} p;
+shared uint wsum[32];
+uint scan_excl(uint v) {
+    uint inc = subgroupInclusiveAdd(v);
+    if (gl_SubgroupInvocationID == gl_SubgroupSize - 1u) wsum[gl_SubgroupID] = inc;
+    barrier();
+    uint w = gl_SubgroupInvocationID < gl_NumSubgroups ? wsum[gl_SubgroupInvocationID] : 0u;
+    uint woff = subgroupShuffle(subgroupExclusiveAdd(w), gl_SubgroupID);
+    barrier();
+    return woff + inc - v;
+}
+void main() {
+    uint nkv = p.step.v[0] + 1u;
+    uint nrounds = (nkv + 1023u) >> 10u;
+    uint lid = gl_LocalInvocationIndex;
+    uint remain = p.state.v[1];
+    uint gt = lid < nrounds ? p.counts.v[lid] : 0u;
+    uint eq = lid < nrounds ? p.counts.v[1024u + lid] : 0u;
+    uint gtoff = scan_excl(gt);
+    uint eqoff = scan_excl(eq);
+    barrier();
+    if (lid < nrounds) {
+        p.counts.v[lid] = gtoff + min(eqoff, remain);
+        p.counts.v[1024u + lid] = eqoff;
+    }
+}

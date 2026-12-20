@@ -1,0 +1,54 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Nano indexer top-k, parallel selection counts (decode): one 1024-index round per workgroup-loop
+// step; writes counts[r] = keys > threshold and counts[1024 + r] = keys == threshold.
+#include "common.glsl"
+layout(local_size_x = 256) in;
+layout(push_constant, scalar) uniform P {
+    U32Buf step;   // u32[0] = position
+    F32Buf score;  // f32[nkv]
+    U32Buf counts; // u32[2048]: gt[0..nrounds], eq[1024..]
+    U32Buf state;  // u32[0] = prefix, u32[1] = remain
+} p;
+shared uint wgt[8];
+shared uint weq[8];
+uint fkey(float f) {
+    uint u = floatBitsToUint(f);
+    return u ^ ((u >> 31) == 0u ? 0x80000000u : 0xFFFFFFFFu);
+}
+void main() {
+    uint nkv = p.step.v[0] + 1u;
+    uint nrounds = (nkv + 1023u) >> 10u;
+    uint prefix = p.state.v[0];
+    uint lid = gl_LocalInvocationIndex;
+    uint warp = gl_SubgroupID, lane = gl_SubgroupInvocationID;
+    for (uint r = gl_WorkGroupID.x; r < nrounds; r += gl_NumWorkGroups.x) {
+        uint rbase = r << 10u;
+        uint gt = 0u, eq = 0u;
+        for (uint j = lid; j < 1024u; j += 256u) {
+            uint idx = rbase + j;
+            if (idx < nkv) {
+                uint key = fkey(p.score.v[idx]);
+                gt += key > prefix ? 1u : 0u;
+                eq += key == prefix ? 1u : 0u;
+            }
+        }
+        gt = subgroupAdd(gt);
+        eq = subgroupAdd(eq);
+        if (lane == 0u) {
+            wgt[warp] = gt;
+            weq[warp] = eq;
+        }
+        barrier();
+        if (lid == 0u) {
+            uint g = 0u, e = 0u;
+            for (uint w = 0u; w < gl_NumSubgroups; w++) {
+                g += wgt[w];
+                e += weq[w];
+            }
+            p.counts.v[r] = g;
+            p.counts.v[1024u + r] = e;
+        }
+        barrier();
+    }
+}

@@ -24,7 +24,7 @@ mad-chonk-nano: OpenAI-compatible HTTP server for Mistral 5 Nano (NemoChonk)
 
   --model FILE            the Nano trunk GGUF (default: $NANO_MODEL)
   --mtp FILE              MTP-head GGUF (accepted; MTP drafting is not wired into the server yet)
-  --ctx N                 context tokens (default 65536; multiple of 4096 up to 1048576)
+  --ctx N                 context tokens (default 131072; multiple of 4096 up to 1048576)
   --host-expert-layers N  cap on trunk blocks whose routed experts may stay in host memory; the
                           loader keeps only the tensors needed to fit VRAM (default 10, 0 = all GPU)
   --host ADDR             listen address (default 127.0.0.1)
@@ -96,7 +96,7 @@ fn main() {
         .ok()
         .filter(|&n| n <= 28)
         .unwrap_or_else(|| die("--host-expert-layers: 0 to 28"));
-    let ctx: u32 = match parsed("--ctx", "65536").parse::<u32>() {
+    let ctx: u32 = match parsed("--ctx", "131072").parse::<u32>() {
         Ok(c) if (4096..=1_048_576).contains(&c) && c.is_multiple_of(4096) => c,
         _ => die("--ctx: multiple of 4096 in 4096..=1048576"),
     };

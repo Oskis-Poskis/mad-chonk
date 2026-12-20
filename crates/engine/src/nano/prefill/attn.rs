@@ -46,60 +46,68 @@ impl NanoPrefill<'_> {
             },
         );
         r.barrier();
-        // indexer scores over the whole cache, token-major (row stride ctx)
-        let score_args = AttnScoreBArgs {
-            step: self.pos.addr,
-            iq: b.aiqb,
-            wproj: b.awp,
-            ikc: cache.ikc,
-            score: b.score,
-            scale,
-            nkv: self.ctx,
-            n,
-        };
-        r.dispatch(
-            &self.attn_score_wmma,
-            [(pos0 + n).div_ceil(128), n.div_ceil(4), 1],
-            &score_args,
-        );
-        r.barrier();
-        // top-k selection per token
-        r.dispatch(
-            &self.attn_topk_b,
-            [n, 1, 1],
-            &AttnTopkBArgs {
-                step: self.pos.addr,
-                score: b.score,
-                sel: b.sel,
-                nsel: b.nsel,
-                k: IDX_TOP,
-                stride: self.ctx,
-            },
-        );
-        r.barrier();
-        // WMMA sparse attention: per token 16 heads x nsel scores use 32768 floats of scratch;
-        // split the chunk into token batches that fit in the indexer score buffer (n * ctx floats).
-        let batch = ((n as u64 * self.ctx as u64) / 32768).clamp(1, n as u64) as u32;
+        // score / top-k / sparse attention run in sub-batches that fit the score buffer (at most
+        // PF_ATTN_BATCH token rows). Per-token kernel pointers are shifted by the sub-batch offset.
+        let sb_max = self.chunk.min(PF_ATTN_BATCH);
+        let score_rows = sb_max as u64;
         let mut t0 = 0u32;
         while t0 < n {
-            let m = batch.min(n - t0);
+            let m = sb_max.min(n - t0);
             let t64 = t0 as u64;
+            let end_pos = pos0 + t0 + m;
             r.dispatch(
-                &self.attn_wmma,
-                [m, 1, 1],
-                &AttnSparseBArgs {
-                    sel: b.sel + t64 * IDX_TOP as u64 * 4,
-                    nsel: b.nsel + t64 * 4,
-                    q: b.aq + t64 * (NH * HD) as u64 * 4,
-                    kc: cache.kc,
-                    vc: cache.vc,
-                    o: b.ao + t64 * (NH * HD) as u64 * 4,
-                    scale: kq,
-                    nch: N_ATTN_CHUNKS,
+                &self.attn_score_wmma,
+                [end_pos.div_ceil(128), m.div_ceil(4), 1],
+                &AttnScoreBArgs {
+                    step: self.pos.addr + t64 * 4,
+                    iq: b.aiqb + t64 * (IH * IHD) as u64 * 4,
+                    wproj: b.awp + t64 * 64 * 4,
+                    ikc: cache.ikc,
                     score: b.score,
+                    scale,
+                    nkv: self.ctx,
+                    n: m,
                 },
             );
             r.barrier();
+            r.dispatch(
+                &self.attn_topk_b,
+                [m, 1, 1],
+                &AttnTopkBArgs {
+                    step: self.pos.addr + t64 * 4,
+                    score: b.score,
+                    sel: b.sel + t64 * IDX_TOP as u64 * 4,
+                    nsel: b.nsel + t64 * 4,
+                    k: IDX_TOP,
+                    stride: self.ctx,
+                },
+            );
+            r.barrier();
+            // WMMA sparse attention: per token 16 heads x nsel scores use 32768 floats of scratch;
+            // split further only when a sub-batch's rows cannot hold that scratch.
+            let batch = ((score_rows * self.ctx as u64) / 32768).clamp(1, m as u64) as u32;
+            let mut s0 = 0u32;
+            while s0 < m {
+                let bm = batch.min(m - s0);
+                let off = t64 + s0 as u64;
+                r.dispatch(
+                    &self.attn_wmma,
+                    [bm, 1, 1],
+                    &AttnSparseBArgs {
+                        sel: b.sel + off * IDX_TOP as u64 * 4,
+                        nsel: b.nsel + off * 4,
+                        q: b.aq + off * (NH * HD) as u64 * 4,
+                        kc: cache.kc,
+                        vc: cache.vc,
+                        o: b.ao + off * (NH * HD) as u64 * 4,
+                        scale: kq,
+                        nch: N_ATTN_CHUNKS,
+                        score: b.score,
+                    },
+                );
+                r.barrier();
+                s0 += bm;
+            }
             t0 += m;
         }
         r.barrier();

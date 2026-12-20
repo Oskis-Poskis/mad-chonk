@@ -3,7 +3,10 @@
 // Nano indexer top-k, batched: for each token t, the k (= 2048) best of nkv = pos + 1 token scores from
 // score[t][0..nkv], larger score first and the lower index on ties, written ascending into sel[t][0..nsel].
 // One workgroup of 1024 threads per token. Grid [n, 1, 1]. Memory-based radix select (3 passes of
-// 11 / 11 / 10 bits). score row stride = stride (= ctx), sel row stride = k.
+// 11 / 11 / 10 bits). score row stride = stride (= ctx), sel row stride = k. Both histogram and final
+// selection scans are coalesced: histogram passes use 16-byte score loads and the count/emit passes
+// give each lane 4 consecutive keys per round, keeping the ascending tie order and lowering loop and
+// shuffle counts 4x.
 #include "common.glsl"
 #extension GL_KHR_shader_subgroup_shuffle : require
 layout(local_size_x = 1024) in;
@@ -15,7 +18,12 @@ layout(push_constant, scalar) uniform P {
     uint k;       // = IDX_TOP
     uint stride;  // score row stride (= ctx)
 } p;
+layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer FV4 {
+    vec4 v[];
+};
 shared uint hist[2048];
+shared uint sh_base[1024];
+shared uint sh_eqbase[1024];
 shared uint sh_prefix;
 shared uint sh_remain;
 shared uint wsum[32];
@@ -44,10 +52,9 @@ void main() {
         if (lid == 0u) p.nsel.v[t] = nkv;
         return;
     }
-    uint per = (nkv + 1023u) / 1024u;
-    uint b0 = min(lid * per, nkv);
-    uint n = min(b0 + per, nkv) - b0;
-
+    FV4 SC = FV4(p.score);
+    uint sb4 = sb >> 2u;
+    uint nv = nkv >> 2u, tail = nkv & 3u;
     uint prefix = 0u, mask = 0u, remain = p.k;
     for (uint ps = 0u; ps < 3u; ps++) {
         uint shift = ps == 0u ? 21u : (ps == 1u ? 10u : 0u);
@@ -55,8 +62,17 @@ void main() {
         hist[lid] = 0u;
         hist[lid + 1024u] = 0u;
         barrier();
-        for (uint j = 0u; j < n; j++) {
-            uint key = fkey(p.score.v[sb + b0 + j]);
+        for (uint i = lid; i < nv; i += 1024u) {
+            vec4 v = SC.v[sb4 + i];
+            uint k0 = fkey(v.x), k1 = fkey(v.y), k2 = fkey(v.z), k3 = fkey(v.w);
+            if ((k0 & mask) == prefix) atomicAdd(hist[(k0 >> shift) & (nb - 1u)], 1u);
+            if ((k1 & mask) == prefix) atomicAdd(hist[(k1 >> shift) & (nb - 1u)], 1u);
+            if ((k2 & mask) == prefix) atomicAdd(hist[(k2 >> shift) & (nb - 1u)], 1u);
+            if ((k3 & mask) == prefix) atomicAdd(hist[(k3 >> shift) & (nb - 1u)], 1u);
+        }
+        if (lid < tail) {
+            uint idx = (nv << 2u) + lid;
+            uint key = fkey(p.score.v[sb + idx]);
             if ((key & mask) == prefix) atomicAdd(hist[(key >> shift) & (nb - 1u)], 1u);
         }
         barrier();
@@ -74,24 +90,103 @@ void main() {
         remain = sh_remain;
         mask |= (nb - 1u) << shift;
     }
-    uint ne = 0u, ng = 0u;
-    for (uint j = 0u; j < n; j++) {
-        uint key = fkey(p.score.v[sb + b0 + j]);
-        ne += key == prefix ? 1u : 0u;
-        ng += key > prefix ? 1u : 0u;
-    }
-    uint er = scan_excl(ne);
-    uint take_eq = er < remain ? min(ne, remain - er) : 0u;
-    uint off = scan_excl(ng + take_eq);
-    uint e = er;
-    for (uint j = 0u; j < n; j++) {
-        uint key = fkey(p.score.v[sb + b0 + j]);
-        bool take = key > prefix;
-        if (key == prefix) {
-            take = e < remain;
-            e++;
+    uint nrounds = (nkv + 1023u) >> 10u;
+    uint warp = lid >> 5u, lane = lid & 31u;
+    barrier();
+    for (uint r = warp; r < nrounds; r += 32u) {
+        uint rbase = r << 10u;
+        uint rbase4 = rbase >> 2u;
+        uint gt = 0u, eq = 0u;
+        for (uint j = 0u; j < 8u; j++) {
+            uint idx = rbase + ((j << 5u) + lane) * 4u;
+            vec4 v = SC.v[sb4 + rbase4 + (j << 5u) + lane];
+            if (idx < nkv) {
+                uint play = idx + 3u < nkv ? 0xfu : 0u;
+                uint k0 = fkey(v.x), k1 = fkey(v.y), k2 = fkey(v.z), k3 = fkey(v.w);
+                if ((play & 1u) != 0u && k0 > prefix) gt++;
+                if ((play & 1u) != 0u && k0 == prefix) eq++;
+                if ((play & 2u) != 0u && k1 > prefix) gt++;
+                if ((play & 2u) != 0u && k1 == prefix) eq++;
+                if ((play & 4u) != 0u && k2 > prefix) gt++;
+                if ((play & 4u) != 0u && k2 == prefix) eq++;
+                if ((play & 8u) != 0u && k3 > prefix) gt++;
+                if ((play & 8u) != 0u && k3 == prefix) eq++;
+                if (idx + 1u >= nkv) {
+                    if (k0 > prefix) gt++;
+                    if (k0 == prefix) eq++;
+                } else if (idx + 2u >= nkv) {
+                    if (k0 > prefix) gt++;
+                    if (k0 == prefix) eq++;
+                    if (k1 > prefix) gt++;
+                    if (k1 == prefix) eq++;
+                } else if (idx + 3u >= nkv) {
+                    if (k0 > prefix) gt++;
+                    if (k0 == prefix) eq++;
+                    if (k1 > prefix) gt++;
+                    if (k1 == prefix) eq++;
+                    if (k2 > prefix) gt++;
+                    if (k2 == prefix) eq++;
+                }
+            }
         }
-        if (take) p.sel.v[eb + off++] = b0 + j;
+        gt = subgroupAdd(gt);
+        eq = subgroupAdd(eq);
+        if (lane == 0u) {
+            hist[r] = gt;
+            hist[1024u + r] = eq;
+        }
+    }
+    barrier();
+    uint gt_in = lid < nrounds ? hist[lid] : 0u;
+    uint eq_in = lid < nrounds ? hist[1024u + lid] : 0u;
+    uint gtoff = scan_excl(gt_in);
+    uint eqoff = scan_excl(eq_in);
+    if (lid < nrounds) {
+        sh_base[lid] = gtoff + min(eqoff, remain);
+        sh_eqbase[lid] = eqoff;
+    }
+    barrier();
+    for (uint r = warp; r < nrounds; r += 32u) {
+        uint base_out = sh_base[r];
+        uint eq_base = sh_eqbase[r];
+        uint eq_run = 0u, out_run = 0u;
+        uint rbase = r << 10u;
+        uint rbase4 = rbase >> 2u;
+        for (uint j = 0u; j < 8u; j++) {
+            uint idx = rbase + ((j << 5u) + lane) * 4u;
+            uint shift4 = sb4 + rbase4 + (j << 5u) + lane;
+            vec4 v = SC.v[shift4];
+            bool v0 = idx < nkv, v1 = idx + 1u < nkv, v2 = idx + 2u < nkv, v3 = idx + 3u < nkv;
+            uint k0 = v0 ? fkey(v.x) : 0u, k1 = v1 ? fkey(v.y) : 0u;
+            uint k2 = v2 ? fkey(v.z) : 0u, k3 = v3 ? fkey(v.w) : 0u;
+            bool gt0 = v0 && k0 > prefix, eq0 = v0 && k0 == prefix;
+            bool gt1 = v1 && k1 > prefix, eq1 = v1 && k1 == prefix;
+            bool gt2 = v2 && k2 > prefix, eq2 = v2 && k2 == prefix;
+            bool gt3 = v3 && k3 > prefix, eq3 = v3 && k3 == prefix;
+            uint q0 = 0u;
+            uint q1 = eq0 ? 1u : 0u;
+            uint q2 = q1 + (eq1 ? 1u : 0u);
+            uint q3 = q2 + (eq2 ? 1u : 0u);
+            uint lane_eq = q3 + (eq3 ? 1u : 0u);
+            uint eq_excl = subgroupExclusiveAdd(lane_eq);
+            uint eq_c = eq_base + eq_run + eq_excl;
+            bool t0 = gt0 || (eq0 && eq_c + q0 < remain);
+            bool t1 = gt1 || (eq1 && eq_c + q1 < remain);
+            bool t2 = gt2 || (eq2 && eq_c + q2 < remain);
+            bool t3 = gt3 || (eq3 && eq_c + q3 < remain);
+            uint l0 = t0 ? 1u : 0u;
+            uint l1 = l0 + (t1 ? 1u : 0u);
+            uint l2 = l1 + (t2 ? 1u : 0u);
+            uint l3 = l2 + (t3 ? 1u : 0u);
+            uint take_excl = subgroupExclusiveAdd(l3);
+            uint base = eb + base_out + out_run + take_excl;
+            if (t0) p.sel.v[base] = idx;
+            if (t1) p.sel.v[base + l0] = idx + 1u;
+            if (t2) p.sel.v[base + l1] = idx + 2u;
+            if (t3) p.sel.v[base + l2] = idx + 3u;
+            eq_run += subgroupAdd(lane_eq);
+            out_run += subgroupAdd(l3);
+        }
     }
     if (lid == 0u) p.nsel.v[t] = p.k;
 }

@@ -18,6 +18,7 @@ mod load;
 mod mtp;
 mod prefill;
 mod snapshot;
+mod topk;
 pub use load::{load_mtp, load_weights};
 pub use mtp::{NanoMtpDecoder, NanoMtpW};
 pub use prefill::PF_CHUNK;
@@ -629,17 +630,6 @@ unsafe impl Args for AttnScoreArgs {}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct AttnTopkArgs {
-    step: u64,
-    score: u64,
-    sel: u64,
-    nsel: u64,
-    k: u32,
-}
-unsafe impl Args for AttnTopkArgs {}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
 struct AttnSparseArgs {
     sel: u64,
     nsel: u64,
@@ -932,12 +922,14 @@ pub struct NanoDecoder<'g> {
     cmd: Option<gpu::Commands<'g>>,
     timed: bool,
     pre: Option<Box<prefill::NanoPrefill<'g>>>,
-    /// Grid x of the decode `attn_score` kernel for the recorded command: one 256-position group per
-    /// active block of the causal scan, sized from the current position (re-recorded when it grows).
+    /// Grid x of the decode `attn_score` kernel for the recorded command (re-recorded as pos grows).
     step_score_groups: u32,
     /// Number of 64-token sparse-attention chunks for the recorded command (≤ [`N_ATTN_CHUNKS`]);
     /// also the partial stride used by `attn_sparse` and `attn_combine`.
     step_sparse_chunks: u32,
+    /// Whether the recorded command uses the parallel long-context decode top-k.
+    step_topk_long: bool,
+    topk: topk::TopkState,
     hot_ids: Buffer,
     hot: Option<HotCache>,
 }
@@ -1246,6 +1238,7 @@ impl<'g> NanoDecoder<'g> {
 
         let logits_buf = gpu.buffer(Heap::Bar, NANO_VOCAB as u64 * 4)?;
         let step = gpu.buffer(Heap::Bar, STEP_BYTES)?;
+        let topk = topk::TopkState::new(gpu)?;
         let has_host = (0..cfg.n_layer).any(|il| {
             cfg.moe[il]
                 && ["up", "down"].iter().any(|which| {
@@ -1286,8 +1279,10 @@ impl<'g> NanoDecoder<'g> {
             cmd: None,
             timed,
             pre,
-            step_score_groups: ctx.div_ceil(256).max(1) * 32,
+            step_score_groups: ctx.div_ceil(256).max(1) * 8,
             step_sparse_chunks: N_ATTN_CHUNKS,
+            step_topk_long: false,
+            topk,
             hot_ids,
             hot,
         };
@@ -1885,16 +1880,15 @@ impl<'g> NanoDecoder<'g> {
                         },
                     );
                     r.barrier();
-                    r.dispatch(
+                    self.topk.record_decode(
+                        r,
+                        step,
+                        as_.score,
+                        as_.sel,
+                        as_.nsel,
+                        IDX_TOP,
+                        self.step_topk_long,
                         &self.k.attn_topk,
-                        [1, 1, 1],
-                        &AttnTopkArgs {
-                            step,
-                            score: as_.score,
-                            sel: as_.sel,
-                            nsel: as_.nsel,
-                            k: IDX_TOP,
-                        },
                     );
                     r.barrier();
                     let kq = 1.0 / (HD as f32).sqrt();
@@ -2132,6 +2126,7 @@ impl<'g> NanoDecoder<'g> {
             p.destroy(g);
         }
         self.k.destroy(g);
+        self.topk.destroy(g);
         g.free(self.scratch.buffer);
         g.free(self.states.buffer);
         for b in self.caches.drain(..) {
@@ -2225,12 +2220,17 @@ impl<'g> NanoDecoder<'g> {
         assert_eq!(emb.len() as u64, E as u64);
         // Grids of the attention scan are bounded by the current position: the causal score kernel
         // only needs groups up to pos, and topk selects at most min(pos + 1, IDX_TOP) tokens.
-        let groups = (pos / 256 + 1).min(self.ctx.div_ceil(256).max(1)) * 32;
+        let groups = (pos / 256 + 1).min(self.ctx.div_ceil(256).max(1)) * 8;
         let chunks =
             ((pos + 1).min(IDX_TOP).div_ceil(64) as usize).clamp(1, N_ATTN_CHUNKS as usize) as u32;
-        if groups != self.step_score_groups || chunks != self.step_sparse_chunks {
+        let topk_long = pos >= IDX_TOP;
+        if groups != self.step_score_groups
+            || chunks != self.step_sparse_chunks
+            || topk_long != self.step_topk_long
+        {
             self.step_score_groups = groups;
             self.step_sparse_chunks = chunks;
+            self.step_topk_long = topk_long;
             self.rerecord()?;
         }
         // SAFETY: the GPU is idle between steps.
@@ -2329,7 +2329,7 @@ mod tests {
             r.dispatch(
                 &k.attn_topk,
                 [1, 1, 1],
-                &AttnTopkArgs {
+                &crate::nano::topk::AttnTopkArgs {
                     step,
                     score,
                     sel,
