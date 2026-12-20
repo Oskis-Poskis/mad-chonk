@@ -1,8 +1,8 @@
 # Server guide
 
-[mad-nano](../README.md#mad-nano) · [mad-queen](../README.md#mad-queen) · [options](#options)
+[mad-chonk-nano](../README.md#mad-chonk-nano) · [mad-chonk-qwen4](../README.md#mad-chonk-qwen4) · [options](#options)
 
-`mad-queen-server` serves Qwen4-35B-A3B and `mad-nano-server` serves NemoChonk behind an
+`mad-chonk-qwen4` serves Qwen4-35B-A3B and `mad-chonk-nano` serves NemoChonk behind an
 OpenAI-compatible HTTP API. Keep both on `127.0.0.1` for trusted local clients: they have no
 authentication and share prompt and image caches within the process. A `cache_prompt: false`
 request bypasses reuse for that request without erasing earlier conversations.
@@ -25,7 +25,7 @@ level; `medium` maps to `high`.
 | GET | `/slots` | Live slot and decoding state |
 | GET | `/metrics` | Prometheus text metrics |
 
-`/v1/messages` and `/v1/messages/count_tokens` are supported by `mad-queen-server`; the Nano
+`/v1/messages` and `/v1/messages/count_tokens` are supported by `mad-chonk-qwen4`; the Nano
 server exposes the OpenAI-style endpoints plus `/tokenize`, `/detokenize`, `/apply-template`,
 `/slots`, `/models`, `/health`, and `/metrics`.
 
@@ -67,19 +67,19 @@ Options for both engines:
 
 | Flag | Meaning |
 | --- | --- |
-| `--model FILE` | First model shard (for split models the second is read beside it). `mad-queen-server` defaults to `AMD_ENGINE_MODEL` or its model lookup paths; `mad-nano-server` defaults to `NANO_MODEL`. |
+| `--model FILE` | First model shard (for split models the second is read beside it). `mad-chonk-qwen4` defaults to `AMD_ENGINE_MODEL` or its model lookup paths; `mad-chonk-nano` defaults to `NANO_MODEL`. |
 | `--host ADDR`, `--port N` | Listen address and port (default `127.0.0.1:8090`). |
-| `--device INDEX\|NAME` | Select the Vulkan device. `mad-queen-server` also has `--list-devices`. |
-| `--ctx N` | Context size in tokens. `mad-queen-server` accepts multiples of 4096 from 16384 to 524288 (default 131072); `mad-nano-server` accepts multiples of 4096 up to 1048576 (default 65536). |
+| `--device INDEX\|NAME` | Select the Vulkan device. `mad-chonk-qwen4` also has `--list-devices`. |
+| `--ctx N` | Context size in tokens. `mad-chonk-qwen4` accepts multiples of 4096 from 16384 to 524288 (default 131072); `mad-chonk-nano` accepts multiples of 4096 up to 1048576 (default 65536). |
 | `--preload` | Load the model at startup instead of the first chat request. |
 | `--idle-unload SECONDS` | Free the card after this long without a request. |
-| `--alias NAME` | Model name reported in responses (default `amd-engine` on mad-queen, `nano` on mad-nano). |
+| `--alias NAME` | Model name reported in responses (default `amd-engine` on mad-chonk-qwen4, `nano` on mad-chonk-nano). |
 | `--temp N`, `--top-p N`, `--top-k N`, `--presence-penalty N` | Defaults for requests that omit the field. |
 
-`mad-nano-server` also supports `--mtp FILE` (accepted; MTP drafting is not wired into the
+`mad-chonk-nano` also supports `--mtp FILE` (accepted; MTP drafting is not wired into the
 server yet), `--host-expert-layers N` (0 to 28, default 10), and `--chat-template-file FILE`.
 
-`mad-queen-server` also supports:
+`mad-chonk-qwen4` also supports:
 
 | Flag | Meaning |
 | --- | --- |
@@ -102,7 +102,7 @@ The Qwen4 server reads these environment variables (in addition to the model loo
 `AMD_ENGINE_DFLASH2`, `AMD_ENGINE_DFLASH2_MIN_CONF`, `AMD_ENGINE_ADAPT_MTP`,
 `AMD_ENGINE_SPEC_ADAPTIVE`, `AMD_ENGINE_CKPT_EVERY`, `AMD_ENGINE_PLE_CACHE`,
 `AMD_ENGINE_PREFIX_CACHE_MB`, `PF_F16`, `PF_MAX_TOK`, `PF_BATCH_TOK`, `PF_EXP_AHEAD`, and
-`PF_EXP_WAHEAD`. `mad-queen-server --help` lists their defaults.
+`PF_EXP_WAHEAD`. `mad-chonk-qwen4 --help` lists their defaults.
 
 ## Prefill and batching
 

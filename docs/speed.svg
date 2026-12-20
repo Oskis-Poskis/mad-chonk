@@ -1,40 +1,47 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="640" viewBox="0 0 1000 640" role="img" aria-labelledby="speed-title speed-desc">
   <title id="speed-title">mad-chonk speed vs llama.cpp on RX 7900 XTX</title>
-  <desc id="speed-desc">Greedy generation speed in tokens per second. mad-nano (NemoChonk UD-IQ2_XXS, 32768 context): prefill 717–756 with llama.cpp vs 2,910.5 with mad-chonk; decode 62.7–66.4 vs 170.5. mad-queen (Qwen4-35B-A3B Swift Heretic IQ3_XXS, 262144 context): prefill 3,600–3,900 vs 5,300–5,500; decode 160–200 vs 330–370.</desc>
+  <desc id="speed-desc">Greedy generation speed in tokens per second. mad-chonk-nano (NemoChonk UD-IQ2_XXS, 32768 context): prefill 717–756 with llama.cpp vs 2,910.5 with mad-chonk; decode 62.7–66.4 vs 170.5. mad-chonk-qwen4 (Qwen4-35B-A3B Swift Heretic IQ3_XXS, 262144 context): prefill 3,600–3,900 vs 5,300–5,500; decode 160–200 vs 330–370.</desc>
   <style>
     .sans { font-family: "Helvetica", "Nimbus Sans", "Liberation Sans", Arial, sans-serif; }
     .mono { font-family: "IBM Plex Mono", "SFMono-Regular", Menlo, Consolas, "DejaVu Sans Mono", monospace; }
-    .kicker { font-size: 11px; font-weight: 700; letter-spacing: 1.9px; fill: #99FFE4; }
+    .kicker { font-size: 11px; font-weight: 700; letter-spacing: 1.9px; fill: #93D6B2; }
     .title { font-size: 40px; font-weight: 700; letter-spacing: -1.5px; fill: #FFFFFF; }
     .subtitle { font-size: 10.5px; font-weight: 400; letter-spacing: 0.2px; fill: #8B8B8B; }
-    .tag { font-size: 10.5px; font-weight: 700; letter-spacing: 1.8px; fill: #99FFE4; }
+    .tag { font-size: 10.5px; font-weight: 700; letter-spacing: 1.8px; fill: #93D6B2; }
     .model { font-size: 24px; font-weight: 700; letter-spacing: -0.4px; fill: #FFFFFF; }
     .model-sub { font-size: 11px; font-weight: 400; fill: #8B8B8B; }
     .badge { font-size: 10px; font-weight: 500; fill: #B8B8B8; }
     .col { font-size: 9.5px; font-weight: 700; letter-spacing: 1.25px; fill: #7A7A7A; }
-    .col-hot { fill: #99FFE4; }
+    .col-hot { fill: #93D6B2; }
     .metric { font-size: 15px; font-weight: 700; fill: #E8E8E8; }
     .val { font-size: 15px; font-weight: 500; fill: #A0A0A0; font-variant-numeric: tabular-nums; }
-    .val-hot { font-size: 19px; font-weight: 700; letter-spacing: -0.35px; fill: #99FFE4; font-variant-numeric: tabular-nums; }
+    .val-hot { font-size: 19px; font-weight: 700; letter-spacing: -0.35px; fill: #93D6B2; font-variant-numeric: tabular-nums; }
     .unit { font-size: 10px; font-weight: 400; fill: #6F6F6F; }
     .foot { font-size: 9.5px; font-weight: 400; letter-spacing: 0.3px; fill: #8B8B8B; }
   </style>
+  <defs>
+    <clipPath id="outer">
+      <rect width="1000" height="640" rx="12"/>
+    </clipPath>
+  </defs>
 
-  <rect width="1000" height="640" fill="#101010"/>
+  <g clip-path="url(#outer)">
+    <rect width="1000" height="640" fill="#101010"/>
+  </g>
 
   <g class="sans">
     <!-- Header -->
-    <rect x="40" y="31" width="6" height="6" fill="#99FFE4"/>
+    <rect x="40" y="31" width="6" height="6" fill="#93D6B2"/>
     <text x="54" y="38" class="mono kicker">MAD-CHONK</text>
     <text x="40" y="84" class="title">Speed</text>
     <text x="40" y="105" class="mono subtitle">RX 7900 XTX · greedy generation · tokens per second</text>
     <line x1="40" y1="122" x2="960" y2="122" stroke="#282828" stroke-width="1"/>
 
-    <!-- mad-nano card -->
+    <!-- mad-chonk-nano card -->
     <g>
       <rect x="40.5" y="138.5" width="919" height="221" fill="#141414" stroke="#282828" stroke-width="1"/>
 
-      <text x="64" y="163" class="mono tag">MAD-NANO</text>
+      <text x="64" y="163" class="mono tag">MAD-CHONK-NANO</text>
       <text x="64" y="192" class="model">NemoChonk</text>
       <text x="64" y="211" class="mono model-sub">Mistral 5 Nano 95B-A7B</text>
 
@@ -55,7 +62,7 @@
       <rect x="380" y="285" width="62.3" height="3" fill="#4A4A4A"/>
       <text x="696" y="275" class="mono val-hot">2,910.5<tspan dx="5" class="mono unit">tok/s</tspan></text>
       <rect x="696" y="285" width="240" height="3" fill="#252525"/>
-      <rect x="696" y="285" width="240" height="3" fill="#99FFE4"/>
+      <rect x="696" y="285" width="240" height="3" fill="#93D6B2"/>
 
       <!-- Decode -->
       <text x="64" y="325" class="metric">Decode</text>
@@ -64,14 +71,14 @@
       <rect x="380" y="335" width="93.5" height="3" fill="#4A4A4A"/>
       <text x="696" y="325" class="mono val-hot">170.5<tspan dx="5" class="mono unit">tok/s</tspan></text>
       <rect x="696" y="335" width="240" height="3" fill="#252525"/>
-      <rect x="696" y="335" width="240" height="3" fill="#99FFE4"/>
+      <rect x="696" y="335" width="240" height="3" fill="#93D6B2"/>
     </g>
 
-    <!-- mad-queen card -->
+    <!-- mad-chonk-qwen4 card -->
     <g>
       <rect x="40.5" y="376.5" width="919" height="221" fill="#141414" stroke="#282828" stroke-width="1"/>
 
-      <text x="64" y="401" class="mono tag">MAD-QUEEN</text>
+      <text x="64" y="401" class="mono tag">MAD-CHONK-QWEN4</text>
       <text x="64" y="430" class="model">Qwen4-35B-A3B</text>
       <text x="64" y="449" class="mono model-sub">Swift Heretic</text>
 
@@ -92,7 +99,7 @@
       <rect x="380" y="523" width="170.2" height="3" fill="#4A4A4A"/>
       <text x="696" y="513" class="mono val-hot">5,300–5,500<tspan dx="5" class="mono unit">tok/s</tspan></text>
       <rect x="696" y="523" width="240" height="3" fill="#252525"/>
-      <rect x="696" y="523" width="240" height="3" fill="#99FFE4"/>
+      <rect x="696" y="523" width="240" height="3" fill="#93D6B2"/>
 
       <!-- Decode -->
       <text x="64" y="563" class="metric">Decode</text>
@@ -101,7 +108,7 @@
       <rect x="380" y="573" width="129.7" height="3" fill="#4A4A4A"/>
       <text x="696" y="563" class="mono val-hot">330–370<tspan dx="5" class="mono unit">tok/s</tspan></text>
       <rect x="696" y="573" width="240" height="3" fill="#252525"/>
-      <rect x="696" y="573" width="240" height="3" fill="#99FFE4"/>
+      <rect x="696" y="573" width="240" height="3" fill="#93D6B2"/>
     </g>
 
     <!-- Footer -->

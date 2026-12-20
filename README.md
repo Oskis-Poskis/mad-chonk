@@ -10,7 +10,7 @@
 [![Vulkan](https://img.shields.io/badge/Vulkan-RADV-red?logo=vulkan&logoColor=white)](https://www.vulkan.org/)
 [![GPU](https://img.shields.io/badge/GPU-RX%207900%20XTX-ED1C24?logo=amd&logoColor=white)](#requirements)
 
-[mad-nano](#mad-nano) · [mad-queen](#mad-queen) · [speed](#speed) · [run](#run) · [credits](#credits)
+[mad-chonk-nano](#mad-chonk-nano) · [mad-chonk-qwen4](#mad-chonk-qwen4) · [speed](#speed) · [run](#run) · [credits](#credits)
 
 </div>
 
@@ -18,8 +18,8 @@
 
 | Engine | Model | Run with |
 | --- | --- | --- |
-| **mad-nano** | NemoChonk (Mistral 5 Nano 95B-A7B) | `mad-nano-server` |
-| **mad-queen** | Qwen4-35B-A3B | `mad-queen-server`, `mad-chonk` CLI |
+| **mad-chonk-nano** | NemoChonk (Mistral 5 Nano 95B-A7B) | `mad-chonk-nano` |
+| **mad-chonk-qwen4** | Qwen4-35B-A3B | `mad-chonk-qwen4`, `mad-chonk` CLI |
 
 Both are single-model engines built on a Rust host, hand-written GLSL compute kernels, and an
 OpenAI-compatible HTTP server.
@@ -29,17 +29,17 @@ OpenAI-compatible HTTP server.
 Measured on an RX 7900 XTX with greedy generation. Each card puts the same-machine llama.cpp
 reference on the left and mad-chonk on the right.
 
-![Speed on RX 7900 XTX: mad-nano and mad-queen vs llama.cpp](docs/speed.svg)
+![Speed on RX 7900 XTX: mad-chonk-nano and mad-chonk-qwen4 vs llama.cpp](docs/speed.svg)
 
-The llama.cpp references were measured on the same RX 7900 XTX: mad-nano against llama.cpp
-master `76559a2ae` (HIP, `-ngl 99 -fa on -ncmoe 8`) for pp8192/tg256, and mad-queen against
-llama.cpp's rdna-boosts fork (ROCm, 131072 context, Q8_0 KV, MTP n3) on the base GSQ-RCO
-`IQ3_XXS` build. Prompt lengths differ between engines, so compare each pair within its own
-card.
+The llama.cpp references were measured on the same RX 7900 XTX: mad-chonk-nano against
+llama.cpp master `76559a2ae` (HIP, `-ngl 99 -fa on -ncmoe 8`) for pp8192/tg256, and
+mad-chonk-qwen4 against llama.cpp's rdna-boosts fork (ROCm, 131072 context, Q8_0 KV, MTP n3)
+on the base GSQ-RCO `IQ3_XXS` build. Prompt lengths differ between engines, so compare each
+pair within its own card.
 
-The mad-nano card uses `--ctx 32768 --host-expert-layers 9`; the mad-queen card uses the
-Swift Heretic `IQ3_XXS` build at 262144 context with F16 K/V and speculative decoding.
-Absolute rates vary a few percent with desktop load and clocks.
+The mad-chonk-nano card uses `--ctx 32768 --host-expert-layers 9`; the mad-chonk-qwen4 card
+uses the Swift Heretic `IQ3_XXS` build at 262144 context with F16 K/V and speculative
+decoding. Absolute rates vary a few percent with desktop load and clocks.
 
 ## Run
 
@@ -50,12 +50,12 @@ cargo build --release
 ```
 
 ```sh
-# mad-nano — NemoChonk
-target/release/mad-nano-server \
+# mad-chonk-nano — NemoChonk
+target/release/mad-chonk-nano \
   --model /path/to/NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf
 
-# mad-queen — Qwen4-35B-A3B
-target/release/mad-queen-server \
+# mad-chonk-qwen4 — Qwen4-35B-A3B
+target/release/mad-chonk-qwen4 \
   --model /path/to/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
 ```
 
@@ -69,7 +69,7 @@ target/release/mad-chonk \
   --model /path/to/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf info
 ```
 
-Minimal request (use `"model": "amd-engine"` with mad-queen):
+Minimal request (use `"model": "amd-engine"` with mad-chonk-qwen4):
 
 ```sh
 curl http://127.0.0.1:8090/v1/chat/completions \
@@ -77,9 +77,9 @@ curl http://127.0.0.1:8090/v1/chat/completions \
   -d '{"model":"nano","messages":[{"role":"user","content":"Hello"}]}'
 ```
 
-## mad-nano
+## mad-chonk-nano
 
-NemoChonk via `mad-nano-server`.
+NemoChonk via `mad-chonk-nano`.
 
 - Tested model: [Unsloth NemoChonk GGUF](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF),
   `UD-IQ2_XXS`.
@@ -88,9 +88,9 @@ NemoChonk via `mad-nano-server`.
 - Endpoints: `/v1/chat/completions`, `/v1/models`, `/tokenize`, `/detokenize`,
   `/apply-template`, `/slots`, `/metrics`, `/health`.
 
-## mad-queen
+## mad-chonk-qwen4
 
-Qwen4-35B-A3B via `mad-queen-server`; inspect models with the `mad-chonk` CLI.
+Qwen4-35B-A3B via `mad-chonk-qwen4`; inspect models with the `mad-chonk` CLI.
 
 - Supported: Qwen4-35B-A3B GGUF, including the `UD-IQ4_XS` layout and SC117 quant layouts
   (such as the Swift Heretic GSQ-RCO `IQ3_XXS` build). The second shard is read beside the first.
@@ -118,9 +118,8 @@ need the GPU or model files are skipped or `#[ignore]`d; run GPU tests one at a 
 
 ## Repository layout
 
-- `crates/nano-server` — mad-nano HTTP server (`mad-nano-server`).
-- `crates/server`, `crates/cli` — mad-queen HTTP server (`mad-queen-server`) and model CLI
-  (`mad-chonk`).
+- `crates/nano-server` — NemoChonk server (`mad-chonk-nano`).
+- `crates/server`, `crates/cli` — Qwen4 server (`mad-chonk-qwen4`) and model CLI (`mad-chonk`).
 - `crates/engine`, `crates/gpu`, `kernels/` — shared engine, Vulkan host layer, and GLSL kernels.
 - `crates/model`, `crates/gguf`, `crates/quant`, `crates/tokenizer`, `crates/template`,
   `crates/reference`, `crates/vision` — model loading, quant formats, reference code, and

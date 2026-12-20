@@ -1,6 +1,6 @@
-//! mad-nano-server: OpenAI-compatible HTTP server for Mistral 5 Nano (NemoChonk 95B-A7B,
+//! mad-chonk-nano: OpenAI-compatible HTTP server for Mistral 5 Nano (NemoChonk 95B-A7B,
 //! `engine::nano`): chunked prefill on f16 GEMMs, decode steps, tekken-num3 tokenizer, NemoChonk
-//! chat template. A separate path from the Qwen4 server (`mad-queen-server`); the model is loaded
+//! chat template. A separate path from the Qwen4 server (`mad-chonk-qwen4`); the model is loaded
 //! by the first chat request (or at once with `--preload`) and freed after `--idle-unload` seconds
 //! without a request.
 
@@ -20,7 +20,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 const USAGE: &str = "\
-mad-nano-server: OpenAI-compatible HTTP server for Mistral 5 Nano (NemoChonk)
+mad-chonk-nano: OpenAI-compatible HTTP server for Mistral 5 Nano (NemoChonk)
 
   --model FILE            the Nano trunk GGUF (default: $NANO_MODEL)
   --mtp FILE              MTP-head GGUF (accepted; MTP drafting is not wired into the server yet)
@@ -40,7 +40,7 @@ mad-nano-server: OpenAI-compatible HTTP server for Mistral 5 Nano (NemoChonk)
 ";
 
 fn die(msg: impl Into<String>) -> ! {
-    eprintln!("mad-nano-server: {}", msg.into());
+    eprintln!("mad-chonk-nano: {}", msg.into());
     std::process::exit(2)
 }
 
@@ -50,7 +50,7 @@ fn main() {
         return print!("{USAGE}");
     }
     if a.iter().any(|x| x == "--version") {
-        return println!("mad-nano-server {}", env!("CARGO_PKG_VERSION"));
+        return println!("mad-chonk-nano {}", env!("CARGO_PKG_VERSION"));
     }
     const VALUE_FLAGS: &[&str] = &[
         "--model",
@@ -125,7 +125,7 @@ fn main() {
     };
     if let Some(mtp) = get("--mtp") {
         eprintln!(
-            "mad-nano-server: --mtp {mtp}: MTP drafting is not wired into the server yet; ignored"
+            "mad-chonk-nano: --mtp {mtp}: MTP drafting is not wired into the server yet; ignored"
         );
     }
     let w = Arc::new(
@@ -146,7 +146,7 @@ fn main() {
             .unwrap_or_else(|e| die(format!("chat template: {e}"))),
     };
     if tpl.kind() != template::Kind::Nemochonk {
-        eprintln!("mad-nano-server: warning: the chat template is not the NemoChonk one");
+        eprintln!("mad-chonk-nano: warning: the chat template is not the NemoChonk one");
     }
     let eog = vec![tok.eos];
     let addr = format!(
@@ -206,9 +206,9 @@ fn main() {
             .await
             .unwrap_or_else(|e| die(format!("cannot listen on {addr}: {e}")));
         if !listener.local_addr().is_ok_and(|a| a.ip().is_loopback()) {
-            eprintln!("mad-nano-server: warning: non-loopback listener without authentication. Restrict access to trusted clients.");
+            eprintln!("mad-chonk-nano: warning: non-loopback listener without authentication. Restrict access to trusted clients.");
         }
-        eprintln!("mad-nano-server: listening on http://{addr}");
+        eprintln!("mad-chonk-nano: listening on http://{addr}");
         let serve = axum::serve(listener, app::router(app));
         let mut term =
             tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap();

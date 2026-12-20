@@ -19,7 +19,7 @@ export CARGO_TARGET_DIR="$build"
 export RUSTFLAGS="--remap-path-prefix=$HOME=/home/user --remap-path-prefix=$PWD=/src/mad-chonk"
 
 cargo build --locked --release -p server -p cli -p benchrun --bins "${features[@]}"
-strip -o "$stage/server" "$build/release/mad-queen-server"
+strip -o "$stage/server" "$build/release/mad-chonk-qwen4"
 for name in mad-chonk bench-env bench-endpoint; do
     strip -o "$stage/$name" "$build/release/$name"
 done

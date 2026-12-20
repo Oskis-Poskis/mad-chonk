@@ -7,7 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "mad-queen-server"
+name = "mad-chonk-qwen4"
 path = "src/main.rs"
 
 [dependencies]

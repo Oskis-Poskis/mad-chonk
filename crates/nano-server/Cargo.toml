@@ -7,7 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "mad-nano-server"
+name = "mad-chonk-nano"
 path = "src/main.rs"
 
 [dependencies]
