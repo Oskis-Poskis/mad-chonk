@@ -74,14 +74,19 @@ map. Reported 7900 XT results:
 Good design reference for host-spilled Qwen4 experts and our hot-cache work; too large
 and model/layout-specific for a direct port.
 
-### luochenyi2025/AMD-Engine-7900XTX: MTP `hnorm` full-width patch
+### luochenyi2025/AMD-Engine-7900XTX: MTP `hnorm` full-width patch (rejected)
 
-- Patch changes `kernels/mtp_in.comp` to compute RMSNorm over the full 8192 width
-  (4 streams × 2048) instead of per-stream 2048. Claimed +16.5% prefill on a 6,040-token
-  prompt (4,352→5,071 tok/s) with 10/10 greedy matches.
-- Our `mtp_in.comp` still uses per-stream 2048. Because it changes draft input math,
-  validate against the reference and run `spec_equals_plain`, acceptance, and greedy-parity
-  gates before considering it.
+- Patch changes `kernels/mtp_in.comp` to compute the hidden-state RMSNorm over the full 8192
+  width (4 streams × 2048) instead of per-stream 2048, while multiplying each stream by its own
+  `hnorm[2048*s..]`. That contradicts the reference (`crates/reference/src/mtp.rs`: per-stream
+  `rms_norm` over `h[o..o+2048]`) and changes draft input math, so it can only alter MTP
+  acceptance; it cannot change trunk logits or explain a prefill gain. The patch also leaves
+  `pf_mtp_in.comp` (the batched prefill/draft-cache path) per-stream, so on our tree it would
+  make the decode and prefill MTP paths disagree.
+- The fork later retracted the "−23% wall time" attribution and its pre-fix baseline was
+  unarchived; the remaining "+16.5% prefill" is a single unpaired 6,040-token case. Keep our
+  per-stream `mtp_in.comp`: `mtp_vs_reference` matches the CPU oracle (43/43 greedy picks,
+  worst rel-L2 6.2e-6 logits / 7.5e-6 h_out on draft chain).
 - Same fork: Mesa 26.3.2 `libvulkan_radeon.so` gave +5.3–8.1% decode (system-level, not
   engine source); `PF_GEMM_AHEAD=4` regressed decode −1.7% (VGPR 48→96, occupancy halved).
 
@@ -118,9 +123,14 @@ and model/layout-specific for a direct port.
 
 ## Suggested order for Qwen4 work
 
-1. Validate the `mtp_in.comp` full-width RMSNorm patch against reference/spec parity.
-2. Audit K=256 Q4_K hyper-connection projections for lane occupancy.
-3. Compare IQ prefill decoders against `#32919` prefetch and `osahum` F16D patterns.
-4. If long context (384K–1M) becomes a goal, port `2efa83ca` windows/batching first, then
+1. ~~Validate the `mtp_in.comp` full-width RMSNorm patch~~ — rejected (above).
+2. K=256 Q4_K/Q5_K HC up projections: shipped `POS=16` (64 rows per workgroup) for the
+   generic `hc_up` kernel; Q6_K already had POS 16, Q8_0 has the opt-in fast kernel.
+3. IQ1_M expert prefill WAHEAD prefetch: shipped bit-identical `w16_fetch`/`w16_from`
+   (64-bit loads) and enabled the WAHEAD specialization constant for `gemm_exp_iq1_m`.
+   Swift has only one IQ1_M layer, so endpoint prefill is unchanged within noise; models
+   with many IQ1_M layers benefit when `PF_EXP_WAHEAD=1` is enabled.
+4. Compare remaining IQ prefill decoders against `#32919` prefetch and `osahum` F16D patterns.
+5. If long context (384K–1M) becomes a goal, port `2efa83ca` windows/batching first, then
    evaluate `c3aa9d1b2` expert replicas or an arjeousski-style dynamic cache.
-5. Check whether Qwen4 host-side MoE bookkeeping warrants in-graph cache ops (`#34984`).
+6. Check whether Qwen4 host-side MoE bookkeeping warrants in-graph cache ops (`#34984`).

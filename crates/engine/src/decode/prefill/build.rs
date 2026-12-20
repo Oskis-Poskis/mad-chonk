@@ -474,7 +474,7 @@ impl Prefill {
                         "gemm_exp_iq1_m",
                         kernels::GEMM_EXP_IQ1_M,
                         32,
-                        &[expert, exp_ahead, 0],
+                        &[expert, exp_ahead, exp_wahead],
                     )?,
                 ),
             ],
