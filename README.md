@@ -15,7 +15,7 @@
 
 <a id="speed"></a>
 
-![Speed on RX 7900 XTX: mad-chonk-nano and mad-chonk-qwen4 vs llama.cpp](docs/speed.svg)
+![Speed on RX 7900 XTX: mad-chonk-nano and mad-chonk-qwen4 vs llama.cpp](docs/speed-card.svg)
 
 The llama.cpp references were measured on the same RX 7900 XTX: mad-chonk-nano against
 llama.cpp master `76559a2ae` (HIP, `-ngl 99 -fa on -ncmoe 8`) for pp8192/tg256, and
