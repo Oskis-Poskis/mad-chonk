@@ -4,7 +4,6 @@
 
 **A Vulkan inference engine for two local models on the Radeon RX 7900 XTX.**
 
-[![CI](https://github.com/Oskis-Poskis/mad-chonk/actions/workflows/ci.yml/badge.svg)](https://github.com/Oskis-Poskis/mad-chonk/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.99.1-orange?logo=rust&logoColor=white)](rust-toolchain.toml)
 [![Vulkan](https://img.shields.io/badge/Vulkan-RADV-red?logo=vulkan&logoColor=white)](https://www.vulkan.org/)
