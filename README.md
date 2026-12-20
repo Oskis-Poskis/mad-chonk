@@ -15,17 +15,42 @@
 
 <a id="speed"></a>
 
-![Speed on RX 7900 XTX: mad-chonk-nano and mad-chonk-qwen4 vs llama.cpp](docs/speed-card.svg)
+**Speed on RX 7900 XTX · greedy generation · tokens per second**
+
+| Engine | Model | Quant | Context | Metric | llama.cpp (tok/s) | mad-chonk (tok/s) |
+| --- | --- | --- | ---: | --- | ---: | ---: |
+| **mad-chonk-nano** | NemoChonk (Mistral 5 Nano 95B-A7B) | `UD-IQ2_XXS` | 32768 | Prefill | 717–756 | **2,910.5** |
+| | | | | Decode | 62.7–66.4 | **170.5** |
+| **mad-chonk-qwen4** | Qwen4-35B-A3B (Swift Heretic) | `IQ3_XXS` | 262144 | Prefill | 3,600–3,900 | **5,200–5,300** |
+| | | | | Decode | 160–200 | **330–370** |
 
 The llama.cpp references were measured on the same RX 7900 XTX: mad-chonk-nano against
 llama.cpp master `76559a2ae` (HIP, `-ngl 99 -fa on -ncmoe 8`) for pp8192/tg256, and
 mad-chonk-qwen4 against llama.cpp's rdna-boosts fork (ROCm, 131072 context, Q8_0 KV, MTP n3)
 on the base GSQ-RCO `IQ3_XXS` build. Prompt lengths differ between engines, so compare each
-pair within its own card.
+pair within its own engine's rows.
 
-The mad-chonk-nano card uses `--ctx 32768 --host-expert-layers 9`; the mad-chonk-qwen4 card
-uses the Swift Heretic `IQ3_XXS` build at 262144 context with F16 K/V and speculative
+The mad-chonk-nano rows use `--ctx 32768 --host-expert-layers 9`; the mad-chonk-qwen4 rows
+use the Swift Heretic `IQ3_XXS` build at 131072/262144 context with F16 K/V and speculative
 decoding. Absolute rates vary a few percent with desktop load and clocks.
+
+**Workload benchmarks** (median of 5 seeds · temp 1.0 / top_p 0.95 / top_k 20 · 512 output tokens · cold prompt · first output is time to first token)
+
+| Engine | Workload | Window | Input tokens | Output tokens | Prefill | First output | Decode |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| NANO | Reasoning | 32K | 385 | 512 | 1,776 tok/s | 217 ms | 176.7 tok/s |
+| NANO | Copy | 32K | 1,221 | 512 | 2,592 tok/s | 471 ms | 177.9 tok/s |
+| NANO | Code guide | 32K | 18,397 | 512 | 2,913 tok/s | 6.32 s | 170.0 tok/s |
+| QWEN4 | Reasoning | 128K | 407 | 512 | 3,929 tok/s | 111 ms | 339.3 tok/s |
+| QWEN4 | Copy | 128K | 1,307 | 512 | 5,230 tok/s | 259 ms | 313.5 tok/s |
+| QWEN4 | Code guide | 128K | 19,505 | 512 | 5,384 tok/s | 3.63 s | 352.2 tok/s |
+| QWEN4 | Reasoning | 256K | 407 | 512 | 3,911 tok/s | 112 ms | 339.6 tok/s |
+| QWEN4 | Copy | 256K | 1,307 | 512 | 5,197 tok/s | 260 ms | 312.9 tok/s |
+| QWEN4 | Code guide | 256K | 19,505 | 512 | 5,340 tok/s | 3.66 s | 347.7 tok/s |
+| QWEN4 | Source code | 256K | 249,978 | 512 | 4,896 tok/s | 51.07 s | 322.2 tok/s |
+
+Nano uses a different chat template, so its rendered input token counts differ from Qwen4 for
+the same prompt names. [Visual speed card](docs/speed-card.svg).
 
 ## Engines
 
