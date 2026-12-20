@@ -28,6 +28,12 @@ layout(push_constant, scalar) uniform P {
 layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer XV4 { vec4 v[]; };
 #include "mvr_iq_fast_common.glsl"
 
+float relu2_epilogue(float v) {
+    float t = 16.0 * tanh(v / 16.0);
+    t = max(t, 0.0);
+    return t * t;
+}
+
 void main() {
     uint t = gl_LocalInvocationIndex;
     iq_init_lds(p.lut, t);
@@ -59,12 +65,12 @@ void main() {
 
         float v0 = live && row0 < rend ? iq_eval_sub32(raw0, is, xr) : 0.0;
         for (uint o = 16u; o > 0u; o >>= 1u) v0 += subgroupShuffleXor(v0, o);
-        if (lane == 0u && row0 < rend) F32Buf(p.y).v[bslot * p.y_stride + row0] = v0;
+        if (lane == 0u && row0 < rend) F32Buf(p.y).v[bslot * p.y_stride + row0] = relu2_epilogue(v0);
 
         if (i0 + 1u < iters) {
             float v1 = live && row1 < rend ? iq_eval_sub32(raw1, is, xr) : 0.0;
             for (uint o = 16u; o > 0u; o >>= 1u) v1 += subgroupShuffleXor(v1, o);
-            if (lane == 0u && row1 < rend) F32Buf(p.y).v[bslot * p.y_stride + row1] = v1;
+            if (lane == 0u && row1 < rend) F32Buf(p.y).v[bslot * p.y_stride + row1] = relu2_epilogue(v1);
         }
     }
 }

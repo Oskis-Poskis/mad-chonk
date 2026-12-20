@@ -214,5 +214,51 @@ the `load_experts` host-streaming path must carry ~4–6 layers' experts (or bui
   diff 0). Server smoke on the 5406-token prompt: turn 2 (5413 tokens, 5406 cached) TTFT 3350 ms cold
   → 89 ms warm even with an auxiliary title request in between (prompt_n 7, prompt_s 72 ms including
   the first decode step); warm and cold turn-2 responses identical.
+- N3 decode kernel/graph pass (uncommitted on `c392f2c`): `nano_gdn_delta` keeps the GDN state in
+  registers across the three householder steps and stores it once; `nano_gdn_norm` runs one warp per
+  head (32 threads, 2 values/lane, no shared memory or barriers); the MoE graph is reordered so
+  router + latent_down are issued during the mixer, routing during the mixer barriers, independent
+  FFN groups share barriers, and the routed up kernel writes relu² directly into `h`; the K=768 routed
+  IQ up kernels (`mvr_iq_*_768_fast`, Nano-only; MTP uses MXFP4) fuse the soft-capped relu² epilogue;
+  new rows-walking Q8_0 latent kernels `nano_mv_q8_3072` / `nano_mv_q8_768` dispatch through
+  `q8_latent`. Server decode 200 tokens **151.9–152.4 tok/s** in the pass sweep (145.3 at `c392f2c`);
+  a re-run after the KWin-to-iGPU desktop change measured 142.2 tok/s greedy / 141.2 default sampling
+  (same server flags), so absolute rates depend on desktop/clock state and only same-session A/B is
+  comparable. Parity: UD e2e 16/16 argmax, worst KL 5.8e-10, logits rel-L2 1.1e-5; long e2e argmax
+  equal, KL 4.0e-4; prefill suite 3/3 (21-token KL 1.23e-4, two-chunk 2.70e-3, snapshot diff 0);
+  MTP worst KL 3.34e-10 / hidden rel-L2 9.4e-6. Tried/reverted
+  without a measurable win: rows-walking Q5_K K=3072 kernel (`mvd_q5_k_3072`; head 0.66 -> 0.63 ms
+  but end-to-end unchanged), hoisting the IQ1_S x-sum out of the row loop, single-warp top-10
+  routing, `nano_gdn_conv_prep` rewrite, Q8_0 aligned-load decoder.
+- N3 MTP draft shortlist + memory fit: `data/nano_draft_vocab.u32` (built by the `nano_draft_vocab`
+  example) holds 40,960 static tokens: 1,000 special/control tokens, all 256 byte tokens, then corpus
+  frequency over ~159M local tokens (held-out coverage 99.869% of 17.75M tokens). The draft head
+  shortlist keeps `static + ring` slots (40,960 + 8,192); Q8_0 output rows are 3,264 B, so 49,152
+  slots take 160.4 MB. `NanoMtpDecoder::set_shortlist` gathers the rows
+  on the device; `set_shortlist_host` reads them from the MTP file/mmap (uploaded static/initial
+  slots once, ring slots uploaded from a host staging buffer on the next draft step) and requires
+  `load_mtp(..., skip_output = true)`. `load_mtp` never uploads `token_embd.weight` (host lookup) and
+  can likewise keep the routed MXFP4 experts of block 40 in host memory. Full head vs shortlist over
+  480 generated pairs (5 prompts x 96 tokens, `examples/nano_mtp_accept`): draft step 1.75–1.78 ->
+  **0.75–0.81 ms**, identical
+  draft tokens and shortlist misses on the GPU-gathered and host-row paths (13/480 misses for the
+  frequency list); overall top-1 acceptance 78.5%; p>=0.70 92.8%, p>=0.90 97.0%, p>=0.95 97.8%
+  (margin >=6: 100%, 3–6: 91%, 1–3: 71%, <1: 44%). Memory at `--ctx 32768 --host-expert-layers 9`
+  (`reserve 0.25 GiB`): trunk 22.84 GiB device + 1.64 GiB host; MTP with skipped output and host
+  experts 0.08 GiB device weights + 160 MB shortlist head + caches (0 BAR), leaving 0.357 GiB device
+  free before the lazy prefill arena; hosted block-40 experts raise the draft step to **2.13 ms**
+  (PCIe ~23–26 GB/s for 33 MB of selected MXFP4 experts) versus 0.76 ms with the full MTP on device.
+- N3 MTP speculation feasibility (not wired into the server): trunk decode per token reads ~2.98 GB
+  dense/head/router (3.5 ms, near bandwidth), ~455 MB of routed experts (device + 34 MB over PCIe
+  from the 1.64 GiB hosted experts, ~2.7 ms) and ~0.9 ms custom kernels. Multi-column dense matvec
+  timing over all non-expert trunk tensors: cols 1/2/3/4 = 3.46/4.15/5.27/6.05 ms, so a 2-column
+  verify window saves ~2.8 ms over two plain steps, but routed experts and most custom kernels scale
+  per column (expert overlap across tokens is small), giving a ~10.5–11.5 ms 2-token window vs
+  13.8 ms sequential. With the hosted MTP draft at 2.13 ms (plus cheap catch-up cells), depth-1
+  greedy gating at p>=0.90 (55% of steps, ~97% top-1 acceptance) nets roughly break-even at best;
+  moving ~1.6 GiB of trunk experts back to host to fit MTP on device costs 0.63–0.92 ms/token per
+  GiB (~1.4–1.6 ms/token), more than the ~0.7–0.9 ms/token saved by a 1.37 ms cheaper draft. Kept
+  shortlist/loader work; `--mtp` remains accepted-but-ignored. Revisit if a cheaper draft (or
+  token-overlap/N-gram drafting) and a columnized Nano verify window can be justified.
 - TODO: host-expert placement + ngram prefetch oracle, spec decode loop wiring (MTP drafts + trunk verify;
   `--mtp` accepted but ignored), compare rendered prompts against live llama-server `/apply-template`.

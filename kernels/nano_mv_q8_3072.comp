@@ -1,0 +1,67 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Nano Q8_0 rows-walking mat-vec for K = 3072 (96 blocks of 32 weights = 3 waves per row), one column:
+// each lane owns one 32-weight block, keeps its 32 activations in registers and walks down 4 rows per
+// workgroup (2 row streams of 96 lanes, 192 threads).
+#include "common.glsl"
+#include "wbuf.glsl"
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+layout(local_size_x = 192) in;
+layout(push_constant, scalar) uniform P {
+    uint64_t w;
+    uint64_t x;
+    uint64_t y;
+    uint row_bytes;
+    uint units;
+    uint rows;
+    uint x_div;
+    uint64_t ids;
+    uint64_t w_stride;
+    uint x_stride;
+    uint y_stride;
+    uint x_col;
+    uint y_col;
+    uint64_t lut;
+} p;
+layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer XV4 { vec4 v[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer W128V4 { uvec4 v[]; };
+shared float pw[12];
+void main() {
+    uint t = gl_LocalInvocationIndex;
+    uint bk = t % 96u;
+    uint stream = t / 96u;
+    uint wave = (t % 96u) / 32u;
+    uint lane = t & 31u;
+    vec4 xr[8];
+    [[unroll]] for (uint g = 0u; g < 8u; g++) xr[g] = XV4(p.x).v[8u * bk + g];
+    uint rpg = 4u;
+    uint r0 = gl_WorkGroupID.x * rpg, rend = min(p.rows, r0 + rpg);
+    bool odd = (bk & 1u) != 0u;
+    uint64_t wa = p.w + uint64_t((34u * bk) & ~3u);
+    for (uint i = 0u; i < 2u; i++) {
+        uint slot = stream + 2u * i, row = r0 + slot;
+        float a = 0.0;
+        if (row < rend) {
+            uint64_t ra = wa + uint64_t(row) * uint64_t(p.row_bytes);
+            uvec4 u0 = W128V4(ra).v[0], u1 = W128V4(ra).v[1];
+            uint u[9] = uint[9](u0.x, u0.y, u0.z, u0.w, u1.x, u1.y, u1.z, u1.w, W32(ra).v[8]);
+            float d = unpackHalf2x16(odd ? u[0] >> 16 : u[0]).x;
+            float s = 0.0;
+            [[unroll]] for (uint g = 0u; g < 8u; g++) {
+                int q = int(odd ? u[g + 1u] : (u[g] >> 16) | (u[g + 1u] << 16));
+                vec4 wv = vec4(bitfieldExtract(q, 0, 8), bitfieldExtract(q, 8, 8),
+                               bitfieldExtract(q, 16, 8), bitfieldExtract(q, 24, 8));
+                s += dot(wv, xr[g]);
+            }
+            a = d * s;
+        }
+        float v = subgroupAdd(a);
+        if (lane == 0u) pw[slot * 3u + wave] = v;
+    }
+    barrier();
+    if (t < 4u && r0 + t < rend) {
+        uint o = t * 3u;
+        F32Buf(p.y).v[r0 + t] = pw[o] + pw[o + 1u] + pw[o + 2u];
+    }
+}

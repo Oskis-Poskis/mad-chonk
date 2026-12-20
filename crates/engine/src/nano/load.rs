@@ -80,6 +80,57 @@ pub fn load_weights(
     weights::load_plan(gpu, model, plan)
 }
 
+/// Loads the Nano MTP head block: like [`load_weights`] but for the separate MTP GGUF.
+///
+/// `token_embd.weight` is never uploaded (the draft embedding lookup runs on the host; no GPU kernel
+/// reads it). With `skip_output` the full `output.weight` LM head is also left in the file/mmap: a
+/// draft-head shortlist set with [`NanoMtpDecoder::set_shortlist_host`] supplies its rows from host
+/// memory instead, saving the full 855 MB head on the card. With `host_experts` the two routed
+/// expert stacks of block 40 (1.61 GiB MXFP4) stay in GPU-addressable host memory, the same way
+/// [`load_weights`] hosts trunk experts.
+pub fn load_mtp(
+    gpu: &Gpu,
+    model: &Model,
+    skip_output: bool,
+    host_experts: bool,
+    reserve: u64,
+) -> Result<(DeviceWeights, LoadReport)> {
+    let mut skip = HashSet::new();
+    let mut host = HashSet::new();
+    for (i, t) in model.tensors().iter().enumerate() {
+        if t.shard != 0 {
+            continue;
+        }
+        if t.name == "token_embd.weight" || (skip_output && t.name == "output.weight") {
+            skip.insert(i);
+        }
+        if host_experts && expert_block(&t.name) == Some(model::nano::N_LAYER) {
+            host.insert(i);
+        }
+    }
+    let plan = weights::plan_custom(model, false, &skip, &host);
+    let mut need = plan.bytes(Heap::Device);
+    let device = gpu.heap_index(Heap::Device)?;
+    if gpu.heap_index(Heap::Bar)? == device {
+        need += plan.bytes(Heap::Bar);
+    }
+    gpu.check_budget(Heap::Device, need, reserve)?;
+    if !host.is_empty() {
+        let host_heap = gpu.heap_index(Heap::Host)?;
+        if host_heap == device || host_heap == gpu.heap_index(Heap::Bar)? {
+            return Err(gpu::Error::Missing(
+                "host experts need a separate system memory heap".into(),
+            ));
+        }
+        gpu.check_budget(
+            Heap::Host,
+            plan.bytes(Heap::Host),
+            (2 * weights::STAGING) + reserve,
+        )?;
+    }
+    weights::load_plan(gpu, model, plan)
+}
+
 struct Candidate {
     tensor: usize,
     bytes: u64,

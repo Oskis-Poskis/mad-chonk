@@ -2,7 +2,8 @@
 #extension GL_GOOGLE_include_directive : require
 // Nano GDN delta rule, one token, three householder steps, state in place. Grid [32, 24, 1]: y = head h,
 // x = block of 4 rows. 128 threads = 4 subgroups x 1 row. State S_h[i][r] (128 x 128) stored row-major,
-// row r at h * 16384 + r * 128 floats (vec4: h * 4096 + r * 32).
+// row r at h * 16384 + r * 128 floats (vec4: h * 4096 + r * 32). Each lane keeps its vec4 of the row
+// in registers across the three steps and writes the state once.
 #include "common.glsl"
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 layout(local_size_x = 128) in;
@@ -25,20 +26,19 @@ void main() {
     float decay0 = exp(sp * p.a.v[h]);
     vec4 q = p.qn.v[h * 32u + lane];
     uint r = gl_WorkGroupID.x * 4u + gl_SubgroupID;
-    for (uint step = 0u; step < 3u; step++) {
-        float decay = step == 0u ? decay0 : 1.0;
+    uint idx = (h * 128u + r) * 32u + lane;
+    vec4 s = p.s.v[idx] * decay0;
+    [[unroll]] for (uint step = 0u; step < 3u; step++) {
         float beta = 1.0 / (1.0 + exp(-p.beta.v[step * 24u + h]));
         vec4 k = p.kn.v[(step * 24u + h) * 32u + lane];
-        uint idx = (h * 128u + r) * 32u + lane;
-        vec4 s = p.s.v[idx] * decay;
         float kv = subgroupAdd(dot(s, k));
         float vr = p.vn.v[(step * 24u + h) * 128u + r];
         float d = (vr - kv) * beta;
         s += k * d;
-        p.s.v[idx] = s;
         if (step == 2u && r < 64u) {
             float o = subgroupAdd(dot(s, q));
             if (lane == 0u) p.o.v[h * 64u + r] = o * (1.0 / sqrt(128.0));
         }
     }
+    p.s.v[idx] = s;
 }

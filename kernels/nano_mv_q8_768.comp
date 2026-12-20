@@ -1,0 +1,64 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Nano Q8_0 rows-walking mat-vec for K = 768 (24 blocks of 32 weights): one warp (32 lanes, 24 active)
+// per row, lanes 0..23 own one block each, each warp stream walks 2 rows per workgroup (256 threads,
+// 16 rows per workgroup).
+#include "common.glsl"
+#include "wbuf.glsl"
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+layout(local_size_x = 256) in;
+layout(push_constant, scalar) uniform P {
+    uint64_t w;
+    uint64_t x;
+    uint64_t y;
+    uint row_bytes;
+    uint units;
+    uint rows;
+    uint x_div;
+    uint64_t ids;
+    uint64_t w_stride;
+    uint x_stride;
+    uint y_stride;
+    uint x_col;
+    uint y_col;
+    uint64_t lut;
+} p;
+layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer XV4 { vec4 v[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer W128V4 { uvec4 v[]; };
+void main() {
+    uint t = gl_LocalInvocationIndex;
+    uint lane = t & 31u, stream = t >> 5;
+    bool live = lane < 24u;
+    uint bk = lane;
+    vec4 xr[8];
+    if (live) {
+        [[unroll]] for (uint g = 0u; g < 8u; g++) xr[g] = XV4(p.x).v[8u * lane + g];
+    } else {
+        [[unroll]] for (uint g = 0u; g < 8u; g++) xr[g] = vec4(0.0);
+    }
+    uint rpg = 16u;
+    uint r0 = gl_WorkGroupID.x * rpg, rend = min(p.rows, r0 + rpg);
+    bool odd = (bk & 1u) != 0u;
+    uint64_t wa = p.w + uint64_t((34u * bk) & ~3u);
+    for (uint i = 0u; i < 2u; i++) {
+        uint row = r0 + stream + 8u * i;
+        float a = 0.0;
+        if (live && row < rend) {
+            uint64_t ra = wa + uint64_t(row) * uint64_t(p.row_bytes);
+            uvec4 u0 = W128V4(ra).v[0], u1 = W128V4(ra).v[1];
+            uint u[9] = uint[9](u0.x, u0.y, u0.z, u0.w, u1.x, u1.y, u1.z, u1.w, W32(ra).v[8]);
+            float d = unpackHalf2x16(odd ? u[0] >> 16 : u[0]).x;
+            float s = 0.0;
+            [[unroll]] for (uint g = 0u; g < 8u; g++) {
+                int q = int(odd ? u[g + 1u] : (u[g] >> 16) | (u[g + 1u] << 16));
+                vec4 wv = vec4(bitfieldExtract(q, 0, 8), bitfieldExtract(q, 8, 8),
+                               bitfieldExtract(q, 16, 8), bitfieldExtract(q, 24, 8));
+                s += dot(wv, xr[g]);
+            }
+            a = d * s;
+        }
+        float v = subgroupAdd(a);
+        if (lane == 0u && row < rend) F32Buf(p.y).v[row] = v;
+    }
+}

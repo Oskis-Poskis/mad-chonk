@@ -11,7 +11,10 @@ use super::*;
 
 #[derive(Clone, Copy)]
 pub struct NanoMtpW {
-    pub output: Mat,
+    /// Device copy of `output.weight`; `None` when the MTP head was loaded with
+    /// [`load_mtp`](crate::nano::load_mtp)` (skip_output = true)` and a host-row shortlist supplies
+    /// the draft head rows instead.
+    pub output: Option<Mat>,
     pub eh_proj: Mat,
     pub enorm: u64,
     pub hnorm: u64,
@@ -48,7 +51,11 @@ impl NanoMtpW {
         };
         let p = |s: &str| format!("blk.{N_LAYER}.{s}");
         NanoMtpW {
-            output: a("output.weight"),
+            output: w.get("output.weight").map(|t| Mat {
+                ty: t.ty,
+                addr: t.addr,
+                stride: 0,
+            }),
             eh_proj: a(&p("nextn.eh_proj.weight")),
             enorm: a(&p("nextn.enorm.weight")).addr,
             hnorm: a(&p("nextn.hnorm.weight")).addr,
@@ -129,6 +136,28 @@ struct MtpScratch {
     cand: u64,
 }
 
+/// Draft-head shortlist for the MTP head: the LM-head rows of the tokens drafts may propose,
+/// gathered into a compact head. Slots `< n_static` are fixed; the rest is a ring of recent
+/// context tokens. The trunk still verifies every token with the full head.
+struct NanoShortlist {
+    /// Quantised rows, `cap` × the head's row bytes.
+    head: Buffer,
+    /// u32[cap] slot → token id (host-mapped).
+    map: Buffer,
+    cap: u32,
+    n_static: u32,
+    /// Bytes per head row (quantised `output.weight` row).
+    row_bytes: u64,
+    /// Host file source of the LM-head rows; `None` when rows are gathered from the device copy.
+    host: Option<shortlist::HostRows>,
+    /// Next ring position (counts up; slot = n_static + next % ring size).
+    next: u32,
+    /// token id → slot, or `u32::MAX`.
+    slot_of: Vec<u32>,
+    /// Slots whose rows still have to be gathered.
+    dirty: Vec<u32>,
+}
+
 pub struct NanoMtpDecoder<'g> {
     gpu: &'g Gpu,
     w: NanoMtpW,
@@ -146,6 +175,12 @@ pub struct NanoMtpDecoder<'g> {
     hidden_bar: Buffer,
     logits_buf: Buffer,
     step: Buffer,
+    short: Option<NanoShortlist>,
+    /// Quantised type of `output.weight`; taken from the device copy when loaded, else from the
+    /// model when the host-row shortlist is set.
+    output_ty: Option<GgmlType>,
+    /// Host-heap staging buffer for uploading shortlist rows from the host file.
+    sl_stage: Option<Buffer>,
     timed: bool,
 }
 
@@ -263,6 +298,9 @@ impl<'g> NanoMtpDecoder<'g> {
             hidden_bar,
             logits_buf,
             step,
+            output_ty: w.output.map(|m| m.ty),
+            short: None,
+            sl_stage: None,
             timed: false,
         })
     }
@@ -291,4 +329,5 @@ impl<'g> NanoMtpDecoder<'g> {
 
 mod attn;
 mod moe;
+mod shortlist;
 mod step;

@@ -7,7 +7,7 @@
 //!
 //! `cargo test -p engine --release --test nano_mtp -- --ignored --nocapture`
 
-use engine::nano::{E, NanoMtpDecoder, load_weights};
+use engine::nano::{E, NanoMtpDecoder, load_mtp, load_weights};
 use engine::sample::SampleParams;
 use gpu::Gpu;
 use model::nano::{NanoMtp, NanoWeights};
@@ -109,7 +109,7 @@ fn mtp_matches_reference() {
         gpu::gib(report.host_bytes),
         report.upload_s
     );
-    let (mdw, mreport) = engine::weights::load(&g, &mmd, 128 << 20).expect("load MTP head");
+    let (mdw, mreport) = load_mtp(&g, &mmd, false, false, 128 << 20).expect("load MTP head");
     println!(
         "mtp: {:.1} GiB device, {:.1} GiB bar, {:.1} s",
         gpu::gib(mreport.device_bytes),

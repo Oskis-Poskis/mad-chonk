@@ -16,6 +16,7 @@ impl<'g> NanoMtpDecoder<'g> {
         assert_eq!(h.len(), E as usize);
         let pos = self.n_past as u32;
         assert!(pos < self.ctx, "MTP position {pos} beyond ctx {}", self.ctx);
+        self.shortlist_sync()?;
         // SAFETY: the GPU is idle between steps.
         let b = unsafe { self.step.bytes_mut() };
         b[0..4].copy_from_slice(&pos.to_le_bytes());
@@ -144,32 +145,80 @@ impl<'g> NanoMtpDecoder<'g> {
             },
         );
         r.barrier();
+        let (head, rows, map, ty) = match &self.short {
+            Some(sl) => (
+                sl.head.addr,
+                sl.cap,
+                sl.map.addr,
+                self.output_ty.expect("MTP output type"),
+            ),
+            None => {
+                let out = self.w.output.expect(
+                    "MTP output.weight is not loaded on the device and no draft shortlist is set",
+                );
+                (out.addr, NANO_VOCAB, 0, out.ty)
+            }
+        };
         self.k.mv.record(
             &mut r,
-            self.w.output.ty,
-            self.w.output.addr,
+            ty,
+            head,
             E as u64,
-            NANO_VOCAB,
+            rows,
             self.hidden_bar.addr,
             self.logits_buf.addr,
         );
         r.barrier();
-        self.k.smp.record(
-            &mut r,
-            self.logits_buf.addr,
-            NANO_VOCAB,
-            s.cand,
-            step + MTP_PARAMS,
-            step + MTP_OUT,
-            true,
-        );
+        let greedy = p.temp <= 0.0;
+        if map != 0 && greedy {
+            self.k.smp.record_argmax(
+                &mut r,
+                self.logits_buf.addr,
+                rows,
+                s.cand,
+                step + MTP_OUT,
+                map,
+            );
+        } else {
+            // Shortlist slots are not token ids, so full-vocab penalties cannot run on the compact
+            // head; the trunk's verification and sampling still use the full head.
+            self.k.smp.record(
+                &mut r,
+                self.logits_buf.addr,
+                rows,
+                s.cand,
+                step + MTP_PARAMS,
+                step + MTP_OUT,
+                map == 0,
+            );
+        }
         let cmd = r.finish()?;
         let t = self.gpu.run(&cmd)?;
         self.n_past += 1;
-        let b = unsafe { self.step.bytes_mut() };
-        let o = MTP_OUT as usize;
-        let out = SampleOut::from_bytes(&b[o..o + SampleOut::BYTES as usize]);
+        let mut out = {
+            let b = unsafe { self.step.bytes_mut() };
+            let o = MTP_OUT as usize;
+            SampleOut::from_bytes(&b[o..o + SampleOut::BYTES as usize])
+        };
+        if map != 0
+            && !greedy
+            && let Some(sl) = self.short.as_mut()
+        {
+            // SAFETY: the GPU is idle between submissions; the map is host-mapped.
+            let b = unsafe { sl.map.bytes_mut() };
+            let map_id = |slot: u32| -> u32 {
+                let o = 4 * slot as usize;
+                if o + 4 <= b.len() {
+                    u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
+                } else {
+                    slot
+                }
+            };
+            out.token = map_id(out.token);
+            for i in 0..(out.n as usize).min(crate::sample::KEEP as usize) {
+                out.ids[i] = map_id(out.ids[i]);
+            }
+        }
         Ok((out, t))
     }
 }
-

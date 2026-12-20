@@ -8,7 +8,7 @@
 //! indexer 4 x 128 top-2048, GDN 24 groups / state 128 / householder 3 / v 64 / conv 4, MoE 512 top-10
 //! latent 768 expert FF 4096, shared FF 4096, dense FF 12288, vocab 262144.
 
-use crate::matvec::{Batch, MatVec};
+use crate::matvec::{Batch, MatVec, MvArgs};
 use crate::sample::{SampleOut, SampleParams, Sampler, cand_bytes};
 use crate::weights::{DeviceTensor, DeviceWeights};
 use gguf::GgmlType;
@@ -18,7 +18,7 @@ mod load;
 mod mtp;
 mod prefill;
 mod snapshot;
-pub use load::load_weights;
+pub use load::{load_mtp, load_weights};
 pub use mtp::{NanoMtpDecoder, NanoMtpW};
 pub use prefill::PF_CHUNK;
 pub use snapshot::NanoSnapshot;
@@ -44,6 +44,19 @@ pub const GDN_CH: u32 = 16896; // q 3072 | k 9216 | v 4608
 pub const N_LAYER: usize = 40;
 pub const NANO_VOCAB: u32 = 262_144;
 pub const N_ATTN_CHUNKS: u32 = IDX_TOP / 64; // 32
+
+/// Static Nano MTP draft-head shortlist (`data/nano_draft_vocab.u32`, built by the
+/// `nano_draft_vocab` example): control/special tokens, single-byte tokens, then corpus frequency
+/// ranking. Only draft quality depends on it; the trunk verifies with the full head.
+static NANO_DRAFT_VOCAB: &[u8] = include_bytes!("../../../data/nano_draft_vocab.u32");
+
+/// The embedded static Nano draft shortlist, most useful tokens first.
+pub fn nano_draft_vocab() -> Vec<u32> {
+    NANO_DRAFT_VOCAB
+        .chunks_exact(4)
+        .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+        .collect()
+}
 
 /// A weight on the GPU: type, address, and (for expert stacks) the per-expert byte stride.
 #[derive(Clone, Copy, Debug)]
@@ -274,6 +287,7 @@ impl NanoWeightsW {
 pub struct NanoKernels {
     pub mv: MatVec,
     pub smp: Sampler,
+    pub gather: Kernel,
     pub embed: Kernel,
     pub hc_read: Kernel,
     pub hc_read2: Kernel,
@@ -298,6 +312,8 @@ pub struct NanoKernels {
     pub attn_sparse: Kernel,
     pub attn_sparse_h4: Kernel,
     pub attn_combine: Kernel,
+    pub q8_3072: Kernel,
+    pub q8_768: Kernel,
 }
 
 impl NanoKernels {
@@ -306,6 +322,7 @@ impl NanoKernels {
         self.mv.destroy(gpu);
         self.smp.destroy(gpu);
         for k in [
+            self.gather,
             self.embed,
             self.hc_read,
             self.hc_read2,
@@ -330,6 +347,8 @@ impl NanoKernels {
             self.attn_sparse,
             self.attn_sparse_h4,
             self.attn_combine,
+            self.q8_3072,
+            self.q8_768,
         ] {
             gpu.destroy_kernel(k);
         }
@@ -339,6 +358,7 @@ impl NanoKernels {
         Ok(NanoKernels {
             mv: MatVec::new(gpu)?,
             smp: Sampler::new(gpu)?,
+            gather: gpu.kernel("gather_rows", kernels::GATHER_ROWS, 32, &[])?,
             embed: gpu.kernel("nano_embed", kernels::NANO_EMBED, 32, &[])?,
             hc_read: gpu.kernel("nano_hc_read", kernels::NANO_HC_READ, 32, &[])?,
             hc_read2: gpu.kernel("nano_hc_read2", kernels::NANO_HC_READ2, 32, &[])?,
@@ -383,6 +403,8 @@ impl NanoKernels {
                 &[],
             )?,
             attn_combine: gpu.kernel("nano_attn_combine", kernels::NANO_ATTN_COMBINE, 32, &[])?,
+            q8_3072: gpu.kernel("nano_mv_q8_3072", kernels::NANO_MV_Q8_3072, 32, &[])?,
+            q8_768: gpu.kernel("nano_mv_q8_768", kernels::NANO_MV_Q8_768, 32, &[])?,
         })
     }
 }
@@ -1083,6 +1105,18 @@ impl<'g> NanoDecoder<'g> {
         self.ctx
     }
 
+    /// Reads the final hidden row (`self.head`, f32[E]) of the last decode step. Call between steps.
+    pub fn read_hidden(&self) -> Result<Vec<f32>> {
+        let mut raw = vec![0u8; E as usize * 4];
+        let off = self.head - self.scratch.buffer.addr;
+        self.gpu.download(&self.scratch.buffer, off, &mut raw)?;
+        let mut out = vec![0f32; E as usize];
+        for (i, c) in raw.chunks_exact(4).enumerate() {
+            out[i] = f32::from_le_bytes(c.try_into().unwrap());
+        }
+        Ok(out)
+    }
+
     /// The last step's logits (f32, 262,144): the BAR buffer the sampler reads. Call between steps.
     pub fn logits(&mut self) -> &[f32] {
         // SAFETY: the GPU is idle between steps; the BAR buffer is mapped and coherent.
@@ -1177,6 +1211,82 @@ impl<'g> NanoDecoder<'g> {
         );
     }
 
+    fn moe_pre_route(&self, r: &mut Recorder<'_>, m: NanoMoeW, ms: MoeScratch) {
+        self.k.mv.record(
+            r,
+            m.router.ty,
+            m.router.addr,
+            E as u64,
+            NE,
+            self.shortcut,
+            ms.logits,
+        );
+        self.q8_latent(
+            r,
+            m.latent_down.ty,
+            m.latent_down.addr,
+            E,
+            LAT,
+            self.shortcut,
+            ms.latent,
+        );
+    }
+
+    fn moe_route(&self, r: &mut Recorder<'_>, m: NanoMoeW, ms: MoeScratch) {
+        r.dispatch(
+            &self.k.moe_route,
+            [1, 1, 1],
+            &MoeRouteArgs {
+                logits: ms.logits,
+                probs_b: m.probs_b,
+                ids: ms.ids,
+                wts: ms.wts,
+            },
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn q8_latent(
+        &self,
+        r: &mut Recorder<'_>,
+        ty: GgmlType,
+        w: u64,
+        k: u32,
+        rows: u32,
+        x: u64,
+        y: u64,
+    ) {
+        if ty == GgmlType::Q8_0 {
+            let (kernel, rpg) = if k == 3072 {
+                (&self.k.q8_3072, 4u32)
+            } else {
+                (&self.k.q8_768, 16u32)
+            };
+            r.dispatch(
+                kernel,
+                [rows.div_ceil(rpg), 1, 1],
+                &MvArgs {
+                    w,
+                    x,
+                    y,
+                    row_bytes: ty.row_bytes(k as u64) as u32,
+                    units: k / 64,
+                    rows,
+                    x_div: 1,
+                    ids: 0,
+                    w_stride: 0,
+                    x_stride: 0,
+                    y_stride: 0,
+                    x_col: 0,
+                    y_col: 0,
+                    lut: 0,
+                },
+            );
+        } else {
+            self.k.mv.record(r, ty, w, k as u64, rows, x, y);
+        }
+    }
+
     fn record_step(&self, r: &mut Recorder<'_>) {
         // embed: e (step buffer) -> res[3][3072]
         r.dispatch(
@@ -1234,6 +1344,9 @@ impl<'g> NanoDecoder<'g> {
                         self.cur,
                         gs.qkv + (E + GDN_H * GDN_D * GDN_R) as u64 * 4,
                     );
+                    if let (Some(NanoFfnW::Moe(m)), Some(ms)) = (lw.ffn, ls.moe) {
+                        self.moe_pre_route(r, m, ms);
+                    }
                     r.barrier();
                     r.dispatch(
                         &self.k.gdn_conv_prep,
@@ -1283,6 +1396,9 @@ impl<'g> NanoDecoder<'g> {
                             self.cur,
                             gs.alpha,
                         );
+                    }
+                    if let (Some(NanoFfnW::Moe(m)), Some(ms)) = (lw.ffn, ls.moe) {
+                        self.moe_route(r, m, ms);
                     }
                     r.barrier();
                     r.dispatch(
@@ -1392,7 +1508,13 @@ impl<'g> NanoDecoder<'g> {
                         self.cur,
                         as_.wproj,
                     );
+                    if let (Some(NanoFfnW::Moe(m)), Some(ms)) = (lw.ffn, ls.moe) {
+                        self.moe_pre_route(r, m, ms);
+                    }
                     r.barrier();
+                    if let (Some(NanoFfnW::Moe(m)), Some(ms)) = (lw.ffn, ls.moe) {
+                        self.moe_route(r, m, ms);
+                    }
                     r.dispatch(
                         &self.k.attn_prep,
                         [7, 1, 1],
@@ -1484,43 +1606,13 @@ impl<'g> NanoDecoder<'g> {
             r.barrier();
             self.hc_write(r, lw.hc_attn, self.mo);
             r.barrier();
-            // FFN sublayer
+            // FFN sublayer: the routed up kernel writes relu^2 directly into `h`.
             if let (Some(hc), Some(ffn_norm), Some(ffn)) = (lw.hc_ffn, lw.ffn_norm, lw.ffn) {
                 self.hc_read(r, self.res, hc.read, ffn_norm, self.cur2);
                 r.barrier();
                 match ffn {
                     NanoFfnW::Moe(m) => {
                         let ms = ls.moe.unwrap();
-                        self.k.mv.record(
-                            r,
-                            m.router.ty,
-                            m.router.addr,
-                            E as u64,
-                            NE,
-                            self.shortcut,
-                            ms.logits,
-                        );
-                        self.k.mv.record(
-                            r,
-                            m.latent_down.ty,
-                            m.latent_down.addr,
-                            E as u64,
-                            LAT,
-                            self.shortcut,
-                            ms.latent,
-                        );
-                        r.barrier();
-                        r.dispatch(
-                            &self.k.moe_route,
-                            [1, 1, 1],
-                            &MoeRouteArgs {
-                                logits: ms.logits,
-                                probs_b: m.probs_b,
-                                ids: ms.ids,
-                                wts: ms.wts,
-                            },
-                        );
-                        r.barrier();
                         let up_b = Batch {
                             slots: NU,
                             expert_cols: 1,
@@ -1534,18 +1626,7 @@ impl<'g> NanoDecoder<'g> {
                             y_col: 0,
                         };
                         self.k.mv.record_batch(
-                            r, m.up.ty, m.up.addr, LAT as u64, SHFF, ms.latent, ms.up, &up_b,
-                        );
-                        r.barrier();
-                        r.dispatch(
-                            &self.k.relu2,
-                            [NU * SHFF / 256, 1, 1],
-                            &Relu2Args {
-                                u: ms.up,
-                                h: ms.h,
-                                n: NU * SHFF,
-                                pad: 0,
-                            },
+                            r, m.up.ty, m.up.addr, LAT as u64, SHFF, ms.latent, ms.h, &up_b,
                         );
                         r.barrier();
                         let dn_b = Batch {
@@ -1570,6 +1651,15 @@ impl<'g> NanoDecoder<'g> {
                             ms.ys,
                             &dn_b,
                         );
+                        self.k.mv.record(
+                            r,
+                            m.shexp_up.ty,
+                            m.shexp_up.addr,
+                            E as u64,
+                            SHFF,
+                            self.cur2,
+                            ms.sh_up,
+                        );
                         r.barrier();
                         r.dispatch(
                             &self.k.moe_combine_rmsnorm,
@@ -1582,26 +1672,6 @@ impl<'g> NanoDecoder<'g> {
                                 eps: self.eps,
                             },
                         );
-                        r.barrier();
-                        self.k.mv.record(
-                            r,
-                            m.latent_up.ty,
-                            m.latent_up.addr,
-                            LAT as u64,
-                            E,
-                            ms.lat2,
-                            ms.lu,
-                        );
-                        self.k.mv.record(
-                            r,
-                            m.shexp_up.ty,
-                            m.shexp_up.addr,
-                            E as u64,
-                            SHFF,
-                            self.cur2,
-                            ms.sh_up,
-                        );
-                        r.barrier();
                         r.dispatch(
                             &self.k.relu2,
                             [SHFF / 256, 1, 1],
@@ -1613,6 +1683,7 @@ impl<'g> NanoDecoder<'g> {
                             },
                         );
                         r.barrier();
+                        self.q8_latent(r, m.latent_up.ty, m.latent_up.addr, LAT, E, ms.lat2, ms.lu);
                         self.k.mv.record(
                             r,
                             m.shexp_down.ty,
