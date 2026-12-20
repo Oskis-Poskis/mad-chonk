@@ -7,6 +7,8 @@
 layout(constant_id = 0) const uint NCOL = 1u;
 layout(constant_id = 1) const uint FORM = 0u;
 layout(constant_id = 2) const uint AHEAD = 2u;
+layout(constant_id = 3) const uint RPG = 32u;
+layout(constant_id = 4) const uint X_DIV = 1u;
 layout(local_size_x = 256) in;
 layout(push_constant, scalar) uniform P {
     uint64_t w;
@@ -36,15 +38,14 @@ void main() {
     uint e = p.ids != 0ul ? U32Buf(p.ids).v[bslot] : bslot;
     uint sbk = t & 63u, stream = t >> 6, wave = t >> 5;
     vec4 xr[8];
-    uint64_t xa = p.x + uint64_t(4u * (bslot / max(p.x_div, 1u)) * p.x_stride);
+    uint64_t xa = p.x + uint64_t(4u * iq_xslot(bslot, X_DIV) * p.x_stride);
     [[unroll]] for (uint g = 0u; g < 8u; g++) xr[g] = XV4(xa).v[8u * sbk + g];
     float xs = iq_xsum(xr);
 
     barrier();
 
-    uint rpg = (p.rows + gl_NumWorkGroups.x - 1u) / gl_NumWorkGroups.x;
-    uint r0 = gl_WorkGroupID.x * rpg, rend = min(p.rows, r0 + rpg);
-    uint iters = (rpg + 3u) / 4u;
+    uint r0 = gl_WorkGroupID.x * RPG, rend = min(p.rows, r0 + RPG);
+    uint iters = (RPG + 3u) / 4u;
     uint sb = sbk >> 3, is = sbk & 7u;
     uint64_t wa = p.w + uint64_t(e) * p.w_stride + uint64_t(IQ_BLK_BYTES * sb);
 

@@ -8,6 +8,8 @@
 layout(constant_id = 0) const uint NCOL = 1u;
 layout(constant_id = 1) const uint FORM = 0u;
 layout(constant_id = 2) const uint AHEAD = 2u;
+layout(constant_id = 3) const uint RPG = 32u;
+layout(constant_id = 4) const uint X_DIV = 1u;
 layout(local_size_x = 256) in;
 layout(push_constant, scalar) uniform P {
     uint64_t w;
@@ -33,13 +35,12 @@ void walk1(uint e, uint bslot) {
     uint t = gl_LocalInvocationIndex;
     uint j16 = t & 15u, stream = t >> 4;
     vec4 xr[8];
-    uint64_t xa = p.x + uint64_t(4u * (bslot / max(p.x_div, 1u)) * p.x_stride);
+    uint64_t xa = p.x + uint64_t(4u * iq_xslot(bslot, X_DIV) * p.x_stride);
     [[unroll]] for (uint g = 0u; g < 8u; g++) xr[g] = XV4(xa).v[8u * j16 + g];
     float xs = iq_xsum(xr);
 
-    uint rpg = (p.rows + gl_NumWorkGroups.x - 1u) / gl_NumWorkGroups.x;
-    uint r0 = gl_WorkGroupID.x * rpg, rend = min(p.rows, r0 + rpg);
-    uint iters = (rpg + 15u) / 16u;
+    uint r0 = gl_WorkGroupID.x * RPG, rend = min(p.rows, r0 + RPG);
+    uint iters = (RPG + 15u) / 16u;
     uint sb = j16 >> 3, is = j16 & 7u;
     uint64_t wa = p.w + uint64_t(e) * p.w_stride + uint64_t(IQ_BLK_BYTES * sb);
 
@@ -67,15 +68,14 @@ void walk2(uint e, uint s0, uint s1) {
     uint t = gl_LocalInvocationIndex;
     uint j16 = t & 15u, stream = t >> 4;
     vec4 x0[8], x1[8];
-    uint64_t xa0 = p.x + uint64_t(4u * (s0 / max(p.x_div, 1u)) * p.x_stride);
-    uint64_t xa1 = p.x + uint64_t(4u * (s1 / max(p.x_div, 1u)) * p.x_stride);
+    uint64_t xa0 = p.x + uint64_t(4u * iq_xslot(s0, X_DIV) * p.x_stride);
+    uint64_t xa1 = p.x + uint64_t(4u * iq_xslot(s1, X_DIV) * p.x_stride);
     [[unroll]] for (uint g = 0u; g < 8u; g++) x0[g] = XV4(xa0).v[8u * j16 + g];
     [[unroll]] for (uint g = 0u; g < 8u; g++) x1[g] = XV4(xa1).v[8u * j16 + g];
     float xs0 = iq_xsum(x0), xs1 = iq_xsum(x1);
 
-    uint rpg = (p.rows + gl_NumWorkGroups.x - 1u) / gl_NumWorkGroups.x;
-    uint r0 = gl_WorkGroupID.x * rpg, rend = min(p.rows, r0 + rpg);
-    uint iters = (rpg + 15u) / 16u;
+    uint r0 = gl_WorkGroupID.x * RPG, rend = min(p.rows, r0 + RPG);
+    uint iters = (RPG + 15u) / 16u;
     uint sb = j16 >> 3, is = j16 & 7u;
     uint64_t wa = p.w + uint64_t(e) * p.w_stride + uint64_t(IQ_BLK_BYTES * sb);
 

@@ -17,8 +17,11 @@ layout(buffer_reference, scalar, buffer_reference_align = 2) readonly buffer U32
 shared uvec2 iq_lds[256];
 shared uint iq_pack[1024];
 #elif IQ_KIND >= 3
-// IQ2/IQ1 grid entries are 8 f16 values = one uvec4 (128-bit LDS load per entry).
-shared uvec4 iq_lds[IQ_LUT_WORDS / 2u];
+// IQ2 grid entries are 8 f16 values, stored as two 8-byte (uvec2) tables so each
+// lookup reads an 8-byte-aligned entry: 16 bank pairs instead of the 8 bank groups
+// a 16-byte-strided entry would hit (halves LDS bank conflicts for random indices).
+shared uvec2 iq_lds_lo[IQ_LUT_WORDS / 2u];
+shared uvec2 iq_lds_hi[IQ_LUT_WORDS / 2u];
 #else
 shared uvec2 iq_lds[IQ_LUT_WORDS];
 #endif
@@ -59,7 +62,9 @@ void iq_init_lds(uint64_t lut, uint t) {
     W128 fsrc = W128(lut + IQ_F16_TABLE);
 #if IQ_KIND >= 3
     for (uint i = t; i < IQ_LUT_WORDS / 2u; i += gl_WorkGroupSize.x) {
-        iq_lds[i] = fsrc.v[i];
+        uvec4 v = fsrc.v[i];
+        iq_lds_lo[i] = v.xy;
+        iq_lds_hi[i] = v.zw;
     }
 #else
     for (uint i = t; i < IQ_LUT_WORDS / 2u; i += gl_WorkGroupSize.x) {
@@ -75,6 +80,14 @@ void iq_init_lds(uint64_t lut, uint t) {
         );
     }
 #endif
+}
+
+// Slot -> input window index without a runtime integer divide for the common x_div == 1
+// (one input per slot) and x_div >= slots (all slots share x[0]) cases.
+uint iq_xslot(uint bslot, uint x_div) {
+    uint xd = max(x_div, 1u);
+    if (xd <= bslot) return xd == 1u ? bslot : bslot / xd;
+    return 0u;
 }
 
 // IQ1_S adds delta * sum(x) to every row dot; the activation sum is row-invariant, so callers
@@ -213,9 +226,9 @@ float iq_eval_sub32(IqRaw r, uint is, vec4 xr[8], float sx) {
     [[unroll]] for (uint l = 0u; l < 4u; l++) {
         uint gidx = ((q32 >> (8u * l)) & 255u) | ((qh << (8u - 2u * l)) & 0x300u);
         uint sign8 = (s32 >> (8u * l)) & 255u;
-        uvec4 ge = iq_lds[gidx];
-        float dd = dot(iq_unpack_signed4_fast(ge.xy, sign8 & 15u), xr[2u * l])
-                 + dot(iq_unpack_signed4_fast(ge.zw, sign8 >> 4), xr[2u * l + 1u]);
+        vec4 w0 = iq_unpack_signed4_fast(iq_lds_lo[gidx], sign8 & 15u);
+        vec4 w1 = iq_unpack_signed4_fast(iq_lds_hi[gidx], sign8 >> 4);
+        float dd = dot(w0, xr[2u * l]) + dot(w1, xr[2u * l + 1u]);
         if (l < 2u) sm0 += dd; else sm1 += dd;
     }
     return db0 * sm0 + db1 * sm1;
@@ -232,9 +245,8 @@ void iq_eval_sub32_2(IqRaw r, uint is, vec4 x0[8], vec4 x1[8], float sx0, float 
     [[unroll]] for (uint l = 0u; l < 4u; l++) {
         uint gidx = ((q32 >> (8u * l)) & 255u) | ((qh << (8u - 2u * l)) & 0x300u);
         uint sign8 = (s32 >> (8u * l)) & 255u;
-        uvec4 ge = iq_lds[gidx];
-        vec4 w0 = iq_unpack_signed4_fast(ge.xy, sign8 & 15u);
-        vec4 w1 = iq_unpack_signed4_fast(ge.zw, sign8 >> 4);
+        vec4 w0 = iq_unpack_signed4_fast(iq_lds_lo[gidx], sign8 & 15u);
+        vec4 w1 = iq_unpack_signed4_fast(iq_lds_hi[gidx], sign8 >> 4);
         float d0 = dot(w0, x0[2u * l]) + dot(w1, x0[2u * l + 1u]);
         float d1 = dot(w0, x1[2u * l]) + dot(w1, x1[2u * l + 1u]);
         if (l < 2u) { sm0a += d0; sm0b += d1; } else { sm1a += d0; sm1b += d1; }
@@ -264,9 +276,9 @@ float iq_eval_sub32(IqRaw r, uint is, vec4 xr[8], float sx) {
         uint sign7 = q >> 9;
         uint sign8 = sign7 | ((uint(bitCount(sign7)) & 1u) << 7);
         uint gidx = q & 511u;
-        uvec4 ge = iq_lds[gidx];
-        float dd = dot(iq_unpack_signed4_fast(ge.xy, sign8 & 15u), xr[2u * l])
-                 + dot(iq_unpack_signed4_fast(ge.zw, sign8 >> 4), xr[2u * l + 1u]);
+        vec4 w0 = iq_unpack_signed4_fast(iq_lds_lo[gidx], sign8 & 15u);
+        vec4 w1 = iq_unpack_signed4_fast(iq_lds_hi[gidx], sign8 >> 4);
+        float dd = dot(w0, xr[2u * l]) + dot(w1, xr[2u * l + 1u]);
         if (l < 2u) sm0 += dd; else sm1 += dd;
     }
     return db0 * sm0 + db1 * sm1;
@@ -283,9 +295,8 @@ void iq_eval_sub32_2(IqRaw r, uint is, vec4 x0[8], vec4 x1[8], float sx0, float 
         uint sign7 = q >> 9;
         uint sign8 = sign7 | ((uint(bitCount(sign7)) & 1u) << 7);
         uint gidx = q & 511u;
-        uvec4 ge = iq_lds[gidx];
-        vec4 w0 = iq_unpack_signed4_fast(ge.xy, sign8 & 15u);
-        vec4 w1 = iq_unpack_signed4_fast(ge.zw, sign8 >> 4);
+        vec4 w0 = iq_unpack_signed4_fast(iq_lds_lo[gidx], sign8 & 15u);
+        vec4 w1 = iq_unpack_signed4_fast(iq_lds_hi[gidx], sign8 >> 4);
         float d0 = dot(w0, x0[2u * l]) + dot(w1, x0[2u * l + 1u]);
         float d1 = dot(w0, x1[2u * l]) + dot(w1, x1[2u * l + 1u]);
         if (l < 2u) { sm0a += d0; sm0b += d1; } else { sm1a += d0; sm1b += d1; }
@@ -311,9 +322,8 @@ float iq_eval_sub32(IqRaw r, uint is, vec4 xr[8], float sx) {
         uint sign7 = bitfieldExtract(ss, 7 * int(l), 7);
         uint sign8 = sign7 | ((uint(bitCount(sign7)) & 1u) << 7);
         uint qs = (q32 >> (8u * l)) & 255u;
-        uvec4 ge = iq_lds[qs];
-        sm += dot(iq_unpack_signed4_fast(ge.xy, sign8 & 15u), xr[2u * l])
-            + dot(iq_unpack_signed4_fast(ge.zw, sign8 >> 4), xr[2u * l + 1u]);
+        sm += dot(iq_unpack_signed4_fast(iq_lds_lo[qs], sign8 & 15u), xr[2u * l])
+            + dot(iq_unpack_signed4_fast(iq_lds_hi[qs], sign8 >> 4), xr[2u * l + 1u]);
     }
     return db * sm;
 }
@@ -327,9 +337,8 @@ void iq_eval_sub32_2(IqRaw r, uint is, vec4 x0[8], vec4 x1[8], float sx0, float 
         uint sign7 = bitfieldExtract(ss, 7 * int(l), 7);
         uint sign8 = sign7 | ((uint(bitCount(sign7)) & 1u) << 7);
         uint qs = (q32 >> (8u * l)) & 255u;
-        uvec4 ge = iq_lds[qs];
-        vec4 w0 = iq_unpack_signed4_fast(ge.xy, sign8 & 15u);
-        vec4 w1 = iq_unpack_signed4_fast(ge.zw, sign8 >> 4);
+        vec4 w0 = iq_unpack_signed4_fast(iq_lds_lo[qs], sign8 & 15u);
+        vec4 w1 = iq_unpack_signed4_fast(iq_lds_hi[qs], sign8 >> 4);
         sm0 += dot(w0, x0[2u * l]) + dot(w1, x0[2u * l + 1u]);
         sm1 += dot(w0, x1[2u * l]) + dot(w1, x1[2u * l + 1u]);
     }

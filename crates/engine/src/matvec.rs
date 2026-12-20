@@ -197,9 +197,9 @@ impl Batch {
 }
 
 /// Pipeline variant key: (type, lanes per row, workgroup size, unroll, columns, wave size, virtual lanes
-/// per row or 0); the rows-walking kernels put their rows per workgroup in the third place (`mvd_*`: their
-/// workgroup size, or 0, in the second; `mvr_*`: their decoder's form in the last).
-type Variant = (GgmlType, u32, u32, bool, u32, u32, u32);
+/// per row or 0, input slots per step); the rows-walking kernels put their rows per workgroup in the
+/// third place (`mvd_*`: workgroup size, or 0, in the second; `mvr_*`: form in the seventh, divisor last).
+type Variant = (GgmlType, u32, u32, bool, u32, u32, u32, u32);
 
 pub struct MatVec {
     /// Pipelines, created on first use (7 types × 4 LPR × 2 workgroup sizes × unroll × 4 columns).
@@ -335,7 +335,7 @@ impl MatVec {
             } else {
                 d.rpg
             };
-            let key: Variant = (ty, d.wg, rpg, false, bt.cols, d.wave, 0);
+            let key: Variant = (ty, d.wg, rpg, false, bt.cols, d.wave, 0, 0);
             let mut ks = self.kernels.borrow_mut();
             let idx = match ks.iter().position(|e| e.0 == key) {
                 Some(i) => i,
@@ -379,15 +379,15 @@ impl MatVec {
             // without the dedup every slot is its own 1-column product
             let use_dedup = sh.dedup
                 || (form == 3 && Self::iq_dedup_mode().1 && bt.ids != 0 && bt.expert_cols > 1);
-            let expert_cols = if use_dedup { bt.expert_cols } else { 1 };
-            let key: Variant = (ty, 0, rpg, false, expert_cols, sh.wave, form);
+            let ec = if use_dedup { bt.expert_cols } else { 1 };
+            let key: Variant = (ty, 0, rpg, false, ec, sh.wave, form, bt.x_div);
             let mut ks = self.kernels.borrow_mut();
             let idx = match ks.iter().position(|e| e.0 == key) {
                 Some(i) => i,
                 None => {
                     let k = r
                         .gpu()
-                        .kernel(name, spv, sh.wave, &[expert_cols, form, mvr_ahead()])
+                        .kernel(name, spv, sh.wave, &[ec, form, mvr_ahead(), rpg, bt.x_div])
                         .expect("mat-vec pipeline");
                     ks.push((key, k));
                     ks.len() - 1
@@ -442,7 +442,7 @@ impl MatVec {
             (vlpr, lpr, wg) = (lpr, n.lpr, n.wg);
         }
         assert!(wg >= lpr && wg.is_multiple_of(wave));
-        let key: Variant = (ty, lpr, wg, unroll, ncol, wave, vlpr);
+        let key: Variant = (ty, lpr, wg, unroll, ncol, wave, vlpr, 0);
         let mut ks = self.kernels.borrow_mut();
         let idx = match ks.iter().position(|e| e.0 == key) {
             Some(i) => i,
@@ -530,7 +530,7 @@ impl MatVec {
                 .unwrap_or(16)
         });
         let wave = self.shapes.wave;
-        let key: Variant = (GgmlType::Q8_0, 2, rpg, true, cols, wave, 98);
+        let key: Variant = (GgmlType::Q8_0, 2, rpg, true, cols, wave, 98, 0);
         let mut ks = self.kernels.borrow_mut();
         let idx = match ks.iter().position(|e| e.0 == key) {
             Some(i) => i,
@@ -623,7 +623,7 @@ impl MatVec {
                 }
             })
         };
-        let key: Variant = (ty, 1, rpg, true, ncol, wave, 99 + overlap);
+        let key: Variant = (ty, 1, rpg, true, ncol, wave, 99 + overlap, 0);
         let mut ks = self.kernels.borrow_mut();
         let idx = match ks.iter().position(|e| e.0 == key) {
             Some(i) => i,
