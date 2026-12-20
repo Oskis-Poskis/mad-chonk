@@ -26,30 +26,18 @@ OpenAI-compatible HTTP server.
 
 ## Speed
 
-Measured on an RX 7900 XTX with greedy generation. Each table puts the same-machine llama.cpp
+Measured on an RX 7900 XTX with greedy generation. Each card puts the same-machine llama.cpp
 reference on the left and mad-chonk on the right.
 
-**mad-nano** — NemoChonk · `UD-IQ2_XXS`, 32768 context
-
-| Metric | llama.cpp | mad-chonk |
-| --- | ---: | ---: |
-| Prefill | 717–756 tok/s | **2,910.5 tok/s** |
-| Decode | 62.7–66.4 tok/s | **170.5 tok/s** |
-
-**mad-queen** — Qwen4-35B-A3B · Swift Heretic `IQ3_XXS`, 262144 context
-
-| Metric | llama.cpp | mad-chonk |
-| --- | ---: | ---: |
-| Prefill | 3,600–3,900 tok/s | **5,300–5,500 tok/s** |
-| Decode | 160–200 tok/s | **330–370 tok/s** |
+![Speed on RX 7900 XTX: mad-nano and mad-queen vs llama.cpp](docs/speed.svg)
 
 The llama.cpp references were measured on the same RX 7900 XTX: mad-nano against llama.cpp
 master `76559a2ae` (HIP, `-ngl 99 -fa on -ncmoe 8`) for pp8192/tg256, and mad-queen against
 llama.cpp's rdna-boosts fork (ROCm, 131072 context, Q8_0 KV, MTP n3) on the base GSQ-RCO
 `IQ3_XXS` build. Prompt lengths differ between engines, so compare each pair within its own
-table.
+card.
 
-The mad-nano table uses `--ctx 32768 --host-expert-layers 9`; the mad-queen table uses the
+The mad-nano card uses `--ctx 32768 --host-expert-layers 9`; the mad-queen card uses the
 Swift Heretic `IQ3_XXS` build at 262144 context with F16 K/V and speculative decoding.
 Absolute rates vary a few percent with desktop load and clocks.
 

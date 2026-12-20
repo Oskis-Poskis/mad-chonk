@@ -1,0 +1,166 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="654" viewBox="0 0 1000 654" role="img" aria-labelledby="speed-title speed-desc">
+  <title id="speed-title">mad-chonk speed vs llama.cpp on RX 7900 XTX</title>
+  <desc id="speed-desc">Greedy generation speed in tokens per second. mad-nano (NemoChonk UD-IQ2_XXS, 32768 context): prefill 717–756 with llama.cpp vs 2,910.5 with mad-chonk; decode 62.7–66.4 vs 170.5. mad-queen (Qwen4-35B-A3B Swift Heretic IQ3_XXS, 262144 context): prefill 3,600–3,900 vs 5,300–5,500; decode 160–200 vs 330–370.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0B0F14"/>
+      <stop offset="0.55" stop-color="#0D1218"/>
+      <stop offset="1" stop-color="#0B1015"/>
+    </linearGradient>
+    <linearGradient id="card" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#151C24"/>
+      <stop offset="0.55" stop-color="#11171E"/>
+      <stop offset="1" stop-color="#0F141A"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#FFB760"/>
+      <stop offset="0.55" stop-color="#FF9550"/>
+      <stop offset="1" stop-color="#FF7440"/>
+    </linearGradient>
+    <linearGradient id="bar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#FFC15E"/>
+      <stop offset="0.55" stop-color="#FF994F"/>
+      <stop offset="1" stop-color="#FF7540"/>
+    </linearGradient>
+    <linearGradient id="card-edge" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="0.3" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.02"/>
+    </linearGradient>
+    <radialGradient id="warm" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#FF8A45" stop-opacity="0.18"/>
+      <stop offset="0.55" stop-color="#FF8A45" stop-opacity="0.05"/>
+      <stop offset="1" stop-color="#FF8A45" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="amber" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#FFD166" stop-opacity="0.07"/>
+      <stop offset="1" stop-color="#FFD166" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="frame">
+      <rect width="1000" height="654" rx="26"/>
+    </clipPath>
+  </defs>
+
+  <style>
+    .sans { font-family: "Inter", "Noto Sans", "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+    .mono { font-family: "JetBrains Mono", "SFMono-Regular", "Cascadia Mono", "DejaVu Sans Mono", Consolas, monospace; }
+    .kicker { font-size: 11px; font-weight: 700; letter-spacing: 2.1px; fill: #FFB27A; }
+    .title { font-family: "Inter", "Noto Sans", "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 38px; font-weight: 700; letter-spacing: -1.2px; fill: #F5F7FA; }
+    .subtitle { font-size: 13.5px; font-weight: 400; fill: #8E9BA8; }
+    .pill-sans { font-size: 11px; font-weight: 600; letter-spacing: 1.1px; fill: #C8D3DE; }
+    .tag { font-size: 11px; font-weight: 700; letter-spacing: 1.8px; fill: #FFAE73; }
+    .model { font-size: 24px; font-weight: 650; letter-spacing: -0.35px; fill: #F2F5F8; }
+    .model-sub { font-size: 13px; font-weight: 400; fill: #8896A4; }
+    .badge { font-size: 10.5px; font-weight: 500; fill: #B8C4D0; }
+    .col { font-size: 10px; font-weight: 700; letter-spacing: 1.25px; fill: #7C8A98; }
+    .col-hot { fill: #FFB27A; }
+    .metric { font-size: 16px; font-weight: 600; letter-spacing: -0.1px; fill: #DCE4EC; }
+    .val { font-size: 18px; font-weight: 500; fill: #A9B6C3; font-variant-numeric: tabular-nums; }
+    .val-hot { font-size: 22px; font-weight: 700; letter-spacing: -0.25px; fill: #FFF5EC; font-variant-numeric: tabular-nums; }
+    .unit { font-size: 11px; font-weight: 400; letter-spacing: 0; fill: #7F8D9B; }
+    .unit-hot { fill: #B8A69A; }
+    .foot { font-size: 11.5px; font-weight: 400; fill: #7C8A98; }
+  </style>
+
+  <g clip-path="url(#frame)">
+    <rect width="1000" height="654" fill="url(#bg)"/>
+    <ellipse cx="930" cy="-45" rx="470" ry="260" fill="url(#warm)"/>
+    <ellipse cx="70" cy="660" rx="360" ry="190" fill="url(#amber)"/>
+  </g>
+  <rect x="0.5" y="0.5" width="999" height="653" rx="26" fill="none" stroke="#FFFFFF" stroke-opacity="0.08"/>
+
+  <!-- Header -->
+  <g class="sans">
+    <rect x="40" y="36" width="18" height="3" rx="1.5" fill="url(#accent)"/>
+    <text x="66" y="41" class="kicker">BENCHMARK</text>
+    <text x="40" y="86" class="title">Speed</text>
+    <text x="40" y="107" class="subtitle">Greedy generation · tokens per second</text>
+
+    <rect x="814" y="35" width="146" height="30" rx="15" fill="#FFFFFF" fill-opacity="0.035" stroke="#FFFFFF" stroke-opacity="0.1"/>
+    <circle cx="830" cy="50" r="3" fill="#FF9A5C"/>
+    <text x="841" y="54" class="pill-sans">RX 7900 XTX</text>
+  </g>
+
+  <!-- mad-nano card -->
+  <g>
+    <rect x="32" y="130" width="936" height="230" rx="18" fill="url(#card)"/>
+    <rect x="32.5" y="130.5" width="935" height="229" rx="17.5" fill="none" stroke="url(#card-edge)" stroke-width="1"/>
+
+    <g class="sans">
+      <text x="60" y="152" class="tag">MAD-NANO</text>
+      <text x="60" y="182" class="model">NemoChonk</text>
+      <text x="60" y="201" class="model-sub">Mistral 5 Nano 95B-A7B</text>
+
+      <rect x="722" y="136" width="96" height="26" rx="13" fill="#FFFFFF" fill-opacity="0.035" stroke="#FFFFFF" stroke-opacity="0.1"/>
+      <text x="770" y="153" text-anchor="middle" class="mono badge">UD-IQ2_XXS</text>
+      <rect x="826" y="136" width="114" height="26" rx="13" fill="#FFFFFF" fill-opacity="0.035" stroke="#FFFFFF" stroke-opacity="0.1"/>
+      <text x="883" y="153" text-anchor="middle" class="mono badge">32768 context</text>
+
+      <text x="380" y="226" class="col">LLAMA.CPP</text>
+      <text x="700" y="226" class="col col-hot">MAD-CHONK</text>
+    </g>
+    <line x1="60" y1="238" x2="940" y2="238" stroke="#FFFFFF" stroke-opacity="0.075"/>
+    <line x1="60" y1="288" x2="940" y2="288" stroke="#FFFFFF" stroke-opacity="0.055"/>
+
+    <!-- Prefill -->
+    <text x="60" y="266" class="sans metric">Prefill</text>
+    <text x="380" y="266" class="sans val">717–756<tspan dx="5" class="unit">tok/s</tspan></text>
+    <rect x="380" y="276" width="240" height="4" rx="2" fill="#FFFFFF" fill-opacity="0.06"/>
+    <rect x="380" y="276" width="62.3" height="4" rx="2" fill="#63717F"/>
+    <text x="700" y="266" class="sans val-hot">2,910.5<tspan dx="5" class="unit unit-hot">tok/s</tspan></text>
+    <rect x="700" y="276" width="240" height="4" rx="2" fill="#FFFFFF" fill-opacity="0.06"/>
+    <rect x="700" y="276" width="240" height="4" rx="2" fill="url(#bar)"/>
+
+    <!-- Decode -->
+    <text x="60" y="316" class="sans metric">Decode</text>
+    <text x="380" y="316" class="sans val">62.7–66.4<tspan dx="5" class="unit">tok/s</tspan></text>
+    <rect x="380" y="326" width="240" height="4" rx="2" fill="#FFFFFF" fill-opacity="0.06"/>
+    <rect x="380" y="326" width="93.5" height="4" rx="2" fill="#63717F"/>
+    <text x="700" y="316" class="sans val-hot">170.5<tspan dx="5" class="unit unit-hot">tok/s</tspan></text>
+    <rect x="700" y="326" width="240" height="4" rx="2" fill="#FFFFFF" fill-opacity="0.06"/>
+    <rect x="700" y="326" width="240" height="4" rx="2" fill="url(#bar)"/>
+  </g>
+
+  <!-- mad-queen card -->
+  <g>
+    <rect x="32" y="376" width="936" height="230" rx="18" fill="url(#card)"/>
+    <rect x="32.5" y="376.5" width="935" height="229" rx="17.5" fill="none" stroke="url(#card-edge)" stroke-width="1"/>
+
+    <g class="sans">
+      <text x="60" y="398" class="tag">MAD-QUEEN</text>
+      <text x="60" y="428" class="model">Qwen4-35B-A3B</text>
+      <text x="60" y="447" class="model-sub">Swift Heretic</text>
+
+      <rect x="750" y="382" width="70" height="26" rx="13" fill="#FFFFFF" fill-opacity="0.035" stroke="#FFFFFF" stroke-opacity="0.1"/>
+      <text x="785" y="399" text-anchor="middle" class="mono badge">IQ3_XXS</text>
+      <rect x="828" y="382" width="112" height="26" rx="13" fill="#FFFFFF" fill-opacity="0.035" stroke="#FFFFFF" stroke-opacity="0.1"/>
+      <text x="884" y="399" text-anchor="middle" class="mono badge">262144 context</text>
+
+      <text x="380" y="472" class="col">LLAMA.CPP</text>
+      <text x="700" y="472" class="col col-hot">MAD-CHONK</text>
+    </g>
+    <line x1="60" y1="484" x2="940" y2="484" stroke="#FFFFFF" stroke-opacity="0.075"/>
+    <line x1="60" y1="534" x2="940" y2="534" stroke="#FFFFFF" stroke-opacity="0.055"/>
+
+    <!-- Prefill -->
+    <text x="60" y="512" class="sans metric">Prefill</text>
+    <text x="380" y="512" class="sans val">3,600–3,900<tspan dx="5" class="unit">tok/s</tspan></text>
+    <rect x="380" y="522" width="240" height="4" rx="2" fill="#FFFFFF" fill-opacity="0.06"/>
+    <rect x="380" y="522" width="170.2" height="4" rx="2" fill="#63717F"/>
+    <text x="700" y="512" class="sans val-hot">5,300–5,500<tspan dx="5" class="unit unit-hot">tok/s</tspan></text>
+    <rect x="700" y="522" width="240" height="4" rx="2" fill="#FFFFFF" fill-opacity="0.06"/>
+    <rect x="700" y="522" width="240" height="4" rx="2" fill="url(#bar)"/>
+
+    <!-- Decode -->
+    <text x="60" y="562" class="sans metric">Decode</text>
+    <text x="380" y="562" class="sans val">160–200<tspan dx="5" class="unit">tok/s</tspan></text>
+    <rect x="380" y="572" width="240" height="4" rx="2" fill="#FFFFFF" fill-opacity="0.06"/>
+    <rect x="380" y="572" width="129.7" height="4" rx="2" fill="#63717F"/>
+    <text x="700" y="562" class="sans val-hot">330–370<tspan dx="5" class="unit unit-hot">tok/s</tspan></text>
+    <rect x="700" y="572" width="240" height="4" rx="2" fill="#FFFFFF" fill-opacity="0.06"/>
+    <rect x="700" y="572" width="240" height="4" rx="2" fill="url(#bar)"/>
+  </g>
+
+  <!-- Footer -->
+  <text x="40" y="630" class="sans foot">llama.cpp references measured on the same RX 7900 XTX · prompt lengths differ by engine</text>
+</svg>
