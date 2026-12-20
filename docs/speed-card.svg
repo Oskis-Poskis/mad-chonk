@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="900" viewBox="0 0 1000 900" role="img" aria-labelledby="speed-title speed-desc">
   <title id="speed-title">mad-chonk speed vs llama.cpp on RX 7900 XTX</title>
-  <desc id="speed-desc">A hyper-optimized Vulkan inference engine for Qwen4 MoE and Mistral 5 on the Radeon RX 7900 XTX. Greedy generation speed in tokens per second. mad-chonk-nano (NemoChonk UD-IQ2_XXS, 32768 context): prefill 717–756 with llama.cpp vs 2,910.5 with mad-chonk; decode 62.7–66.4 vs 170.5. mad-chonk-qwen4 (Qwen4-35B-A3B Swift Heretic IQ3_XXS, 262144 context): prefill 3,600–3,900 vs 5,300–5,500; decode 160–200 vs 330–370. A workload matrix below adds window, input, output, first-token and decode columns for future benchmark sweeps.</desc>
+  <desc id="speed-desc">A hyper-optimized Vulkan inference engine for Qwen4 MoE and Mistral 5 on the Radeon RX 7900 XTX. Greedy generation speed in tokens per second. mad-chonk-nano (NemoChonk UD-IQ2_XXS, 32768 context): prefill 717–756 with llama.cpp vs 2,910.5 with mad-chonk; decode 62.7–66.4 vs 170.5. mad-chonk-qwen4 (Qwen4-35B-A3B Swift Heretic IQ3_XXS, 262144 context): prefill 3,600–3,900 vs 5,200–5,300; decode 160–200 vs 330–370. A workload matrix below adds window, input, output, first-token and decode columns for future benchmark sweeps.</desc>
   <style>
     .sans { font-family: "Helvetica", "Nimbus Sans", "Liberation Sans", Arial, sans-serif; }
     .mono { font-family: "IBM Plex Mono", "SFMono-Regular", Menlo, Consolas, "DejaVu Sans Mono", monospace; }
@@ -103,7 +103,7 @@
       <text x="380" y="513" class="mono val">3,600–3,900<tspan dx="5" class="mono unit">tok/s</tspan></text>
       <rect x="380" y="523" width="240" height="3" fill="#1F1F1F"/>
       <rect x="380" y="523" width="170.2" height="3" fill="#454545"/>
-      <text x="696" y="513" class="mono val-hot">5,300–5,500<tspan dx="5" class="mono unit">tok/s</tspan></text>
+      <text x="696" y="513" class="mono val-hot">5,200–5,300<tspan dx="5" class="mono unit">tok/s</tspan></text>
       <rect x="696" y="523" width="240" height="3" fill="#1F1F1F"/>
       <rect x="696" y="523" width="240" height="3" fill="#93D6B2"/>
 
