@@ -124,70 +124,78 @@
       <text x="64" y="641" class="mono kicker">BENCHMARKS</text>
       <text x="936" y="641" text-anchor="end" class="mono cell-note">additional stats · pending</text>
 
-      <!-- column headers -->
-      <text x="64" y="667" class="mono thead">WORKLOAD</text>
-      <text x="250" y="667" class="mono thead">WINDOW</text>
-      <text x="342" y="667" class="mono thead">INPUT</text>
-      <text x="446" y="667" class="mono thead">OUTPUT</text>
-      <text x="540" y="667" class="mono thead">PREFILL</text>
-      <text x="696" y="667" class="mono thead">FIRST OUTPUT</text>
-      <text x="830" y="667" class="mono thead">DECODE</text>
+      <!-- column headers (evenly spaced, 109 px pitch) -->
+      <text x="64" y="667" class="mono thead">ENGINE</text>
+      <text x="173" y="667" class="mono thead">WORKLOAD</text>
+      <text x="282" y="667" class="mono thead">WINDOW</text>
+      <text x="391" y="667" class="mono thead">INPUT</text>
+      <text x="500" y="667" class="mono thead">OUTPUT</text>
+      <text x="609" y="667" class="mono thead">PREFILL</text>
+      <text x="718" y="667" class="mono thead">FIRST OUTPUT</text>
+      <text x="827" y="667" class="mono thead">DECODE</text>
       <line x1="64" y1="678" x2="936" y2="678" stroke="#242424" stroke-width="1"/>
 
       <!-- rows -->
-      <text x="64" y="701" class="mono cell-eng">NANO<tspan dx="10" class="mono cell">Reasoning</tspan></text>
-      <text x="250" y="701" class="mono cell">32K</text>
-      <text x="342" y="701" class="mono cell-dim">—</text>
-      <text x="446" y="701" class="mono cell-dim">—</text>
-      <text x="540" y="701" class="mono cell-dim">—</text>
-      <text x="696" y="701" class="mono cell-dim">—</text>
-      <text x="830" y="701" class="mono cell-dim">—</text>
+      <text x="64" y="701" class="mono cell-eng">NANO</text>
+      <text x="173" y="701" class="mono cell">Reasoning</text>
+      <text x="282" y="701" class="mono cell">32K</text>
+      <text x="391" y="701" class="mono cell-dim">—</text>
+      <text x="500" y="701" class="mono cell-dim">—</text>
+      <text x="609" y="701" class="mono cell-dim">—</text>
+      <text x="718" y="701" class="mono cell-dim">—</text>
+      <text x="827" y="701" class="mono cell-dim">—</text>
       <line x1="64" y1="711" x2="936" y2="711" stroke="#181818" stroke-width="1"/>
 
-      <text x="64" y="724" class="mono cell-eng">NANO<tspan dx="10" class="mono cell">Copy</tspan></text>
-      <text x="250" y="724" class="mono cell">32K</text>
-      <text x="342" y="724" class="mono cell-dim">—</text>
-      <text x="446" y="724" class="mono cell-dim">—</text>
-      <text x="540" y="724" class="mono cell-dim">—</text>
-      <text x="696" y="724" class="mono cell-dim">—</text>
-      <text x="830" y="724" class="mono cell-dim">—</text>
+      <text x="64" y="724" class="mono cell-eng">NANO</text>
+      <text x="173" y="724" class="mono cell">Copy</text>
+      <text x="282" y="724" class="mono cell">32K</text>
+      <text x="391" y="724" class="mono cell-dim">—</text>
+      <text x="500" y="724" class="mono cell-dim">—</text>
+      <text x="609" y="724" class="mono cell-dim">—</text>
+      <text x="718" y="724" class="mono cell-dim">—</text>
+      <text x="827" y="724" class="mono cell-dim">—</text>
       <line x1="64" y1="734" x2="936" y2="734" stroke="#181818" stroke-width="1"/>
 
-      <text x="64" y="747" class="mono cell-eng">NANO<tspan dx="10" class="mono cell">Code guide</tspan></text>
-      <text x="250" y="747" class="mono cell">32K</text>
-      <text x="342" y="747" class="mono cell-dim">—</text>
-      <text x="446" y="747" class="mono cell-dim">—</text>
-      <text x="540" y="747" class="mono cell-dim">—</text>
-      <text x="696" y="747" class="mono cell-dim">—</text>
-      <text x="830" y="747" class="mono cell-dim">—</text>
+      <text x="64" y="747" class="mono cell-eng">NANO</text>
+      <text x="173" y="747" class="mono cell">Code guide</text>
+      <text x="282" y="747" class="mono cell">32K</text>
+      <text x="391" y="747" class="mono cell-dim">—</text>
+      <text x="500" y="747" class="mono cell-dim">—</text>
+      <text x="609" y="747" class="mono cell-dim">—</text>
+      <text x="718" y="747" class="mono cell-dim">—</text>
+      <text x="827" y="747" class="mono cell-dim">—</text>
       <line x1="64" y1="757" x2="936" y2="757" stroke="#181818" stroke-width="1"/>
 
-      <text x="64" y="770" class="mono cell-eng">QWEN4<tspan dx="10" class="mono cell">Reasoning</tspan></text>
-      <text x="250" y="770" class="mono cell">256K</text>
-      <text x="342" y="770" class="mono cell-dim">—</text>
-      <text x="446" y="770" class="mono cell-dim">—</text>
-      <text x="540" y="770" class="mono cell-dim">—</text>
-      <text x="696" y="770" class="mono cell-dim">—</text>
-      <text x="830" y="770" class="mono cell-dim">—</text>
+      <text x="64" y="770" class="mono cell-eng">QWEN4</text>
+      <text x="173" y="770" class="mono cell">Reasoning</text>
+      <text x="282" y="770" class="mono cell">256K</text>
+      <text x="391" y="770" class="mono cell-dim">—</text>
+      <text x="500" y="770" class="mono cell-dim">—</text>
+      <text x="609" y="770" class="mono cell-dim">—</text>
+      <text x="718" y="770" class="mono cell-dim">—</text>
+      <text x="827" y="770" class="mono cell-dim">—</text>
       <line x1="64" y1="780" x2="936" y2="780" stroke="#181818" stroke-width="1"/>
 
-      <text x="64" y="793" class="mono cell-eng">QWEN4<tspan dx="10" class="mono cell">Copy</tspan></text>
-      <text x="250" y="793" class="mono cell">256K</text>
-      <text x="342" y="793" class="mono cell-dim">—</text>
-      <text x="446" y="793" class="mono cell-dim">—</text>
-      <text x="540" y="793" class="mono cell-dim">—</text>
-      <text x="696" y="793" class="mono cell-dim">—</text>
-      <text x="830" y="793" class="mono cell-dim">—</text>
+      <text x="64" y="793" class="mono cell-eng">QWEN4</text>
+      <text x="173" y="793" class="mono cell">Copy</text>
+      <text x="282" y="793" class="mono cell">256K</text>
+      <text x="391" y="793" class="mono cell-dim">—</text>
+      <text x="500" y="793" class="mono cell-dim">—</text>
+      <text x="609" y="793" class="mono cell-dim">—</text>
+      <text x="718" y="793" class="mono cell-dim">—</text>
+      <text x="827" y="793" class="mono cell-dim">—</text>
       <line x1="64" y1="803" x2="936" y2="803" stroke="#181818" stroke-width="1"/>
 
-      <text x="64" y="816" class="mono cell-eng">QWEN4<tspan dx="10" class="mono cell">Code guide</tspan></text>
-      <text x="250" y="816" class="mono cell">256K</text>
-      <text x="342" y="816" class="mono cell-dim">—</text>
-      <text x="446" y="816" class="mono cell-dim">—</text>
-      <text x="540" y="816" class="mono cell-dim">—</text>
-      <text x="696" y="816" class="mono cell-dim">—</text>
-      <text x="830" y="816" class="mono cell-dim">—</text>
+      <text x="64" y="816" class="mono cell-eng">QWEN4</text>
+      <text x="173" y="816" class="mono cell">Code guide</text>
+      <text x="282" y="816" class="mono cell">256K</text>
+      <text x="391" y="816" class="mono cell-dim">—</text>
+      <text x="500" y="816" class="mono cell-dim">—</text>
+      <text x="609" y="816" class="mono cell-dim">—</text>
+      <text x="718" y="816" class="mono cell-dim">—</text>
+      <text x="827" y="816" class="mono cell-dim">—</text>
     </g>
+
 
     <!-- Footer -->
     <text x="40" y="876" class="mono foot">RX 7900 XTX · greedy generation · tokens per second · llama.cpp references measured on the same card · prompt lengths differ by engine</text>
