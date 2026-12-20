@@ -39,7 +39,7 @@ compare 1:1 with the baseline.
    Both runners (`bench-endpoint`, `examples/bench.rs`) write these into the first JSONL line themselves
    (`crates/benchrun`; `bench-env` prints the block alone).
 7. Micro-benchmarks (kernels): GPU timestamps, 1 s warm-up minimum, ≥ 7 samples, fresh process per group,
-   clocks pinned (see `spike/RESULTS.md` for the harness).
+   clocks pinned.
 
 ## Frozen baseline (TODO B7)
 
@@ -209,18 +209,18 @@ Run `python3 -IB tools/test_needle.py` to check the client offline.
 
 ## Before the server exists (Phases 4–7)
 
-Rule 4 needs the HTTP endpoint of old 8.1 (`TODO-history.md`). Until then, engine numbers come from an in-process runner with the same
+Rule 4 needs the HTTP endpoint. Until then, engine numbers come from an in-process runner with the same
 prompt files, chat template (thinking on, `high`), sampling, seeds, 512 generated tokens, warm-up and pinned clocks.
 It reports wall-clock decode tok/s, prefill tok/s, prompt/predicted counts, draft counts, and GPU time per kernel
-family. Those numbers are comparable with the baseline for planning; the official comparison (G4 in `TODO.md`, old 9.3) goes through
+family. Those numbers are comparable with the baseline for planning; the official comparison goes through
 the endpoint.
 
-## Targets (from `TODO.md`)
+## Targets
 
 Decode ≥ 140 (M1) → ≥ 200 (M2) → ≥ 250 (M3) → **≥ 300 (M4)** tok/s; prefill ≥ 2,200 → 3,500 → 6,000 tok/s on `long.txt`.
 
 A milestone passes when the **median over seeds 1–5 reaches the target on each prompt** (copy, long, reason),
-not on the average. For G4 (old 9.3) the baseline is rerun with the same 5 seeds (the 2026-12-04 file has 2 reps per prompt).
+not on the average. The baseline is rerun with the same 5 seeds (the 2026-12-04 file has 2 reps per prompt).
 
 ## XTX regression check
 
@@ -295,7 +295,7 @@ sha256sum -c SHA256SUMS
 export AMD_ENGINE_MODEL=/path/to/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
 export AMD_ENGINE_WORKLOADS="$PWD"
 ./server --list-devices
-./crimson quant-check
+./mad-chonk quant-check
 ./bench-env >environment.json
 ./device-test --ignored --nocapture --test-threads=1 device_and_budgets upload_download_all_heaps arena_alignment axpy_and_subgroups
 ./load-test --ignored --nocapture --test-threads=1

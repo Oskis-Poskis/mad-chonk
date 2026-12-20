@@ -2,7 +2,7 @@
 # Runs `spec_equals_plain` from a text console with the desktop logged out, to separate "our workload
 # hangs the card" from "the desktop's gfx job starves under our load" (GPU resets of 2026-12-05, TODO-history.md).
 #
-#   log out of the compositor, Ctrl+Alt+F3, log in, then:   ~/AMD-Engine/tools/console-repro.sh [runs=2]
+#   log out of the compositor, Ctrl+Alt+F3, log in, then:   ~/mad-chonk/tools/console-repro.sh [runs=2]
 #
 #   --desktop [runs=1]: the counter-test, run from inside the desktop session on purpose. A reset kills
 #   the compositor and every program in it; the dump loop is detached so it outlives the terminal.

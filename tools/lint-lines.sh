@@ -3,8 +3,7 @@
 #
 # Files that were already longer are listed in tools/lint-lines.baseline as "<lines> <path>".
 # They may shrink but not grow, so new code goes into new files. A baseline of "-" exempts
-# a file (generated tables). Production code only: tests/, examples/ and the throw-away
-# spike/ are not checked.
+# a file (generated tables). Production code only: tests/ and examples/ are not checked.
 #
 #   tools/lint-lines.sh            check
 #   tools/lint-lines.sh --update   rewrite the baseline from the current tree (after a split)
@@ -15,7 +14,7 @@ BASE=tools/lint-lines.baseline
 
 files() {
     git ls-files -co --exclude-standard -- \
-        '*.rs' '*.comp' '*.glsl' '*.hip' '*.cpp' '*.py' '*.sh' | grep -vE '^spike/|/(tests|examples)/|/tests\.rs$' | sort
+        '*.rs' '*.comp' '*.glsl' '*.hip' '*.cpp' '*.py' '*.sh' | grep -vE '/(tests|examples)/|/tests\.rs$' | sort
 }
 
 counts() {

@@ -1,5 +1,5 @@
 #!/bin/sh
-# File length, fmt, clippy, tests for the workspace (spike/ is excluded and throw-away).
+# File length, fmt, clippy, tests for the workspace.
 set -e
 cd "$(dirname "$0")"
 tools/lint-lines.sh

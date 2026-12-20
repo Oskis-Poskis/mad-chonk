@@ -18,8 +18,8 @@
 
 | Engine | Model | Run with |
 | --- | --- | --- |
-| **mad-nano** | NemoChonk (Mistral 5 Nano 95B-A7B) | `crimson-nano-server` |
-| **mad-queen** | Qwen4-35B-A3B | `crimson-server`, `crimson` CLI |
+| **mad-nano** | NemoChonk (Mistral 5 Nano 95B-A7B) | `mad-nano-server` |
+| **mad-queen** | Qwen4-35B-A3B | `mad-queen-server`, `mad-chonk` CLI |
 
 Both are single-model engines built on a Rust host, hand-written GLSL compute kernels, and an
 OpenAI-compatible HTTP server.
@@ -36,21 +36,22 @@ reference on the left and mad-chonk on the right.
 | Prefill | 717–756 tok/s | **2,910.5 tok/s** |
 | Decode | 62.7–66.4 tok/s | **170.5 tok/s** |
 
-**mad-queen** — Qwen4-35B-A3B · `UD-IQ4_XS`, 131072 context
+**mad-queen** — Qwen4-35B-A3B · Swift Heretic `IQ3_XXS`, 262144 context
 
 | Metric | llama.cpp | mad-chonk |
 | --- | ---: | ---: |
-| Prefill | ~2,200 tok/s | **5,000–5,250 tok/s** |
-| Decode | 136–147 tok/s | **~300 tok/s** |
+| Prefill | 3,600–3,900 tok/s | **5,300–5,500 tok/s** |
+| Decode | 160–200 tok/s | **330–370 tok/s** |
 
 The llama.cpp references were measured on the same RX 7900 XTX: mad-nano against llama.cpp
 master `76559a2ae` (HIP, `-ngl 99 -fa on -ncmoe 8`) for pp8192/tg256, and mad-queen against
-llama.cpp's Vulkan build at 131072 context. Prompt lengths differ between engines, so compare
-each pair within its own table.
+llama.cpp's rdna-boosts fork (ROCm, 131072 context, Q8_0 KV, MTP n3) on the base GSQ-RCO
+`IQ3_XXS` build. Prompt lengths differ between engines, so compare each pair within its own
+table.
 
-For mad-nano, the final same-session ABBA run improved prefill by 37.0% and decode by 16.2%
-over the previous branch state, with identical output. The mad-nano speed table uses `--ctx
-32768 --host-expert-layers 9`. Absolute rates vary a few percent with desktop load and clocks.
+The mad-nano table uses `--ctx 32768 --host-expert-layers 9`; the mad-queen table uses the
+Swift Heretic `IQ3_XXS` build at 262144 context with F16 K/V and speculative decoding.
+Absolute rates vary a few percent with desktop load and clocks.
 
 ## Run
 
@@ -62,11 +63,11 @@ cargo build --release
 
 ```sh
 # mad-nano — NemoChonk
-target/release/crimson-nano-server \
+target/release/mad-nano-server \
   --model /path/to/NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf
 
 # mad-queen — Qwen4-35B-A3B
-target/release/crimson-server \
+target/release/mad-queen-server \
   --model /path/to/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
 ```
 
@@ -76,7 +77,7 @@ is no authentication; keep them on loopback or behind a trusted proxy.
 Check a Qwen4 model without starting the server:
 
 ```sh
-target/release/crimson \
+target/release/mad-chonk \
   --model /path/to/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf info
 ```
 
@@ -90,7 +91,7 @@ curl http://127.0.0.1:8090/v1/chat/completions \
 
 ## mad-nano
 
-NemoChonk via `crimson-nano-server`.
+NemoChonk via `mad-nano-server`.
 
 - Tested model: [Unsloth NemoChonk GGUF](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF),
   `UD-IQ2_XXS`.
@@ -101,7 +102,7 @@ NemoChonk via `crimson-nano-server`.
 
 ## mad-queen
 
-Qwen4-35B-A3B via `crimson-server`; inspect models with the `crimson` CLI.
+Qwen4-35B-A3B via `mad-queen-server`; inspect models with the `mad-chonk` CLI.
 
 - Supported: Qwen4-35B-A3B GGUF, including the `UD-IQ4_XS` layout and SC117 quant layouts
   (such as the Swift Heretic GSQ-RCO `IQ3_XXS` build). The second shard is read beside the first.
@@ -129,9 +130,9 @@ need the GPU or model files are skipped or `#[ignore]`d; run GPU tests one at a 
 
 ## Repository layout
 
-- `crates/nano-server` — mad-nano HTTP server (`crimson-nano-server`).
-- `crates/server`, `crates/cli` — mad-queen HTTP server (`crimson-server`) and model CLI
-  (`crimson`).
+- `crates/nano-server` — mad-nano HTTP server (`mad-nano-server`).
+- `crates/server`, `crates/cli` — mad-queen HTTP server (`mad-queen-server`) and model CLI
+  (`mad-chonk`).
 - `crates/engine`, `crates/gpu`, `kernels/` — shared engine, Vulkan host layer, and GLSL kernels.
 - `crates/model`, `crates/gguf`, `crates/quant`, `crates/tokenizer`, `crates/template`,
   `crates/reference`, `crates/vision` — model loading, quant formats, reference code, and
@@ -153,7 +154,7 @@ need the GPU or model files are skipped or `#[ignore]`d; run GPU tests one at a 
   benchmark source text.
 - **Strata** (Niko1221; AlligatorDan/Strata-7900XTX) — looped adapter math and kernels.
 - **scoria** and **hipfire** — design references.
-- **DeepSeek** and **Qwen** — co-authors of the NemoChonk work.
+- **Claude** (Anthropic), **DeepSeek**, and **Qwen** — AI co-authors of the engine work.
 
 The code is MIT licensed; see [`LICENSE`](LICENSE) and
 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) for third-party notices and license texts.

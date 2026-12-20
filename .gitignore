@@ -3,7 +3,6 @@ target/
 *.spv
 *.co
 bench/out/
-spike/out/
 __pycache__/
 refs/
 tools/tensor-dump/tensor-dump

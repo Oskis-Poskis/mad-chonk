@@ -1,5 +1,5 @@
 //! Tests against the real model files (skipped when they are absent).
-//! Expected values come from `research/gguf-header-*.txt` (made by `tools/ggufdump.py`).
+//! Expected values come from `tests/data/gguf-header-*.txt` (made by `tools/ggufdump.py`).
 use gguf::{GgmlType, Model, Value};
 use std::path::{Path, PathBuf};
 
@@ -11,7 +11,7 @@ fn model_path() -> Option<PathBuf> {
 fn dump(name: &str) -> String {
     std::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../research")
+            .join("tests/data")
             .join(name),
     )
     .unwrap()

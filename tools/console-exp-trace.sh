@@ -2,7 +2,7 @@
 # TODO F24: what the prefill's expert GEMM kernels wait for. From a text console (the capture is a
 # driver path never run here):
 #
-#   log out of the compositor, Ctrl+Alt+F3, log in, `llm down`, then:   ~/AMD-Engine/tools/console-exp-trace.sh
+#   log out of the compositor, Ctrl+Alt+F3, log in, `llm down`, then:   ~/mad-chonk/tools/console-exp-trace.sh
 #   --desktop    run next to the desktop on purpose (a reset closes the compositor and everything in it)
 #   --no-trace   step 1 only
 #
@@ -46,7 +46,7 @@ if ((vram > 3072)); then
     exit 1
 fi
 if ((trace)) && ! systemctl is-active --quiet devcoredump-saver.service; then
-    echo "The dump saver is not running: sudo systemctl enable --now ~/AMD-Engine/tools/devcoredump-saver.service" >&2
+    echo "The dump saver is not running: sudo systemctl enable --now ~/mad-chonk/tools/devcoredump-saver.service" >&2
     exit 1
 fi
 unset EXP_RUN EXP_ONLY EXP_SPLIT EXP_EXPERTS EXP_LAYER EXP_REPS EXP_CHAIN PF_F16 PF_EXPERT_CORRECTION

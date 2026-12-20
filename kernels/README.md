@@ -19,7 +19,7 @@ Every kernel family follows the same rules:
    `quant` dequantisers and the formulas that the `reference` crate proved against llama.cpp.
 5. **Test**: an `#[ignore]`d test (`-- --ignored`, the GPU must be free) runs the kernel on real model
    weights and compares it with the reference. The tolerance is written next to the test and the measured
-   worst case goes into `TODO.md`. Rows that the kernel never wrote are caught by pre-filling outputs with NaN.
+   worst case is recorded with the test. Rows that the kernel never wrote are caught by pre-filling outputs with NaN.
 6. **Per-token values** (token id, position, PLE rows, sampler parameters, draft ids) are read by kernels
    from the device step buffer (BAR heap), never passed as push constants. That way a recorded command
    buffer can be replayed for every token without re-recording.

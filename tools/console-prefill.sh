@@ -3,7 +3,7 @@
 # (The 2,048-token experiment of 2026-12-07 ended in a compute-ring timeout next to the desktop; that run
 # used a split-heap allocation that is gone, but the cause is not proven, so this stays off the desktop.)
 #
-#   log out of the compositor, Ctrl+Alt+F3, log in, `llm down`, then:   ~/AMD-Engine/tools/console-prefill.sh
+#   log out of the compositor, Ctrl+Alt+F3, log in, `llm down`, then:   ~/mad-chonk/tools/console-prefill.sh
 #   sizes other than "1536 2048":                                  console-prefill.sh 1536 1792
 #   --desktop: run next to the desktop on purpose (a reset closes the compositor and everything in it).
 #
@@ -48,7 +48,7 @@ mkdir -p "$out"
 sum=$out/summary.txt
 start=$(date +%s)
 echo "Building (no GPU work) ..."
-cargo build --offline --release -p server --bin crimson-server || exit 1
+cargo build --offline --release -p server --bin mad-queen-server || exit 1
 cargo build --offline --release -p benchrun --bin bench-endpoint || exit 1
 cargo test --offline --release -p engine --test prefill --no-run || exit 1
 git rev-parse HEAD >"$out/commit"
@@ -82,7 +82,7 @@ cat "$HOME/Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf" >/dev/null
 
 fits=()
 for size in 1024 $sizes; do
-    PF_MAX_TOK=$size target/release/crimson-server --port "$port" --ctx 131072 --kv q8 --spec 2 \
+    PF_MAX_TOK=$size target/release/mad-queen-server --port "$port" --ctx 131072 --kv q8 --spec 2 \
         --margins 0.5,1 >"$out/pf$size.server.log" 2>&1 &
     pid=$!
     for ((i = 0; i < 30; i++)); do

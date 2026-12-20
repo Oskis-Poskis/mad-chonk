@@ -40,8 +40,8 @@ level_before=$(<"$gpu/power_dpm_force_performance_level")
 } > "$out/env.txt"
 start=$(date +%s)
 cargo test --offline --release -p engine --test vit --no-run
-cargo build --offline --release -p server -p benchrun --bin crimson-server --bin bench-endpoint
-server=target/release/crimson-server
+cargo build --offline --release -p server -p benchrun --bin mad-queen-server --bin bench-endpoint
+server=target/release/mad-queen-server
 runner=target/release/bench-endpoint
 sha256sum "$server" "$runner" > "$out/binaries.sha256"
 

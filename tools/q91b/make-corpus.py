@@ -16,7 +16,7 @@ import json, os, subprocess, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 OUT = os.path.join(ROOT, "refs/q91b")
-CLI = os.path.join(ROOT, "target/release/crimson")
+CLI = os.path.join(ROOT, "target/release/mad-chonk")
 COMMIT = "be1d63d"
 
 

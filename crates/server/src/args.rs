@@ -5,9 +5,9 @@ mod env;
 pub use env::check_prefill_chunk;
 
 pub const USAGE: &str = "\
-crimson-server: Qwen4-35B-A3B (UD-IQ4_XS) on a Radeon RX 7900 XTX behind an OpenAI-compatible endpoint
+mad-queen-server: Qwen4-35B-A3B on a Radeon RX 7900 XTX behind an OpenAI-compatible endpoint
 
-  crimson-server [--model FILE] [--host 127.0.0.1] [--port 8090] [--ctx 131072]
+  mad-queen-server [--model FILE] [--host 127.0.0.1] [--port 8090] [--ctx 131072]
       [--device INDEX|NAME] [--host-expert-layers N] [--list-devices]
       [--mmproj FILE [--image-min-tokens 1024] [--image-max-tokens 1024] [--vision-reserve 256]]
       [--preload] [--idle-unload SECONDS] [--kv q8|f16] [--spec 2] [--margins 0.5,1[,m3] | --no-margins] [--call-margins 0.5,1,2 | --no-call-margins]

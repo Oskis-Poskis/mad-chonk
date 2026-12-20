@@ -170,7 +170,7 @@ pub(crate) unsafe fn choose(instance: &ash::Instance) -> Result<vk::PhysicalDevi
     };
     if !infos[pick].rdna3 {
         eprintln!(
-            "crimson: opening {}: not an RDNA3 card on RADV, unverified",
+            "mad-chonk: opening {}: not an RDNA3 card on RADV, unverified",
             infos[pick].name
         );
     }

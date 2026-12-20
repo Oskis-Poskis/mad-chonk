@@ -7,7 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "crimson-server"
+name = "mad-queen-server"
 path = "src/main.rs"
 
 [dependencies]

@@ -34,7 +34,7 @@ bench-endpoint: the benchmark requests of bench/PROTOCOL.md against an OpenAI en
       [--out bench/results/endpoint-STAMP.jsonl] [--expect-prompt-tokens 1307,19505,407]
       [--two-turn [--n1 8192] [--tool-result FILE] [--followup TEXT]]
 
---url      the server (crimson-server listens on port 8090 by default)
+--url      the server (mad-queen-server listens on port 8090 by default)
 --model    the model name sent in each request
 --prompts  names of files in bench/workloads/ (NAME.json or NAME.txt), or paths with a /;
            AMD_ENGINE_WORKLOADS names another directory to look in first
