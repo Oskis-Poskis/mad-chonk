@@ -1,0 +1,126 @@
+# Qwen4 future work — research notes (2026-12-20)
+
+Read-only survey of upstream `Maggus407/Crimson` (formerly `AMD-Engine`), active forks,
+and llama.cpp Vulkan PRs. Scope: `mad-chonk-qwen4` (Qwen4-35B-A3B); Nano IQ fast-kernel
+work is tracked separately. Validate every item against the matching precision gate before
+shipping.
+
+## Upstream commits worth revisiting
+
+### 512K/1M decode: reuse prefill memory for routed experts (`c3aa9d1b2`, 2026-12-20)
+
+- Reuses idle prefill scratch during decode for a fixed replica of 472 hot routed experts
+  from 7–9 host-spilled leading layers (Qwen4 IQ4_XS gate/up, Q4_K down).
+- Adds `EKAddresses` pointer tables and `ek_mvr_iq4_xs` / `ek_mvr_q4_k` variants of the
+  walk kernels; restores original addresses before the next bulk prefill.
+- Eligibility: RX 7900 XTX, ctx 524288/1048576, Q8 KV, one sequence, MTP depth 2,
+  7–9 host layers; `CRIMSON_EK=fixed` disables it.
+- Same-build XTX result (Qwen4 UD-IQ4_XS, Q8 KV, spec 2, 512 output):
+  500K 143.7 → 186.3 tok/s (+29.3%), 1M 120.7 → 164.5 tok/s (+27.7%); 10/10 pairs had
+  matching token IDs and speculative decisions.
+- Depends on the unported 512K/1M windows in `2efa83ca`; our server currently caps `--ctx`
+  at 262144 and our tree has no `decode/replica.rs` or `matvec/replica.rs`. Qwen4-only.
+
+### 512K/1M windows and XTX prefill batching rework (`2efa83ca`, 2026-12-19)
+
+- Adds opt-in 524288/1048576 single-sequence Q8 windows and preflight memory/output checks;
+  reworks prefill batching around `prefill/batch.rs`, `batch/*.rs`, `rf.rs`, `sweep.rs`,
+  and `xtx.rs`; enables V7 F16 prefill on XTX when the full batch fits.
+- Measured on 16K prompts: prefill +17.6–18.4%, decode neutral (−0.30…+0.42%).
+- Our tree already has FoxesRCool1 PR #17 commits (`2d2d90e5`, `552e1667`) and
+  `b71a3ec0` model-type expansion, but not the later batch/RF/sweep/XTX rework. Overlaps
+  our existing batch code; not a clean cherry-pick. Prerequisite for `c3aa9d1b2`.
+
+### Pre-upload VRAM check and RX 7900 XT sparse eligibility (`25f1136e`, 2026-12-19)
+
+- Adds a pre-upload VRAM budget check for decoder/KV/prefill allocations and shared
+  per-sequence accounting; the RX 7900 XT sparse part is not for XTX.
+- Potentially useful for tight-memory Qwen4 long-context loads if we hit `OutOfBudget`;
+  not a kernel-speed change.
+
+### Skeleton column-parity fix (`12b4a82d1`, 2026-12-14)
+
+- Adds `kernels/inc/ordered_sum.glsl` and single-column-unroll constraints so skeleton
+  matvec columns sum in the same order (upstream issue #13, F32/BF16/Q8_0 parity; Q4_K
+  still had ~1e-6 column differences reported). Our tree lacks `ordered_sum.glsl`.
+- Relevant to MVD/Q4_K column-parity tracking, not to IQ fast decode kernels.
+
+## Fork findings
+
+### sxiii/MAD-Engine: useful negative results
+
+- Routed-expert `MVR_DEDUP=1 MVR_RPG_Q4K=128 MV_WAVE=64` retune was rejected at the
+  endpoint: bit-exact but slower in all four endpoint cells; global `MV_WAVE=64` also
+  added 109–132 µs/round to `mv_q8_0`.
+- Hot-expert cross-layer O2 warming closed: 99.7 of 256 experts active per layer on
+  average, neighbour-layer Jaccard only 0.016–0.143, expert bytes explain only 6.8–15.1%
+  of round time. Persistent same-layer cache reuse was not refuted.
+- R3 tree-spec closed default-off (parity failures on long rows; −3.6% to −10.2% decode).
+- `mvd8` `(8,128)` with wave64 retune is already ported (`cf5addd`).
+
+### arjeousski/AMD-XTX-Qwen4-Engine: MoE expert-cache stack
+
+Unmerged, squashed snapshot (`f903f792a`, Dec 17), focused on RX 7900 XT 20 GiB:
+aged-LFU device/BAR cache (`moe_cache.rs`), pointer-table walk-kernel support
+(`WPtrBuf` / `addr_tab`), prefill ring-keep, static/dynamic pinning, device-side owner
+map. Reported 7900 XT results:
+
+- `MOE_RING_KEEP=1`: misses −48% deep run, text identical.
+- `MOE_SEM_FINE`: prefill chunk wall −5.5% / −4.1% at 79K / 250K.
+- `MOE_STATIC_PIN=1`: misses −22.4%, steady DMA 517→398 MiB, decode +1.5–5.2%.
+- `MOE_DYNAMIC_PIN=1`: misses −12% live, decode +0.2–0.9%.
+- `MOE_SCRATCH_POOL=1`: extends pool over idle prefill scratch, perf tie.
+
+Good design reference for host-spilled Qwen4 experts and our hot-cache work; too large
+and model/layout-specific for a direct port.
+
+### luochenyi2025/AMD-Engine-7900XTX: MTP `hnorm` full-width patch
+
+- Patch changes `kernels/mtp_in.comp` to compute RMSNorm over the full 8192 width
+  (4 streams × 2048) instead of per-stream 2048. Claimed +16.5% prefill on a 6,040-token
+  prompt (4,352→5,071 tok/s) with 10/10 greedy matches.
+- Our `mtp_in.comp` still uses per-stream 2048. Because it changes draft input math,
+  validate against the reference and run `spec_equals_plain`, acceptance, and greedy-parity
+  gates before considering it.
+- Same fork: Mesa 26.3.2 `libvulkan_radeon.so` gave +5.3–8.1% decode (system-level, not
+  engine source); `PF_GEMM_AHEAD=4` regressed decode −1.7% (VGPR 48→96, occupancy halved).
+
+### zubenelakrab / FoxesRCool1 / jarojarojaro-jaro
+
+- zubenelakrab unchanged since Dec 16; all 34 exclusive commits already in our tree.
+- FoxesRCool1 PR #17 already ported.
+- jarojarojaro-jaro now works on unrelated llama.cpp Qwen4/Glimmer recipes; no new
+  AMD-Engine kernel work.
+
+## llama.cpp Vulkan findings relevant to Qwen4
+
+- **#34096 (merged Dec 16)** adds IQ1/IQ2 int8 unpack/dot code in generic `mul_mmq`.
+  RDNA3 int8 coopmat (`mul_mmq_cm1`) still excludes IQ1/IQ2; extending cm1 would also
+  require an int8 activation-quantization path and a precision gate. Prefill opportunity,
+  not a direct port.
+- **#34121 (open)** IQ2 integer-dot MMVQ (`dotPacked4x8EXT`): +21–25% tg128 on RTX 3090,
+  but forced-MMVQ was ~7% slower on RDNA3 decode (RX 7600 XT) and regressed on RX 6800 XT.
+  Do not replace the f16-LUT decode path with int8 dot without new RDNA3 evidence.
+- **#32919 (open)** RDNA3/4 coopmat load-only A prefetch: +1.7–7.1% prefill on RX 7900 XTX
+  including IQ4_XS. Compare with our `gemm_exp.glsl` `W16_RAW` / `WAHEAD` path and check
+  which IQ prefill decoders lack it (e.g. IQ1_S vs IQ2_XS).
+- **#34984 / #34968 (open)** in-graph Vulkan MoE-cache ops (`cache_assign/fill/book`):
+  RX 7800 XT RADV decode −41% (MTP −23%) when experts spill. Relevant if Qwen4 host
+  lookup/refill sync shows up on the critical path.
+- **#35221 (open)** K=256 Q4_K 4-rows-per-WG: +1.1% Qwen4 UD-IQ2_XXS tg128 from 82
+  hyper-connection up projections; check our K=256 Q4_K lane fill (`mvd_q4_k` or skeleton).
+- **#35307 (merged Dec 20)** CUDA IQ2_S on-load repack to q8_0 blocks for MMQ: +7–15%
+  pp2048 at batch 64–512 with negligible KLD; possible prefill-only idea if VRAM allows.
+- **osahum/llama.cpp-rdna3** F16D coopmat prefill (82–93 TFLOPS on XTX): half-superblock
+  prefetch, tile table, and IQ4_XS/IQ4_NL pair-LUT. Compare with our WMMA prefill.
+- **#33207 / #34352 / #35000** validate current choices on RDNA3: keep the sign-mask LUT;
+  avoid small-TPB IQ4_NL changes and larger workgroups for quantized types.
+
+## Suggested order for Qwen4 work
+
+1. Validate the `mtp_in.comp` full-width RMSNorm patch against reference/spec parity.
+2. Audit K=256 Q4_K hyper-connection projections for lane occupancy.
+3. Compare IQ prefill decoders against `#32919` prefetch and `osahum` F16D patterns.
+4. If long context (384K–1M) becomes a goal, port `2efa83ca` windows/batching first, then
+   evaluate `c3aa9d1b2` expert replicas or an arjeousski-style dynamic cache.
+5. Check whether Qwen4 host-side MoE bookkeeping warrants in-graph cache ops (`#34984`).
