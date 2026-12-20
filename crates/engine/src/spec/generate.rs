@@ -343,7 +343,7 @@ pub fn generate_in(
         sess.df_ev
             .prepare_for_request(np - 1, cfg.params.temp, df_ev_alpha);
     }
-    let mut history = (matches!(base_mtp_depth, Depth::Margins3(_))
+    let mut history = (matches!(base_mtp_depth, Depth::Margins3(_) | Depth::Margins3A(_))
         && std::env::var("AMD_ENGINE_ADAPT_MTP").as_deref() == Ok("1"))
     .then(depth::DraftHistory::default);
     st.prompt_s = t0.elapsed().as_secs_f64();

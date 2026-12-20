@@ -88,7 +88,7 @@ server yet), `--host-expert-layers N` (0 to 28, default 10), and `--chat-templat
 | `--mmproj FILE`, `--image-min-tokens N`, `--image-max-tokens N`, `--vision-reserve MIB` | Vision projector and image token budget. |
 | `--reasoning-budget N`, `--no-tools-note` | Thinking budget and tool-note defaults. |
 | `--kv q8\|f16` | K/V cache format (default `f16`; `q8` uses less VRAM). |
-| `--spec N`, `--margins A,B[,C]`, `--call-margins A,B,C`, `--spec-adaptive` | MTP speculative decoding controls. |
+| `--spec N`, `--margins A,B[,C]`, `--call-margins A,B,C`, `--spec-adaptive` | MTP speculative decoding controls (default adaptive gated MTP3: `--spec 3 --margins 0.5,1,2 --spec-adaptive`). |
 | `--suffix SPEC`, `--draft-bridge` | Prompt-copy suffix matching and MTP-to-suffix draft bridging. |
 | `--dflash2 FILE`, `--dflash2-min-conf F` | DFlash2 parallel drafter and its selector confidence floor. |
 | `--shortlist N`, `--draft-vocab SPEC` | Draft shortlist size and source (`stock`, `q4x-pl`, `bpe-code`, or a `.u32` file). |
@@ -97,12 +97,39 @@ server yet), `--host-expert-layers N` (0 to 28, default 10), and `--chat-templat
 | `--loop-adapter FILE`, `--loop-passes N` | Looped-Qwen4 adapter and its pass count. |
 
 The Qwen4 server reads these environment variables (in addition to the model lookup paths):
-`AMD_ENGINE_MODEL`, `AMD_ENGINE_DEVICE`, `AMD_ENGINE_LOOP`, `AMD_ENGINE_LOOP_PASSES`,
-`AMD_ENGINE_DRAFT_VOCAB`, `AMD_ENGINE_SUFFIX`, `AMD_ENGINE_DRAFT_BRIDGE`,
-`AMD_ENGINE_DFLASH2`, `AMD_ENGINE_DFLASH2_MIN_CONF`, `AMD_ENGINE_ADAPT_MTP`,
-`AMD_ENGINE_SPEC_ADAPTIVE`, `AMD_ENGINE_CKPT_EVERY`, `AMD_ENGINE_PLE_CACHE`,
-`AMD_ENGINE_PREFIX_CACHE_MB`, `PF_F16`, `PF_MAX_TOK`, `PF_BATCH_TOK`, `PF_EXP_AHEAD`, and
-`PF_EXP_WAHEAD`. `mad-chonk-qwen4 --help` lists their defaults.
+`AMD_ENGINE_MODEL`, `AMD_ENGINE_DEVICE`, `AMD_ENGINE_XTX_PRESET`, `AMD_ENGINE_LOOP`,
+`AMD_ENGINE_LOOP_PASSES`, `AMD_ENGINE_DRAFT_VOCAB`, `AMD_ENGINE_SUFFIX`,
+`AMD_ENGINE_DRAFT_BRIDGE`, `AMD_ENGINE_DFLASH2`, `AMD_ENGINE_DFLASH2_MIN_CONF`,
+`AMD_ENGINE_ADAPT_MTP`, `AMD_ENGINE_SPEC_ADAPTIVE`, `AMD_ENGINE_CKPT_EVERY`,
+`AMD_ENGINE_PLE_CACHE`, `AMD_ENGINE_PREFIX_CACHE_MB`, `PF_F16`, `PF_MAX_TOK`,
+`PF_BATCH_TOK`, `PF_EXP_AHEAD`, and `PF_EXP_WAHEAD`. `mad-chonk-qwen4 --help` lists their
+defaults.
+
+## RX 7900 XTX preset
+
+The server enables the RX 7900 XTX tuned decode and prefill preset by default before the engine
+loads. `AMD_ENGINE_XTX_PRESET=0` turns it off. It only fills variables that are unset, so an
+explicit environment value overrides it.
+
+- Prefill: `PF_EXP_AHEAD=2`, `PF_EXP_WAHEAD=1`.
+- Serving: immediate first SSE flush (`AMD_ENGINE_SSE_FIRST_FLUSH=1`), adaptive gated MTP3
+  (`AMD_ENGINE_ADAPT_MTP=1`; normal turns default to `--spec 3 --margins 0.5,1,2
+  --spec-adaptive`, with `AMD_ENGINE_ADAPT_MTP=1` shortening to one draft after low
+  acceptance), and PLE table population when it cannot be memory-locked
+  (`AMD_ENGINE_PLE_POPULATE=1`).
+- Decode: fast routed-expert rows kernels and fused gate/up
+  (`AMD_ENGINE_MVR_IQ_FAST=1`, `AMD_ENGINE_MVR_IQ_FUSED_GU=1`,
+  `AMD_ENGINE_MVR_IQ_DEDUP=1`, `AMD_ENGINE_MVR_IQ_OVERLAP_GU=2`,
+  `AMD_ENGINE_MVR_Q4K_GU=1`, `MVR_IQ_RPG_2048=16`, `MVR_IQ_RPG_512=64`), sparse-attention
+  lookahead (`ATTN_SPARSE_AHEAD=2`), narrow dense shapes (`AMD_ENGINE_DENSE_VLPR=1`,
+  `AMD_ENGINE_MV_DECODE_ONCE=1`), rows-walking dense kernels
+  (`AMD_ENGINE_MVD_Q6_K=1`, `MVD6_RPG=64`, `MVD6_RPG_1=16`, `AMD_ENGINE_MVD_Q4_K=1`,
+  `AMD_ENGINE_MVD_IQ4_XS=1`, `AMD_ENGINE_MVD_Q5_K_4096=1`, `AMD_ENGINE_MVD_Q8_GU=1`,
+  `MVD_Q8_GU_RPG=8`, `AMD_ENGINE_MVD_Q8_512=1`, `AMD_ENGINE_MVD_BF16=1`), fast GDN, MTP,
+  MoE, and hyper-connection kernels (`AMD_ENGINE_GDN_FAST=1`, `AMD_ENGINE_MTP_EH_COLS=1`,
+  `AMD_ENGINE_MOE_ROUTE_FAST=1`, `AMD_ENGINE_MOE_ROUTE_SG=1`,
+  `AMD_ENGINE_MOE_COMBINE_FAST=1`, `AMD_ENGINE_HC_UP_Q8_FAST=1`, `HC_UP_PASSES=2`,
+  `AMD_ENGINE_HC_DOWN_FAST=1`, `HC_DOWN_RPG=4`).
 
 ## Prefill and batching
 

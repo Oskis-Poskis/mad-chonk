@@ -29,8 +29,12 @@ pub enum Depth {
 }
 
 impl Depth {
-    /// The serving default (B7: best on every workload at today's costs).
+    /// The base serving default (B7: two gated drafts).
     pub const SERVING: Depth = Depth::Margins([0.5, 1.0]);
+    /// RX 7900 XTX gated adaptive 3-draft policy (`--spec 3 --margins 0.5,1,2 --spec-adaptive`):
+    /// the online EMA cap trims weak positions, and with `AMD_ENGINE_ADAPT_MTP=1` `DraftHistory`
+    /// also drops to one draft after low acceptance.
+    pub const SERVING_MTP3: Depth = Depth::Margins3A([0.5, 1.0, 2.0]);
     /// Phase 1 RX 7900 XT adaptive 4-draft MTP serving policy (`--spec 4 --margins 0.5,1,2,3.5 --spec-adaptive`),
     /// used when hybrid DFlash2 routes a turn to native MTP or when DFlash2 falls back due to VRAM budget.
     pub const SERVING_MTP4: Depth =

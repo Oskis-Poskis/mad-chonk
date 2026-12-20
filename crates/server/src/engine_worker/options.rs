@@ -48,15 +48,15 @@ pub struct Options {
 }
 
 impl Options {
-    /// The serving configuration: 262144 cells in F16, depth 2 with the margin gate 0.5 / 1,
-    /// shortlist 40,960.
+    /// The serving configuration: 262144 cells in F16, gated adaptive MTP3 with margins
+    /// 0.5 / 1 / 2, shortlist 40,960.
     pub fn serving() -> Options {
         Options {
             chunk: Default::default(),
             batch: Default::default(),
             ctx: 262144,
             kv_q8: false,
-            depth: spec::Depth::SERVING,
+            depth: spec::Depth::SERVING_MTP3,
             suffix: None,
             shortlist: 40960,
             draft_vocab: None,

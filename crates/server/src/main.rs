@@ -67,6 +67,7 @@ fn main() {
     if let Some(d) = arg("--device") {
         gpu::select_device(&d);
     }
+    args::apply_preset().unwrap_or_else(|e| die(e));
     opt.host_expert_layers = parsed("--host-expert-layers", "0")
         .parse()
         .ok()
@@ -112,13 +113,13 @@ fn main() {
         unsafe { std::env::set_var("AMD_ENGINE_DFLASH2_MIN_CONF", v.to_string()) };
     }
     let max_spec = engine::decode::MAX_COLS - 1;
-    let default_spec = if opt.dflash2.is_some() { "7" } else { "2" };
+    let default_spec = if opt.dflash2.is_some() { "7" } else { "3" };
     let n: usize = match parsed("--spec", default_spec).parse() {
         Ok(d) if d <= max_spec => d,
         _ => die(format!("--spec: 0 to {max_spec}")),
     };
     // margins: N thresholds gate N drafts; a count that does not match the depth is ignored
-    let mut margins = if n == 2 { opt.depth.margins() } else { None };
+    let mut margins = args::default_margins(n, opt.depth);
     if a.iter().any(|x| x == "--no-margins") {
         margins = None;
     } else if let Some(m) = arg("--margins") {
@@ -335,7 +336,8 @@ fn main() {
         p.call_depth = Some(engine::spec::Depth::Margins3([a, b, c]));
     }
     let spec_adaptive = a.iter().any(|x| x == "--spec-adaptive")
-        || std::env::var("AMD_ENGINE_SPEC_ADAPTIVE").as_deref() == Ok("1");
+        || std::env::var("AMD_ENGINE_SPEC_ADAPTIVE").as_deref() == Ok("1")
+        || args::default_adaptive(&a);
     if spec_adaptive {
         opt.depth = opt.depth.adaptive(true);
         if let Some(p) = opt.suffix.as_mut() {

@@ -3,6 +3,25 @@
 
 mod env;
 pub use env::check_prefill_chunk;
+mod preset;
+pub use preset::apply as apply_preset;
+
+/// Default margin gates for `--spec n` when `--margins` is absent.
+pub fn default_margins(n: usize, depth: engine::spec::Depth) -> Option<Vec<f32>> {
+    if n == 2 {
+        engine::spec::Depth::SERVING.margins()
+    } else if n == depth.drafts() {
+        depth.margins()
+    } else {
+        None
+    }
+}
+
+/// True when no MTP flag overrides the adaptive serving default.
+pub fn default_adaptive(a: &[String]) -> bool {
+    !a.iter()
+        .any(|x| matches!(x.as_str(), "--spec" | "--margins" | "--no-margins"))
+}
 
 pub const USAGE: &str = "\
 mad-chonk-qwen4: Qwen4-35B-A3B on a Radeon RX 7900 XTX behind an OpenAI-compatible endpoint
@@ -10,7 +29,7 @@ mad-chonk-qwen4: Qwen4-35B-A3B on a Radeon RX 7900 XTX behind an OpenAI-compatib
   mad-chonk-qwen4 [--model FILE] [--host 127.0.0.1] [--port 8090] [--ctx 262144]
       [--device INDEX|NAME] [--host-expert-layers N] [--list-devices]
       [--mmproj FILE [--image-min-tokens 1024] [--image-max-tokens 1024] [--vision-reserve 256]]
-      [--preload] [--idle-unload SECONDS] [--kv q8|f16] [--spec 2] [--margins 0.5,1[,m3] | --no-margins] [--call-margins 0.5,1,2 | --no-call-margins]
+      [--preload] [--idle-unload SECONDS] [--kv q8|f16] [--spec 3] [--margins 0.5,1,2 | --no-margins] [--call-margins 0.5,1,2 | --no-call-margins]
       [--suffix auto|hybrid[:K]|K | --no-suffix] [--draft-bridge | --no-draft-bridge] [--dflash2 FILE [--dflash2-min-conf F]] [--shortlist 40960] [--draft-vocab stock|q4x-pl|bpe-code|FILE] [--prefix-cache-mb 0] [--prefill f16|dense|split]
       [--round-log FILE] [--alias NAME] [--temp N] [--top-p N] [--top-k N] [--presence-penalty N]
       [--reasoning-budget N] [--no-tools-note] [--loop-adapter FILE --loop-passes 3]
@@ -49,10 +68,11 @@ Requests (both off by default)
 
 Generation (the defaults are the measured configuration)
   --kv q8|f16          format of the K/V cache (f16; q8 uses less VRAM)
-  --spec N             draft tokens per round, 0 to 11 (2)
+  --spec N             draft tokens per round, 0 to 11 (3)
   --spec-adaptive      cap each MTP draft position by its measured EMA acceptance, probing to recover
-                       (100% lossless; cannot change produced tokens, only reduces wasted drafts)
-  --margins A,B[,C]    acceptance margins of the drafts (0.5,1); --no-margins: none
+                       (100% lossless; cannot change produced tokens, only reduces wasted drafts;
+                       on for the default RX 7900 XTX MTP3 policy)
+  --margins A,B[,C]    acceptance margins of the drafts (0.5,1,2); --no-margins: none
   --call-margins A,B,C inside tool calls: 3 MTP drafts verified by these margins (0.5,1,2 with --suffix
                        auto); --no-call-margins: the --spec / --margins policy there too
   --suffix SPEC        prompt copying: auto, hybrid[:K] (long match + cooldown), K >= 3, or off
@@ -75,24 +95,31 @@ Generation (the defaults are the measured configuration)
 Environment
   AMD_ENGINE_MODEL     path of the model's first shard (see --model)
   AMD_ENGINE_DEVICE    the card to open (see --device)
+  AMD_ENGINE_XTX_PRESET  0 disables the RX 7900 XTX tuning preset (default: on). It fills
+                       unset tuning variables: PF_EXP_AHEAD=2, PF_EXP_WAHEAD=1, SSE first
+                       flush, adaptive MTP, PLE populate, ATTN_SPARSE_AHEAD=2, and the fast
+                       IQ/Q4_K/HC/MVD/GDN/MoE decode kernels; an explicit variable overrides
+                       its preset value.
   AMD_ENGINE_LOOP      looped adapter GGUF (see --loop-adapter); AMD_ENGINE_LOOP_PASSES: its passes
   AMD_ENGINE_DRAFT_VOCAB  draft shortlist source (see --draft-vocab; unset = stock)
   AMD_ENGINE_SUFFIX    default when --suffix and --no-suffix are absent (auto)
   AMD_ENGINE_DRAFT_BRIDGE  1 = enable --draft-bridge MTP-to-suffix bridging (default off)
   AMD_ENGINE_DFLASH2   path to DFlash2 drafter GGUF (see --dflash2)
   AMD_ENGINE_DFLASH2_MIN_CONF  minimum selector confidence to keep DFlash2 draft tail (see --dflash2-min-conf)
-  AMD_ENGINE_ADAPT_MTP 1 = shorten gated MTP3 on low first-draft acceptance (default off)
-  AMD_ENGINE_SPEC_ADAPTIVE  1 = enable --spec-adaptive online EMA depth cap (default off)
+  AMD_ENGINE_ADAPT_MTP 1 = shorten gated MTP3 on low first-draft acceptance (default off; on with RX 7900 XTX preset)
+  AMD_ENGINE_SPEC_ADAPTIVE  1 = enable --spec-adaptive online EMA depth cap (default on for default MTP3)
   AMD_ENGINE_CKPT_EVERY  prompt checkpoint interval in tokens (default 2048; CKPT_EVERY alias)
   AMD_ENGINE_PLE_CACHE 1 = thread-local direct-mapped PLE row cache (opt-in; default off)
   AMD_ENGINE_PREFIX_CACHE_MB  L2 host-RAM prefix cache budget in MiB (see --prefix-cache-mb; 0 = off)
   PF_F16               prefill format when --prefill is omitted
-  PF_MAX_TOK           prompt tokens per prefill chunk, a multiple of 64 up to 2048 (1024);
-                       2048 is faster on a long prompt and needs more VRAM
-  PF_BATCH_TOK         prompt tokens whose routed experts run together, up to 8192; 0 = one
-                       chunk. Default 8192 or 4096 where chunks of 2048 are and VRAM allows.
+  PF_MAX_TOK           prompt tokens per prefill chunk, a multiple of 64 up to 2048 (unset: 2048
+                       on RX 7900 XTX F16 when it fits, else 1024; 2048 needs more VRAM)
+  PF_BATCH_TOK         prompt tokens whose routed experts run together, up to 8192; 0 = no batches
+                       (unset: the largest batch that fits the ring and VRAM when chunks are 2048)
   PF_EXP_AHEAD         pair tiles in flight in the single-f16 expert GEMMs: 0, 1 (default), 2 or 4
+                       (2 with the RX 7900 XTX preset)
   PF_EXP_WAHEAD       1 = load a thread's next weight block before the present block's products
+                       (default off; on with the RX 7900 XTX preset)
 
 The model is opened at start and loaded into VRAM by the first chat request (--preload: at start).
 ";
@@ -202,5 +229,16 @@ mod tests {
         for k in VALUES.iter().chain(&FLAGS) {
             assert!(USAGE.contains(k), "{k} is not in the usage text");
         }
+    }
+
+    #[test]
+    fn adaptive_mtp_default() {
+        assert!(default_adaptive(&args("--ctx 65536")));
+        assert!(!default_adaptive(&args("--spec 2")));
+        assert!(!default_adaptive(&args("--margins 0.5,1")));
+        let d = engine::spec::Depth::SERVING_MTP3;
+        assert_eq!(d.drafts(), 3);
+        assert!(d.is_adaptive());
+        assert_eq!(default_margins(3, d), Some(vec![0.5, 1.0, 2.0]));
     }
 }
