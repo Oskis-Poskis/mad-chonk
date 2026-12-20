@@ -7,7 +7,7 @@ pub use env::check_prefill_chunk;
 pub const USAGE: &str = "\
 mad-chonk-qwen4: Qwen4-35B-A3B on a Radeon RX 7900 XTX behind an OpenAI-compatible endpoint
 
-  mad-chonk-qwen4 [--model FILE] [--host 127.0.0.1] [--port 8090] [--ctx 131072]
+  mad-chonk-qwen4 [--model FILE] [--host 127.0.0.1] [--port 8090] [--ctx 262144]
       [--device INDEX|NAME] [--host-expert-layers N] [--list-devices]
       [--mmproj FILE [--image-min-tokens 1024] [--image-max-tokens 1024] [--vision-reserve 256]]
       [--preload] [--idle-unload SECONDS] [--kv q8|f16] [--spec 2] [--margins 0.5,1[,m3] | --no-margins] [--call-margins 0.5,1,2 | --no-call-margins]
@@ -21,8 +21,9 @@ Model and endpoint
                        ~/.local/share/amd-engine/ or ~/Downloads/
   --host ADDR          address to listen on (127.0.0.1)
   --port N             port to listen on (8090)
-  --ctx N              context in tokens: 65536, 131072 or 262144 (131072); 16384 and 32768
-                       leave more VRAM to the desktop and have not been measured yet
+  --ctx N              context in tokens: multiple of 4096 from 16384 to 524288 (262144);
+                       16384 and 32768 leave more VRAM to the desktop and have not been
+                       measured yet
   --device INDEX|NAME  the card to open, by its index in --list-devices or a part of its name.
                        Default: the RDNA3 Radeon card with the most VRAM. Any other card is
                        opened as asked and is unverified

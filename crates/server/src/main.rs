@@ -78,11 +78,11 @@ fn main() {
             opt.host_expert_layers
         );
     }
-    opt.ctx = match parsed("--ctx", "131072").parse::<u32>() {
+    opt.ctx = match parsed("--ctx", "262144").parse::<u32>() {
         Ok(c) if (16384..=524288).contains(&c) && c.is_multiple_of(4096) => c,
         _ => die(format!(
             "--ctx {}: multiple of 4096 in 16384..=524288",
-            parsed("--ctx", "131072")
+            parsed("--ctx", "262144")
         )),
     };
     opt.kv_q8 = match parsed("--kv", if opt.ctx > 65536 { "q8" } else { "f16" }).as_str() {

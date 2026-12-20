@@ -70,7 +70,7 @@ Options for both engines:
 | `--model FILE` | First model shard (for split models the second is read beside it). `mad-chonk-qwen4` defaults to `AMD_ENGINE_MODEL` or its model lookup paths; `mad-chonk-nano` defaults to `NANO_MODEL`. |
 | `--host ADDR`, `--port N` | Listen address and port (default `127.0.0.1:8090`). |
 | `--device INDEX\|NAME` | Select the Vulkan device. `mad-chonk-qwen4` also has `--list-devices`. |
-| `--ctx N` | Context size in tokens. `mad-chonk-qwen4` accepts multiples of 4096 from 16384 to 524288 (default 131072); `mad-chonk-nano` accepts multiples of 4096 up to 1048576 (default 65536). |
+| `--ctx N` | Context size in tokens. `mad-chonk-qwen4` accepts multiples of 4096 from 16384 to 524288 (default 262144); `mad-chonk-nano` accepts multiples of 4096 up to 1048576 (default 65536). |
 | `--preload` | Load the model at startup instead of the first chat request. |
 | `--idle-unload SECONDS` | Free the card after this long without a request. |
 | `--alias NAME` | Model name reported in responses (default `amd-engine` on mad-chonk-qwen4, `nano` on mad-chonk-nano). |

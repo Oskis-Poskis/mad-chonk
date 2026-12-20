@@ -6,9 +6,9 @@ use engine::spec;
 use std::time::Duration;
 
 pub struct Options {
-    /// 65536, 131072 or 262144 (tiered K/V cache).
+    /// Multiple of 4096 in 16384..=524288; 262144 by default.
     pub ctx: u32,
-    /// Q8_0 K/V cells (the serving format at 131072) instead of F16.
+    /// Q8_0 K/V cells (the serving format at 262144) instead of F16.
     pub kv_q8: bool,
     /// MTP drafts per round (0 = no speculation) and the margin gate of the second draft.
     pub depth: spec::Depth,
@@ -43,11 +43,11 @@ pub struct Options {
 }
 
 impl Options {
-    /// The measured serving configuration (TODO 6.6 / 7.7): 131072 cells in Q8_0, depth 2 with the
-    /// margin gate 0.5 / 1, shortlist 40,960.
+    /// The serving configuration: 262144 cells in Q8_0, depth 2 with the margin gate 0.5 / 1,
+    /// shortlist 40,960.
     pub fn serving() -> Options {
         Options {
-            ctx: 131072,
+            ctx: 262144,
             kv_q8: true,
             depth: spec::Depth::SERVING,
             suffix: None,
