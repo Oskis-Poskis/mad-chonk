@@ -85,7 +85,7 @@ fn main() {
             parsed("--ctx", "262144")
         )),
     };
-    opt.kv_q8 = match parsed("--kv", if opt.ctx > 65536 { "q8" } else { "f16" }).as_str() {
+    opt.kv_q8 = match parsed("--kv", "f16").as_str() {
         "q8" => true,
         "f16" => false,
         o => die(format!("--kv {o}: q8 or f16")),

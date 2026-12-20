@@ -48,7 +48,7 @@ Requests (both off by default)
                        no tools (else the model now and then makes up tool calls as text)
 
 Generation (the defaults are the measured configuration)
-  --kv q8|f16          format of the K/V cache (q8 above a context of 65536, f16 at 65536)
+  --kv q8|f16          format of the K/V cache (f16; q8 uses less VRAM)
   --spec N             draft tokens per round, 0 to 11 (2)
   --spec-adaptive      cap each MTP draft position by its measured EMA acceptance, probing to recover
                        (100% lossless; cannot change produced tokens, only reduces wasted drafts)

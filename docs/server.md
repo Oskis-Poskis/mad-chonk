@@ -87,7 +87,7 @@ server yet), `--host-expert-layers N` (0 to 28, default 10), and `--chat-templat
 | `--list-devices` | List the Vulkan devices the loader offers, and exit. |
 | `--mmproj FILE`, `--image-min-tokens N`, `--image-max-tokens N`, `--vision-reserve MIB` | Vision projector and image token budget. |
 | `--reasoning-budget N`, `--no-tools-note` | Thinking budget and tool-note defaults. |
-| `--kv q8\|f16` | K/V cache format; defaults to `q8` above 65536 context and `f16` at 65536. |
+| `--kv q8\|f16` | K/V cache format (default `f16`; `q8` uses less VRAM). |
 | `--spec N`, `--margins A,B[,C]`, `--call-margins A,B,C`, `--spec-adaptive` | MTP speculative decoding controls. |
 | `--suffix SPEC`, `--draft-bridge` | Prompt-copy suffix matching and MTP-to-suffix draft bridging. |
 | `--dflash2 FILE`, `--dflash2-min-conf F` | DFlash2 parallel drafter and its selector confidence floor. |

@@ -43,7 +43,7 @@ fn plan(ctx: u32, q8: bool) -> Vec<(&'static str, u64)> {
 }
 
 const CONFIGS: [(&str, u32, bool); 2] = [
-    ("262144 + q8_0 KV (default)", 262144, true),
+    ("262144 + F16 KV (default)", 262144, false),
     ("65536 + F16 KV (parity)", 65536, false),
 ];
 

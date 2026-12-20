@@ -90,8 +90,8 @@ Qwen4-35B-A3B via `mad-chonk-qwen4`; inspect models with the `mad-chonk` CLI.
 
 - Supported: Qwen4-35B-A3B GGUF, including the `UD-IQ4_XS` layout and SC117 quant layouts
   (such as the Swift Heretic GSQ-RCO `IQ3_XXS` build). The second shard is read beside the first.
-- Defaults: `--ctx 262144`, model alias `amd-engine`; `65536`, `131072`, and other multiples
-  of 4096 are also supported.
+- Defaults: `--ctx 262144`, `--kv f16`, model alias `amd-engine`; `65536`, `131072`, and other
+  multiples of 4096 are also supported.
 - Endpoints: `/v1/chat/completions`, `/v1/models`, `/tokenize`, `/apply-template`, `/metrics`,
   `/slots`, and `/v1/messages` (Anthropic API).
 - The model reasons before answering; `reasoning_content` counts toward `max_tokens`.
