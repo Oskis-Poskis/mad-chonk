@@ -1333,3 +1333,17 @@ fn mvr_forms_same_bits() {
     g.free(ar.buffer);
     dw.free(&g);
 }
+
+#[test]
+fn the_default_mvd8_shape_ships_wave64() {
+    // from_env must honour the defaults, not only the env overrides — the 2026-12-19
+    // retune (mvd8 (8, 128), mvd_q8_0 at wave64) shipped through Shapes::DEFAULT, and the
+    // first cut of from_env dropped the wave default on the floor.
+    use engine::matvec::Shapes;
+    use gguf::GgmlType;
+    let s = Shapes::from_env();
+    assert_eq!(s.mvd8, (8, 128));
+    assert_eq!(s.mvd_wave, [None, Some(64)]);
+    let d = s.dense_rows_kernel(GgmlType::Q8_0, 4096, 2048).unwrap();
+    assert_eq!((d.name, d.rpg, d.wg, d.wave), ("mvd_q8_0", 8, 128, 64));
+}

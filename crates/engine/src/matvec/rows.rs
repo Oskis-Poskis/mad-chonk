@@ -37,15 +37,12 @@ pub struct Shapes {
     /// Rows per workgroup of `mvd_q5_k` (`MVD_RPG`; the kernel keeps its partial sums of at most 32
     /// iterations of 4 row streams).
     pub mvd_rpg: u32,
-    /// Rows per workgroup and threads per workgroup of `mvd_q8_0` (`MVD8_RPG`: 8, 16, 32 or 64, the
-    /// kernel keeps the wave sums of at most 64 rows; `MVD8_WG`: 128 or 256 = one or two row streams).
-    /// 16 rows give 128 workgroups for the 2048 rows of `ssm_out`; in the window 8 / 128, 16 / 128 and
-    /// 16 / 256 are within 0.4 % of each other, 8 / 256 is 1.4 % slower.
+    /// `mvd_q8_0` rows/threads per workgroup (`MVD8_RPG`/`MVD8_WG`); default 8/128 at wave64 (2026-12-19 retune).
     pub mvd8: (u32, u32),
     /// Wave size of every mat-vec pipeline (`MV_WAVE`: 32 or 64). The kernels reduce inside 32-lane
     /// halves either way.
     pub wave: u32,
-    /// Wave size of `mvd_q5_k` (`MVD_WAVE`) and `mvd_q8_0` (`MVD8_WAVE`) where it is not [`Shapes::wave`].
+    /// Wave size of `mvd_q5_k` (`MVD_WAVE`) and `mvd_q8_0` (`MVD8_WAVE`, default 64) where not [`Shapes::wave`].
     pub mvd_wave: [Option<u32>; 2],
     /// `MV_WAVE4` (TODO Z4): wave size of every mat-vec in a 4-column window (routed: 32 slots), over
     /// [`Shapes::wave`] and [`Shapes::mvd_wave`]. Default 64 since Z4 (the same bits: `mv_cols`,
@@ -206,9 +203,9 @@ impl Shapes {
         mvd_q5_k: true,
         mvd_q8_0: true,
         mvd_rpg: 64,
-        mvd8: (16, 256),
+        mvd8: (8, 128),
         wave: 32,
-        mvd_wave: [None; 2],
+        mvd_wave: [None, Some(64)],
         wave4: Some(64),
         wg: None,
         rules: [None; 8],
@@ -260,7 +257,10 @@ impl Shapes {
                     env_u32("MVD8_WG").unwrap_or(d.mvd8.1),
                 ),
                 wave: env_u32("MV_WAVE").unwrap_or(d.wave),
-                mvd_wave: [env_u32("MVD_WAVE"), env_u32("MVD8_WAVE")],
+                mvd_wave: [
+                    env_u32("MVD_WAVE").or(d.mvd_wave[0]),
+                    env_u32("MVD8_WAVE").or(d.mvd_wave[1]),
+                ],
                 wave4: env_u32("MV_WAVE4").or(d.wave4),
                 wg: env_u32("MV_WG"),
                 rules: parse_rules(&std::env::var("MV_RULES").unwrap_or_default()),

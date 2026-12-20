@@ -6,13 +6,15 @@ from statistics import median
 
 from flight import DELTA, DENSE, GRIDS
 
-# Reference settings for the window's three-column shape (Shapes::DEFAULT).
+# Reference settings for the window's three-column shape (Shapes::DEFAULT):
+# (workgroups, rows per workgroup, wave). The 2026-12-19 retune moved the mvd_q8_0 pair
+# from 256/16/wave32 to 128/8/wave64.
 ROWS = {
-    "qkvz": ("256", "64"),
-    "ssm_out": ("256", "16"),
-    "attn_out": ("256", "16"),
-    "exp_gate_up": ("256", "32"),
-    "exp_down": ("256", "64"),
+    "qkvz": ("256", "64", "32"),
+    "ssm_out": ("128", "8", "64"),
+    "attn_out": ("128", "8", "64"),
+    "exp_gate_up": ("256", "32", "32"),
+    "exp_down": ("256", "64", "32"),
 }
 
 
@@ -35,8 +37,8 @@ def shapes(text):
 def baseline(label):
     if label in DENSE:
         return (str(DENSE[label][-1]), "rule", "-", "32", "window")
-    wg, rpg = ROWS[label]
-    return ("-", wg, rpg, "32", "slots" if label.startswith("exp_") else "window")
+    wg, rpg, wave = ROWS[label]
+    return ("-", wg, rpg, wave, "slots" if label.startswith("exp_") else "window")
 
 
 def shape_name(key):
