@@ -9,19 +9,9 @@
 [![Vulkan](https://img.shields.io/badge/Vulkan-RADV-red?logo=vulkan&logoColor=white)](https://www.vulkan.org/)
 [![GPU](https://img.shields.io/badge/GPU-RX%207900%20XTX-ED1C24?logo=amd&logoColor=white)](#requirements)
 
-[mad-chonk-nano](#mad-chonk-nano) · [mad-chonk-qwen4](#mad-chonk-qwen4) · [speed](#speed) · [run](#run) · [credits](#credits)
+[speed](#speed) · [mad-chonk-nano](#mad-chonk-nano) · [mad-chonk-qwen4](#mad-chonk-qwen4) · [run](#run) · [credits](#credits)
 
 </div>
-
-## Engines
-
-| Engine | Model | Run with |
-| --- | --- | --- |
-| **mad-chonk-nano** | NemoChonk (Mistral 5 Nano 95B-A7B) | `mad-chonk-nano` |
-| **mad-chonk-qwen4** | Qwen4-35B-A3B | `mad-chonk-qwen4`, `mad-chonk` CLI |
-
-Both are single-model engines built on a Rust host, hand-written GLSL compute kernels, and an
-OpenAI-compatible HTTP server.
 
 ## Speed
 
@@ -39,6 +29,16 @@ pair within its own card.
 The mad-chonk-nano card uses `--ctx 32768 --host-expert-layers 9`; the mad-chonk-qwen4 card
 uses the Swift Heretic `IQ3_XXS` build at 262144 context with F16 K/V and speculative
 decoding. Absolute rates vary a few percent with desktop load and clocks.
+
+## Engines
+
+| Engine | Model | Run with |
+| --- | --- | --- |
+| **mad-chonk-nano** | NemoChonk (Mistral 5 Nano 95B-A7B) | `mad-chonk-nano` |
+| **mad-chonk-qwen4** | Qwen4-35B-A3B | `mad-chonk-qwen4`, `mad-chonk` CLI |
+
+Both are single-model engines built on a Rust host, hand-written GLSL compute kernels, and an
+OpenAI-compatible HTTP server.
 
 ## Run
 
