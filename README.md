@@ -26,24 +26,31 @@ OpenAI-compatible HTTP server.
 
 ## Speed
 
-Measured on an RX 7900 XTX with greedy generation. Bold rows are mad-chonk; llama.cpp
-rows are the same-machine references:
+Measured on an RX 7900 XTX with greedy generation. Each table puts the same-machine llama.cpp
+reference on the left and mad-chonk on the right.
 
-| Engine | Model | Context | Prefill | Decode |
-| --- | --- | ---: | ---: | ---: |
-| **mad-nano** | NemoChonk · UD-IQ2_XXS | 32768 | 2,910.5 tok/s | 170.5 tok/s |
-| llama.cpp | NemoChonk (HIP) | 32768 | 717–756 tok/s | 62.7–66.4 tok/s |
-| **mad-queen** | Qwen4-35B-A3B · UD-IQ4_XS | 131072 | 5,000–5,250 tok/s | ~300 tok/s |
-| llama.cpp | Qwen4 (Vulkan) | 131072 | ~2,200 tok/s | 136–147 tok/s |
+**mad-nano** — NemoChonk · `UD-IQ2_XXS`, 32768 context
+
+| Metric | llama.cpp | mad-chonk |
+| --- | ---: | ---: |
+| Prefill | 717–756 tok/s | **2,910.5 tok/s** |
+| Decode | 62.7–66.4 tok/s | **170.5 tok/s** |
+
+**mad-queen** — Qwen4-35B-A3B · `UD-IQ4_XS`, 131072 context
+
+| Metric | llama.cpp | mad-chonk |
+| --- | ---: | ---: |
+| Prefill | ~2,200 tok/s | **5,000–5,250 tok/s** |
+| Decode | 136–147 tok/s | **~300 tok/s** |
 
 The llama.cpp references were measured on the same RX 7900 XTX: mad-nano against llama.cpp
 master `76559a2ae` (HIP, `-ngl 99 -fa on -ncmoe 8`) for pp8192/tg256, and mad-queen against
-llama.cpp's Vulkan build at 131072 context. Prompt lengths differ between the two engine rows,
-so compare each engine primarily with its own llama.cpp row.
+llama.cpp's Vulkan build at 131072 context. Prompt lengths differ between engines, so compare
+each pair within its own table.
 
 For mad-nano, the final same-session ABBA run improved prefill by 37.0% and decode by 16.2%
-over the previous branch state, with identical output. The speed row uses `--ctx 32768
---host-expert-layers 9`. Absolute rates vary a few percent with desktop load and clocks.
+over the previous branch state, with identical output. The mad-nano speed table uses `--ctx
+32768 --host-expert-layers 9`. Absolute rates vary a few percent with desktop load and clocks.
 
 ## Run
 
