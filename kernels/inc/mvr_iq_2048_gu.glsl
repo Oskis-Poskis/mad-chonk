@@ -39,6 +39,7 @@ void walk1(uint e, uint bslot) {
     vec4 xr[8];
     uint64_t xa = p.x + uint64_t(4u * (bslot / max(p.x_div, 1u)) * p.x_stride);
     [[unroll]] for (uint g = 0u; g < 8u; g++) xr[g] = XV4(xa).v[8u * sbk + g];
+    float xs = iq_xsum(xr);
 
     uint rpg = (p.rows + gl_NumWorkGroups.x - 1u) / gl_NumWorkGroups.x;
     uint r0 = gl_WorkGroupID.x * rpg, rend = min(p.rows, r0 + rpg);
@@ -56,8 +57,8 @@ void walk1(uint e, uint bslot) {
             if (row < rend) {
                 IqRaw rg = iq_load_sub32(wag + roff, is);
                 IqRaw ru = iq_load_sub32(wau + roff, is);
-                vg = iq_eval_sub32(rg, is, xr);
-                vu = iq_eval_sub32(ru, is, xr);
+                vg = iq_eval_sub32(rg, is, xr, xs);
+                vu = iq_eval_sub32(ru, is, xr, xs);
             }
             for (uint o = 16u; o > 0u; o >>= 1u) {
                 vg += subgroupShuffleXor(vg, o);
@@ -71,7 +72,7 @@ void walk1(uint e, uint bslot) {
             float vg = 0.0;
             if (row < rend) {
                 IqRaw rg = iq_load_sub32(wag + roff, is);
-                vg = iq_eval_sub32(rg, is, xr);
+                vg = iq_eval_sub32(rg, is, xr, xs);
             }
             for (uint o = 16u; o > 0u; o >>= 1u) vg += subgroupShuffleXor(vg, o);
             if ((t & 31u) == 0u) pwg[i * 8u + wave] = vg;
@@ -79,7 +80,7 @@ void walk1(uint e, uint bslot) {
             float vu = 0.0;
             if (row < rend) {
                 IqRaw ru = iq_load_sub32(wau + roff, is);
-                vu = iq_eval_sub32(ru, is, xr);
+                vu = iq_eval_sub32(ru, is, xr, xs);
             }
             for (uint o = 16u; o > 0u; o >>= 1u) vu += subgroupShuffleXor(vu, o);
             if ((t & 31u) == 0u) pwu[i * 8u + wave] = vu;
@@ -103,6 +104,7 @@ void walk2(uint e, uint s0, uint s1) {
     uint64_t xa1 = p.x + uint64_t(4u * (s1 / max(p.x_div, 1u)) * p.x_stride);
     [[unroll]] for (uint g = 0u; g < 8u; g++) x0[g] = XV4(xa0).v[8u * sbk + g];
     [[unroll]] for (uint g = 0u; g < 8u; g++) x1[g] = XV4(xa1).v[8u * sbk + g];
+    float xs0 = iq_xsum(x0), xs1 = iq_xsum(x1);
 
     uint rpg = (p.rows + gl_NumWorkGroups.x - 1u) / gl_NumWorkGroups.x;
     uint r0 = gl_WorkGroupID.x * rpg, rend = min(p.rows, r0 + rpg);
@@ -121,8 +123,8 @@ void walk2(uint e, uint s0, uint s1) {
             if (row < rend) {
                 IqRaw rg = iq_load_sub32(wag + roff, is);
                 IqRaw ru = iq_load_sub32(wau + roff, is);
-                iq_eval_sub32_2(rg, is, x0, x1, vg0, vg1);
-                iq_eval_sub32_2(ru, is, x0, x1, vu0, vu1);
+                iq_eval_sub32_2(rg, is, x0, x1, xs0, xs1, vg0, vg1);
+                iq_eval_sub32_2(ru, is, x0, x1, xs0, xs1, vu0, vu1);
             }
             for (uint o = 16u; o > 0u; o >>= 1u) {
                 vg0 += subgroupShuffleXor(vg0, o);
@@ -140,7 +142,7 @@ void walk2(uint e, uint s0, uint s1) {
             float vg0 = 0.0, vg1 = 0.0;
             if (row < rend) {
                 IqRaw rg = iq_load_sub32(wag + roff, is);
-                iq_eval_sub32_2(rg, is, x0, x1, vg0, vg1);
+                iq_eval_sub32_2(rg, is, x0, x1, xs0, xs1, vg0, vg1);
             }
             for (uint o = 16u; o > 0u; o >>= 1u) {
                 vg0 += subgroupShuffleXor(vg0, o);
@@ -154,7 +156,7 @@ void walk2(uint e, uint s0, uint s1) {
             float vu0 = 0.0, vu1 = 0.0;
             if (row < rend) {
                 IqRaw ru = iq_load_sub32(wau + roff, is);
-                iq_eval_sub32_2(ru, is, x0, x1, vu0, vu1);
+                iq_eval_sub32_2(ru, is, x0, x1, xs0, xs1, vu0, vu1);
             }
             for (uint o = 16u; o > 0u; o >>= 1u) {
                 vu0 += subgroupShuffleXor(vu0, o);

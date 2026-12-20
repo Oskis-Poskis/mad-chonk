@@ -12,6 +12,7 @@ layout(push_constant, scalar) uniform P {
     F32Buf probs_b; // f32[512] selection bias (score space)
     U32Buf ids;     // out u32[10] selected experts, best first
     F32Buf wts;     // out f32[10] normalised weights
+    U32Buf ids_bar; // out u32[10] mirrored to the host-visible routing buffer
 } p;
 shared uint hist[2048];
 shared uint wsum[32];
@@ -103,6 +104,10 @@ void main() {
             sel_pr[b] = pr;
         }
         float sum = 0.0;
+        if (uint64_t(p.ids_bar) != 0ul) {
+            U32Buf hb = U32Buf(uint64_t(p.ids_bar));
+            for (uint n = 0u; n < 10u; n++) hb.v[n] = sel_idx[n];
+        }
         for (uint n = 0u; n < 10u; n++) {
             p.ids.v[n] = sel_idx[n];
             sum += sel_pr[n];

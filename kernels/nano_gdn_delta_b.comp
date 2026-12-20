@@ -1,20 +1,22 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
 // Nano GDN delta rule, persistent over a chunk of n tokens, three householder steps per token.
-// Grid [16, 24, 1]: y = head h, x = block of 8 rows; 128 threads = 4 waves x 2 rows, state in
-// registers (2 rows x 1 vec4). Four times the workgroups of the 8-row version, for occupancy.
-//   gate = softplus(alpha[t][h] + dt_bias[h]) * a[h];  decay = exp(gate) on step 0, else 1
-//   beta = sigmoid(beta_raw[t][r * 24 + h])
-//   s = decay * S_r;  d = (v_r - s.k) * beta;  S_r = s + k d;  on step 2: o[t][r] = (S_r . q) / sqrt(128)
+// Only the 64 value rows of the state that the model reads/writes are kept: rows 64..127 of the
+// 128x128 state start at zero, have v = 0 on every step and stay zero (delta rule updates rows
+// independently). LPR lanes cooperate on one row, each lane owns 32/LPR vec4 columns packed as
+// vec4; a wave (32 lanes) processes 32/LPR rows at once. Grid [LPR/2, 24, 1] -> 16 or more rows per
+// head; 128 threads (4 waves) per workgroup.
 #include "common.glsl"
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+layout(constant_id = 0) const uint LPR = 16u;
 layout(local_size_x = 128) in;
 layout(buffer_reference, scalar, buffer_reference_align = 16) buffer V4Buf { vec4 v[]; };
 layout(push_constant, scalar) uniform P {
-    V4Buf s;      // f32[24 * 128 * 128] state (read once, written once)
+    V4Buf s;      // f32[24 * 64 * 128] state (value rows only)
     V4Buf qn;     // L2-normed q (stride q_stride vec4s; the conv buffer's q region)
     V4Buf kn;     // L2-normed k (stride k_stride vec4s; the conv buffer's k region)
-    F32Buf vn;    // f32[n][3 * 24 * 128] v per step (padded), token-major
+    F32Buf vn;    // f32[n][3 * 24 * 128] v per step (padded)
     F32Buf beta;  // f32[n][3 * 24] beta logits, token-major
     F32Buf alpha; // f32[n][24] alpha logits, token-major
     F32Buf dtb;   // f32[24] dt bias
@@ -24,44 +26,67 @@ layout(push_constant, scalar) uniform P {
     uint q_stride; // vec4s between tokens in qn (in-place inside the conv buffer)
     uint k_stride; // vec4s between tokens in kn (in-place inside the conv buffer)
 } p;
-const uint R = 2u;
+const uint N4 = 32u / LPR;   // vec4 columns per lane
+float red(float v) {
+    if (LPR == 32u) return subgroupAdd(v);
+    [[unroll]] for (uint o = LPR / 2u; o > 0u; o >>= 1u) v += subgroupShuffleXor(v, o);
+    return v;
+}
 void main() {
-    uint h = gl_WorkGroupID.y, lane = gl_SubgroupInvocationID;
-    uint r0 = gl_WorkGroupID.x * 8u + gl_SubgroupID * R;
-    vec4 s[R];
-    [[unroll]] for (uint rr = 0u; rr < R; rr++) {
-        s[rr] = p.s.v[(h * 128u + r0 + rr) * 32u + lane];
+    uint h = gl_WorkGroupID.y;
+    uint lane = gl_SubgroupInvocationID % LPR;
+    uint riw = gl_SubgroupInvocationID / LPR;
+    uint row = gl_WorkGroupID.x * (4u * (32u / LPR)) + gl_SubgroupID * (32u / LPR) + riw;
+    if (row >= 64u) return;
+    uint sidx = (h * 64u + row) * 32u + lane;
+    vec4 s[8];
+    [[unroll]] for (uint g = 0u; g < 8u; g++) {
+        if (g < N4) s[g] = p.s.v[sidx + g * LPR];
     }
+    uint qb = h * 32u;
     for (uint t = 0u; t < p.n; t++) {
-        uint qb = t * p.q_stride;
-        uint kb = t * p.k_stride;
-        uint vb = t * 9216u;  // vn row in f32
-        uint bb = t * 128u;   // beta row
-        uint ab = t * 64u;    // alpha row
+        uint qbase = t * p.q_stride + qb;
+        uint kbase = t * p.k_stride + (h) * 32u;
+        uint vb = t * 9216u;
+        uint bb = t * 128u;
+        uint ab = t * 64u;
         float sx = p.alpha.v[ab + h] + p.dtb.v[h];
         float sp = sx > 20.0 ? sx : log(1.0 + exp(sx));
         float decay0 = exp(sp * p.a.v[h]);
-        vec4 q = p.qn.v[qb + h * 32u + lane];
-        for (uint step = 0u; step < 3u; step++) {
-            float decay = step == 0u ? decay0 : 1.0;
+        vec4 qv[8];
+        [[unroll]] for (uint g = 0u; g < 8u; g++) {
+            if (g < N4) {
+                s[g] *= decay0;
+                qv[g] = p.qn.v[qbase + lane + g * LPR];
+            }
+        }
+        [[unroll]] for (uint step = 0u; step < 3u; step++) {
             float beta = 1.0 / (1.0 + exp(-p.beta.v[bb + step * 24u + h]));
-            vec4 k = p.kn.v[kb + (step * 24u + h) * 32u + lane];
-            [[unroll]] for (uint rr = 0u; rr < R; rr++) {
-                uint r = r0 + rr;
-                vec4 sv = s[rr] * decay;
-                float kv = subgroupAdd(dot(sv, k));
-                float vr = p.vn.v[vb + (step * 24u + h) * 128u + r];
-                float d = (vr - kv) * beta;
-                sv += k * d;
-                s[rr] = sv;
-                if (step == 2u && r < 64u) {
-                    float o = subgroupAdd(dot(sv, q));
-                    if (lane == 0u) p.o.v[t * 1536u + h * 64u + r] = o * (1.0 / sqrt(128.0));
+            vec4 kv4[8];
+            float kv = 0.0;
+            [[unroll]] for (uint g = 0u; g < 8u; g++) {
+                if (g < N4) {
+                    vec4 k = p.kn.v[kbase + (step * 24u) * 32u + lane + g * LPR];
+                    kv4[g] = k;
+                    kv += dot(s[g], k);
                 }
+            }
+            kv = red(kv);
+            float d = (p.vn.v[vb + (step * 24u + h) * 128u + row] - kv) * beta;
+            [[unroll]] for (uint g = 0u; g < 8u; g++) {
+                if (g < N4) s[g] += kv4[g] * d;
+            }
+            if (step == 2u) {
+                float o = 0.0;
+                [[unroll]] for (uint g = 0u; g < 8u; g++) {
+                    if (g < N4) o += dot(s[g], qv[g]);
+                }
+                o = red(o);
+                if (lane == 0u) p.o.v[t * 1536u + h * 64u + row] = o * (1.0 / sqrt(128.0));
             }
         }
     }
-    [[unroll]] for (uint rr = 0u; rr < R; rr++) {
-        p.s.v[(h * 128u + r0 + rr) * 32u + lane] = s[rr];
+    [[unroll]] for (uint g = 0u; g < 8u; g++) {
+        if (g < N4) p.s.v[sidx + g * LPR] = s[g];
     }
 }

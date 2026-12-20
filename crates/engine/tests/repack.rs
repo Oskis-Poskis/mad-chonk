@@ -132,6 +132,7 @@ fn mvd_q8_0_repack() {
             x_col: K as u32,
             y_col: ROWS as u32,
             lut: 0,
+            addr_tab: 0,
         };
         rec.dispatch(&xp[cols as usize - 1], [groups, 1, 1], &args);
     };

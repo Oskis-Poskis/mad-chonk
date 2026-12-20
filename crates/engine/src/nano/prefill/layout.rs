@@ -112,6 +112,7 @@ fn layout_sizes(split: bool, t: u32, ctx: u32, slots: u32, pairs: u32, items: u3
     //   B: x16p (MoE up input, dead after the up GEMM) overlays eys (down output) and the late
     //      MoE outputs (rmsnorm / shared expert / add), written only after eys is consumed.
     let mut f = Region::new();
+    let counts = f.alloc(NE as u64 * 4);
     let ids = f.alloc(slots as u64 * 4);
     let pair_of_slot = f.alloc(slots as u64 * 4);
     let slot_of_pair = f.alloc(pairs as u64 * 4);
@@ -191,6 +192,7 @@ fn layout_sizes(split: bool, t: u32, ctx: u32, slots: u32, pairs: u32, items: u3
         mshh: mix(mshh),
         msh: mix(msh),
         mout: mix(mout),
+        counts: mix(counts),
         ids: mix(ids),
         pair_of_slot: mix(pair_of_slot),
         slot_of_pair: mix(slot_of_pair),

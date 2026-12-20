@@ -1,0 +1,17 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Nano prefill MoE: histogram of the valid expert ids (first pass of the grouped sort).
+#include "common.glsl"
+layout(local_size_x = 256) in;
+layout(push_constant, scalar) uniform P {
+    U32Buf ids;
+    U32Buf counts; // u32[512], zeroed by nano_moe_route_b
+    uint slots;
+    uint pad;
+} p;
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= p.slots) return;
+    uint e = p.ids.v[idx];
+    if (e < 512u) atomicAdd(p.counts.v[e], 1u);
+}

@@ -114,6 +114,7 @@ fn mvr_q4_k_int8() {
             x_col: 0,
             y_col: 0,
             lut: 0,
+            addr_tab: 0,
         };
         rec.dispatch(&xp, [(ROWS as u32).div_ceil(rpg), slots, 1], &args);
     };

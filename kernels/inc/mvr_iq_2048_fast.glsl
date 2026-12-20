@@ -38,6 +38,7 @@ void main() {
     vec4 xr[8];
     uint64_t xa = p.x + uint64_t(4u * (bslot / max(p.x_div, 1u)) * p.x_stride);
     [[unroll]] for (uint g = 0u; g < 8u; g++) xr[g] = XV4(xa).v[8u * sbk + g];
+    float xs = iq_xsum(xr);
 
     barrier();
 
@@ -55,12 +56,12 @@ void main() {
         IqRaw raw0 = iq_load_sub32(wa + uint64_t(rc0) * uint64_t(p.row_bytes), is);
         IqRaw raw1 = iq_load_sub32(wa + uint64_t(rc1) * uint64_t(p.row_bytes), is);
 
-        float v0 = row0 < rend ? iq_eval_sub32(raw0, is, xr) : 0.0;
+        float v0 = row0 < rend ? iq_eval_sub32(raw0, is, xr, xs) : 0.0;
         for (uint o = 16u; o > 0u; o >>= 1u) v0 += subgroupShuffleXor(v0, o);
         if ((t & 31u) == 0u) pw[i0 * 8u + wave] = v0;
 
         if (i0 + 1u < iters) {
-            float v1 = row1 < rend ? iq_eval_sub32(raw1, is, xr) : 0.0;
+            float v1 = row1 < rend ? iq_eval_sub32(raw1, is, xr, xs) : 0.0;
             for (uint o = 16u; o > 0u; o >>= 1u) v1 += subgroupShuffleXor(v1, o);
             if ((t & 31u) == 0u) pw[(i0 + 1u) * 8u + wave] = v1;
         }

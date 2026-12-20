@@ -222,7 +222,7 @@ the `load_experts` host-streaming path must carry ~4–6 layers' experts (or bui
   IQ up kernels (`mvr_iq_*_768_fast`, Nano-only; MTP uses MXFP4) fuse the soft-capped relu² epilogue;
   new rows-walking Q8_0 latent kernels `nano_mv_q8_3072` / `nano_mv_q8_768` dispatch through
   `q8_latent`. Server decode 200 tokens **151.9–152.4 tok/s** in the pass sweep (145.3 at `c392f2c`);
-  a re-run after the KWin-to-iGPU desktop change measured 142.2 tok/s greedy / 141.2 default sampling
+  a re-run after a desktop/GPU clock-state change measured 142.2 tok/s greedy / 141.2 default sampling
   (same server flags), so absolute rates depend on desktop/clock state and only same-session A/B is
   comparable. Parity: UD e2e 16/16 argmax, worst KL 5.8e-10, logits rel-L2 1.1e-5; long e2e argmax
   equal, KL 4.0e-4; prefill suite 3/3 (21-token KL 1.23e-4, two-chunk 2.70e-3, snapshot diff 0);
@@ -264,9 +264,10 @@ the `load_experts` host-streaming path must carry ~4–6 layers' experts (or bui
   (`hc_write`/`hc_add_write`) with the following HC read (one or two norms; 8 spec-constant variants
   for F32-mix/add/two), replacing 72 update+read kernel pairs per step and their barriers (~0.045
   ms/token, ~0.7%); the old `nano_hc_write`/`nano_add_hc_write` decode pipelines and shaders are
-  removed (prefill keeps its `*_b` kernels). `nano_gdn_out` fuses the 24x64 GDN output norm + Q6_K
+  removed (prefill keeps its `*_b` kernels). `nano_gdn_out` (superseded: removed in the final pass below, where
+  `nano_gdn_norm` + generic matvec measured faster) fused the 24x64 GDN output norm + Q6_K
   K=1536/rows=3072 matvec in the generic skeleton order for 31/32 GDN layers; the lone Q5_K layer
-  keeps `nano_gdn_norm` + generic matvec (~0.025-0.027 ms/token). `nano_gdn_conv_prep` is now
+  kept `nano_gdn_norm` + generic matvec (~0.025-0.027 ms/token). `nano_gdn_conv_prep` is now
   warp-per-(head,group) with 4 channels/lane via vec4 loads/stores and subgroupAdd L2 norm (no
   barriers; ~0.021 ms/token vs the old fused kernel, skip upper bound 0.059 ms). Q8_0 beta/alpha
   multi-matvec moved before the first mixer barrier (~0.010-0.012 ms/token). Nano enables
@@ -289,5 +290,30 @@ the `load_experts` host-streaming path must carry ~4–6 layers' experts (or bui
   (2100 prompt, 4 gen) argmax equal KL 4.0e-4; prefill 3/3 (21-token KL 1.19e-4, continuation step
   KLs 5.38e-5/1.72e-6/2.12e-6/3.16e-6, two-chunk KL 2.70e-3, snapshot max diff 0); MTP worst KL
   3.95e-11 / hidden rel-L2 2.20e-6; engine lib 55 passed/4 ignored, nano-server 10 passed.
+- N3 prefill/host-cache pass: WMMA indexer-score and sparse-attention prefill kernels
+  (`nano_attn_score_wmma`, `nano_attn_wmma`) replace the f16 score and h8 sparse paths; the
+  single-workgroup `nano_moe_sort` is replaced by a parallel three-pass sort (`nano_moe_hist`,
+  `nano_moe_prefix`, `nano_moe_scatter`); shared f16 IQ grid tables (`quant::iq_tables`,
+  `iq_lut.glsl`) serve prefill GEMMs and the fast rows kernels (IQ1_S x-sum hoisted out of the row
+  loop); `nano_gdn_delta_b` keeps only the 64 value rows and the GDN decode state shrinks to those
+  64 rows (`nano_gdn_delta` grid [16,24]); the fused `nano_gdn_out` is removed. `select_host` now
+  minimizes host bytes and then maximizes an upper-middle block prior (`peak = 3*n_layer/4`, +5 for
+  attention layers): at `--ctx 32768 --host-expert-layers 9` UD-IQ2_XXS hosts 4 layers (blk 14
+  down, blk 29/30/32 up; 1.59 GiB) and a 347 MiB 4-layer hot-expert cache shares the prefill arena.
+  `HotCache` mirrors routed ids from `nano_moe_route` into a BAR buffer, promotes up to 2
+  experts/layer per step (margin 1, 16-job / 16 MiB budget, rotating layer cursor), and
+  `nano_hot_copy` copies them from host into the arena pool at the start of the next step; tables
+  are invalidated on every prefill chunk. `MvArgs`/`Batch` carry an optional `addr_tab`, honored by
+  the fast IQ rows kernels. Same-session ABBA server A/B (`--ctx 32768 --host-expert-layers 9
+  --preload`, UD-IQ2_XXS, 23-token prompt / 200 decode tokens and 18,397-token prompt / 4 generated;
+  10 decode and 6 prefill requests per binary): decode 146.78 -> 170.54 tok/s (+16.2%; TTFT 83 -> 72
+  ms), prefill 2124.7 -> 2910.5 tok/s (+37.0%; TTFT 8.66 -> 6.32 s), outputs identical. Same-session
+  llama.cpp master (76559a2ae, HIP, `-ngl 99 -fa on -ncmoe 8`): pp8192 717.2-739.5 tok/s,
+  tg256 62.7-66.4 tok/s across runs.
+  Parity on the final tree (UD-IQ2_XXS): prefill 3/3 (21-token KL 1.40e-3, four continuation steps
+  KL 6.94e-4/1.90e-5/9.59e-5/1.11e-4, two-chunk KL 9.83e-4, snapshot max diff 0); e2e 16/16 argmax,
+  worst KL 8.6e-10, rel-L2 1.0e-5; long e2e (2100 prompt, 4 generated) argmax equal, KL 4.0e-4,
+  rel-L2 8.2e-3; MTP worst KL 3.95e-11 / hidden rel-L2 2.20e-6; MXFP4 rel 4.7e-7; `nano::load` unit
+  test passes. All GPU tests were run with `--test-threads=1`.
 - TODO: host-expert placement + ngram prefetch oracle, spec decode loop wiring (MTP drafts + trunk verify;
   `--mtp` accepted but ignored), compare rendered prompts against live llama-server `/apply-template`.

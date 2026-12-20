@@ -1,0 +1,22 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Nano prefill MoE: scatter (token, hit) slots into their expert's pair run (parallel across slots).
+#include "common.glsl"
+layout(local_size_x = 256) in;
+layout(push_constant, scalar) uniform P {
+    U32Buf ids;
+    U32Buf counts; // cursor: starts at the expert's first pair
+    U32Buf pair_of_slot;
+    U32Buf slot_of_pair;
+    uint slots;
+    uint pad;
+} p;
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= p.slots) return;
+    uint e = p.ids.v[idx];
+    if (e >= 512u) return;
+    uint q = atomicAdd(p.counts.v[e], 1u);
+    p.pair_of_slot.v[idx] = q;
+    p.slot_of_pair.v[q] = idx;
+}

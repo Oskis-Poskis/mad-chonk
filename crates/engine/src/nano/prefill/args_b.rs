@@ -89,6 +89,7 @@ pub(super) struct AttnScoreBArgs {
     pub(super) score: u64,
     pub(super) scale: f32,
     pub(super) nkv: u32,
+    pub(super) n: u32,
 }
 unsafe impl Args for AttnScoreBArgs {}
 
@@ -115,5 +116,6 @@ pub(super) struct AttnSparseBArgs {
     pub(super) o: u64,
     pub(super) scale: f32,
     pub(super) nch: u32,
+    pub(super) score: u64,
 }
 unsafe impl Args for AttnSparseBArgs {}

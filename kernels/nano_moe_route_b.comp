@@ -9,6 +9,7 @@ layout(push_constant, scalar) uniform P {
     F32Buf probs_b; // f32[512] selection bias (score space)
     U32Buf ids;     // out u32[tokens][10] selected experts, best first
     F32Buf wts;     // out f32[tokens][10] normalised weights
+    U32Buf counts;  // out u32[512] expert histogram (zeroed here for nano_moe_hist)
     uint stride_logits;
 } p;
 shared float red[16];
@@ -34,6 +35,7 @@ uint group_min_u(uint v) {
 }
 void main() {
     uint t = gl_WorkGroupID.x, i = gl_LocalInvocationIndex;
+    if (t == 0u) p.counts.v[i] = 0u;
     float pr = 1.0 / (1.0 + exp(-p.logits.v[t * p.stride_logits + i]));
     float sc = pr + p.probs_b.v[i];
     bool taken = false;

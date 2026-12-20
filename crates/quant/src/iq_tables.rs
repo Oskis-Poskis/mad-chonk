@@ -9,7 +9,18 @@ pub const IQ2XS_GRID_OFFSET: u64 = 14336;
 pub const IQ2S_GRID_OFFSET: u64 = 18432;
 pub const IQ3XXS_GRID_OFFSET: u64 = 26624;
 pub const IQ3S_GRID_OFFSET: u64 = 27648;
-pub const VK_IQ_GRIDS_BYTES: usize = 29696;
+/// Positive f16 copies of the grids (same values as the integer tables), for shaders that OR the sign
+/// bits into f16 lanes and avoid int-to-float conversions. Layout: 4 or 8 values per entry.
+pub const F16_IQ3S_OFFSET: u64 = 29696;
+pub const F16_IQ3XXS_OFFSET: u64 = 33792;
+pub const F16_IQ2XXS_OFFSET: u64 = 35840;
+pub const F16_IQ2XS_OFFSET: u64 = 39936;
+pub const F16_IQ2S_OFFSET: u64 = 48128;
+/// Signed f16 IQ1_S grid entries (values in -2..1, exact in f16).
+pub const F16_IQ1S_OFFSET: u64 = 64512;
+/// 256 x uvec4 f16 sign-bit masks (bit i of the index → sign bit of weight i in the 8 f16 lanes).
+pub const F16_SIGN_MASK_OFFSET: u64 = 97280;
+pub const VK_IQ_GRIDS_BYTES: usize = 101376;
 
 pub const IQ1S_GRID: [u64; 2048] = [
     0xffffffffffffffff, 0xffffffffffffff01, 0xffffffffffff0000, 0xffffffffffff01ff,
@@ -1118,5 +1129,70 @@ pub fn vk_iq_grids_bytes() -> Vec<u8> {
     write_u64(&mut buf, IQ2S_GRID_OFFSET as usize, &IQ2S_GRID);
     write_u32(&mut buf, IQ3XXS_GRID_OFFSET as usize, &IQ3XXS_GRID);
     write_u32(&mut buf, IQ3S_GRID_OFFSET as usize, &IQ3S_GRID);
+    // Exact f16 encodings for grid integer values (all in -2048..2048).
+    let int_f16 = |v: i16| -> u16 {
+        let sign = if v < 0 { 0x8000u16 } else { 0 };
+        let a = v.unsigned_abs() as u8;
+        if a == 0 {
+            return 0;
+        }
+        let e = 7 - a.leading_zeros() as u16;
+        let m = ((a as u16) - (1u16 << e)) << (10 - e);
+        sign | ((e + 15) << 10) | m
+    };
+    let mut write_f16 = |base: usize, vals: &mut dyn Iterator<Item = i16>| {
+        for (i, v) in vals.enumerate() {
+            let o = base + 2 * i;
+            buf[o..o + 2].copy_from_slice(&int_f16(v).to_le_bytes());
+        }
+    };
+    write_f16(
+        F16_IQ2XXS_OFFSET as usize,
+        &mut IQ2XXS_GRID
+            .iter()
+            .flat_map(|&g| g.to_le_bytes().map(|b| b as i16)),
+    );
+    write_f16(
+        F16_IQ2XS_OFFSET as usize,
+        &mut IQ2XS_GRID
+            .iter()
+            .flat_map(|&g| g.to_le_bytes().map(|b| b as i16)),
+    );
+    write_f16(
+        F16_IQ2S_OFFSET as usize,
+        &mut IQ2S_GRID
+            .iter()
+            .flat_map(|&g| g.to_le_bytes().map(|b| b as i16)),
+    );
+    write_f16(
+        F16_IQ3XXS_OFFSET as usize,
+        &mut IQ3XXS_GRID
+            .iter()
+            .flat_map(|&g| g.to_le_bytes().map(|b| b as i16)),
+    );
+    write_f16(
+        F16_IQ3S_OFFSET as usize,
+        &mut IQ3S_GRID
+            .iter()
+            .flat_map(|&g| g.to_le_bytes().map(|b| b as i16)),
+    );
+    write_f16(
+        F16_IQ1S_OFFSET as usize,
+        &mut IQ1S_GRID
+            .iter()
+            .flat_map(|&g| g.to_le_bytes().map(|b| (b as i8) as i16)),
+    );
+    for sg in 0..256u32 {
+        let mut a = [0u32; 4];
+        for j in 0..4u16 {
+            let lo = (sg >> (2 * j)) & 1;
+            let hi = (sg >> (2 * j + 1)) & 1;
+            a[j as usize] = (lo << 15) | (hi << 31);
+        }
+        let o = F16_SIGN_MASK_OFFSET as usize + 16 * sg as usize;
+        for (j, v) in a.iter().enumerate() {
+            buf[o + 4 * j..o + 4 * j + 4].copy_from_slice(&v.to_le_bytes());
+        }
+    }
     buf
 }

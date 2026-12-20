@@ -35,6 +35,7 @@ void walk1(uint e, uint bslot) {
     vec4 xr[8];
     uint64_t xa = p.x + uint64_t(4u * (bslot / max(p.x_div, 1u)) * p.x_stride);
     [[unroll]] for (uint g = 0u; g < 8u; g++) xr[g] = XV4(xa).v[8u * j16 + g];
+    float xs = iq_xsum(xr);
 
     uint rpg = (p.rows + gl_NumWorkGroups.x - 1u) / gl_NumWorkGroups.x;
     uint r0 = gl_WorkGroupID.x * rpg, rend = min(p.rows, r0 + rpg);
@@ -50,12 +51,12 @@ void walk1(uint e, uint bslot) {
         IqRaw raw0 = iq_load_sub32(wa + uint64_t(rc0) * uint64_t(p.row_bytes), is);
         IqRaw raw1 = iq_load_sub32(wa + uint64_t(rc1) * uint64_t(p.row_bytes), is);
 
-        float v0 = row0 < rend ? iq_eval_sub32(raw0, is, xr) : 0.0;
+        float v0 = row0 < rend ? iq_eval_sub32(raw0, is, xr, xs) : 0.0;
         for (uint o = 8u; o > 0u; o >>= 1u) v0 += subgroupShuffleXor(v0, o);
         if (j16 == 0u && row0 < rend) F32Buf(p.y).v[bslot * p.y_stride + row0] = v0;
 
         if (i0 + 1u < iters) {
-            float v1 = row1 < rend ? iq_eval_sub32(raw1, is, xr) : 0.0;
+            float v1 = row1 < rend ? iq_eval_sub32(raw1, is, xr, xs) : 0.0;
             for (uint o = 8u; o > 0u; o >>= 1u) v1 += subgroupShuffleXor(v1, o);
             if (j16 == 0u && row1 < rend) F32Buf(p.y).v[bslot * p.y_stride + row1] = v1;
         }
@@ -70,6 +71,7 @@ void walk2(uint e, uint s0, uint s1) {
     uint64_t xa1 = p.x + uint64_t(4u * (s1 / max(p.x_div, 1u)) * p.x_stride);
     [[unroll]] for (uint g = 0u; g < 8u; g++) x0[g] = XV4(xa0).v[8u * j16 + g];
     [[unroll]] for (uint g = 0u; g < 8u; g++) x1[g] = XV4(xa1).v[8u * j16 + g];
+    float xs0 = iq_xsum(x0), xs1 = iq_xsum(x1);
 
     uint rpg = (p.rows + gl_NumWorkGroups.x - 1u) / gl_NumWorkGroups.x;
     uint r0 = gl_WorkGroupID.x * rpg, rend = min(p.rows, r0 + rpg);
@@ -86,7 +88,7 @@ void walk2(uint e, uint s0, uint s1) {
         IqRaw raw1 = iq_load_sub32(wa + uint64_t(rc1) * uint64_t(p.row_bytes), is);
 
         float a0 = 0.0, b0 = 0.0;
-        if (row0 < rend) iq_eval_sub32_2(raw0, is, x0, x1, a0, b0);
+        if (row0 < rend) iq_eval_sub32_2(raw0, is, x0, x1, xs0, xs1, a0, b0);
         for (uint o = 8u; o > 0u; o >>= 1u) {
             a0 += subgroupShuffleXor(a0, o);
             b0 += subgroupShuffleXor(b0, o);
@@ -98,7 +100,7 @@ void walk2(uint e, uint s0, uint s1) {
 
         if (i0 + 1u < iters) {
             float a1 = 0.0, b1 = 0.0;
-            if (row1 < rend) iq_eval_sub32_2(raw1, is, x0, x1, a1, b1);
+            if (row1 < rend) iq_eval_sub32_2(raw1, is, x0, x1, xs0, xs1, a1, b1);
             for (uint o = 8u; o > 0u; o >>= 1u) {
                 a1 += subgroupShuffleXor(a1, o);
                 b1 += subgroupShuffleXor(b1, o);

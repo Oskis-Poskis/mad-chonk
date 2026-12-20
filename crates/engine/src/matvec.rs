@@ -44,6 +44,8 @@ pub struct MvArgs {
     pub x_col: u32,
     pub y_col: u32,
     pub lut: u64,
+    /// Optional u64[expert] table of expert base addresses (hot-expert cache); 0 uses `w + e*w_stride`.
+    pub addr_tab: u64,
 }
 unsafe impl Args for MvArgs {}
 
@@ -164,6 +166,8 @@ pub struct Batch {
     pub cols: u32,
     pub x_col: u32,
     pub y_col: u32,
+    /// Optional u64[expert] table of expert base addresses (hot-expert cache); 0 uses `w + e*w_stride`.
+    pub addr_tab: u64,
 }
 
 impl Batch {
@@ -178,6 +182,7 @@ impl Batch {
         cols: 1,
         x_col: 0,
         y_col: 0,
+        addr_tab: 0,
     };
 
     /// `cols` columns with inputs `x_col` floats apart and outputs `y_col` floats apart.
@@ -359,6 +364,7 @@ impl MatVec {
                 x_col: bt.x_col,
                 y_col: bt.y_col,
                 lut: self.iq_lut.addr,
+                addr_tab: bt.addr_tab,
             };
             r.dispatch(&ks[idx].1, [rows.div_ceil(rpg), 1, 1], &args);
             return;
@@ -402,6 +408,7 @@ impl MatVec {
                 x_col: bt.x_col,
                 y_col: bt.y_col,
                 lut: self.iq_lut.addr,
+                addr_tab: bt.addr_tab,
             };
             r.dispatch(&ks[idx].1, [rows.div_ceil(rpg), bt.slots, 1], &args);
             return;
@@ -466,6 +473,7 @@ impl MatVec {
             x_col: bt.x_col,
             y_col: bt.y_col,
             lut: self.iq_lut.addr,
+            addr_tab: bt.addr_tab,
         };
         r.dispatch(kern, [rows.div_ceil(rpw), bt.slots, groups_z], &args);
     }

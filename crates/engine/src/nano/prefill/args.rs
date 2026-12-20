@@ -80,6 +80,7 @@ pub(super) struct MoeRouteBArgs {
     pub(super) probs_b: u64,
     pub(super) ids: u64,
     pub(super) wts: u64,
+    pub(super) counts: u64,
     pub(super) stride_logits: u32,
 }
 unsafe impl Args for MoeRouteBArgs {}
@@ -100,17 +101,36 @@ unsafe impl Args for MoeCombinePfArgs {}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub(super) struct MoeSortArgs {
+pub(super) struct MoeHistArgs {
     pub(super) ids: u64,
-    pub(super) pair_of_slot: u64,
-    pub(super) slot_of_pair: u64,
-    pub(super) items: u64,
+    pub(super) counts: u64,
     pub(super) slots: u32,
-    pub(super) max_pairs: u32,
-    pub(super) max_items: u32,
     pub(super) pad: u32,
 }
-unsafe impl Args for MoeSortArgs {}
+unsafe impl Args for MoeHistArgs {}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct MoePrefixArgs {
+    pub(super) counts: u64,
+    pub(super) slot_of_pair: u64,
+    pub(super) items: u64,
+    pub(super) max_pairs: u32,
+    pub(super) max_items: u32,
+}
+unsafe impl Args for MoePrefixArgs {}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct MoeScatterArgs {
+    pub(super) ids: u64,
+    pub(super) counts: u64,
+    pub(super) pair_of_slot: u64,
+    pub(super) slot_of_pair: u64,
+    pub(super) slots: u32,
+    pub(super) pad: u32,
+}
+unsafe impl Args for MoeScatterArgs {}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -181,6 +201,7 @@ pub(super) struct Bufs {
     pub(super) mshh: u64,
     pub(super) msh: u64,
     pub(super) mout: u64,
+    pub(super) counts: u64,
     pub(super) ids: u64,
     pub(super) pair_of_slot: u64,
     pub(super) slot_of_pair: u64,
@@ -239,6 +260,7 @@ impl Bufs {
             mshh: base + self.mshh,
             msh: base + self.msh,
             mout: base + self.mout,
+            counts: base + self.counts,
             ids: base + self.ids,
             pair_of_slot: base + self.pair_of_slot,
             slot_of_pair: base + self.slot_of_pair,
@@ -333,7 +355,6 @@ impl super::NanoPrefill<'_> {
             self.rmsnorm_b,
             self.route_b,
             self.combine_pf,
-            self.sort,
             self.gather,
             self.gdn_conv_b,
             self.gdn_ring_b,
@@ -341,9 +362,12 @@ impl super::NanoPrefill<'_> {
             self.gdn_delta_b,
             self.gdn_norm_b,
             self.attn_prep_b,
-            self.attn_score_b,
+            self.attn_score_wmma,
             self.attn_topk_b,
-            self.attn_sparse_b,
+            self.attn_wmma,
+            self.moe_hist,
+            self.moe_prefix,
+            self.moe_scatter,
         ] {
             gpu.destroy_kernel(k);
         }

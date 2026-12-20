@@ -1,0 +1,39 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#include "common.glsl"
+// Copies expert weight slices from host memory into the hot-expert VRAM cache.
+// Job list lives in BAR memory: u64 v[0] = job count, jobs start at v[2]:
+//   v[2 + 4*j + 0] = src address, +1 = dst address, +2 = bytes, +3 = pad.
+// One workgroup column copies one job (grid y = number of jobs).
+layout(local_size_x = 256) in;
+layout(push_constant, scalar) uniform P {
+    uint64_t jobs;
+    uint max_jobs;
+    uint pad;
+} p;
+layout(buffer_reference, scalar, buffer_reference_align = 8) readonly buffer JobBuf { uint64_t v[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer SrcBuf { uvec4 v[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 16) writeonly buffer DstBuf { uvec4 v[]; };
+
+void main() {
+    uint j = gl_WorkGroupID.y;
+    if (j >= p.max_jobs) {
+        return;
+    }
+    JobBuf jobs = JobBuf(p.jobs);
+    if (uint64_t(j) >= jobs.v[0]) {
+        return;
+    }
+    uint64_t src = jobs.v[2u + 4u * j];
+    uint64_t dst = jobs.v[2u + 4u * j + 1u];
+    uint bytes = uint(jobs.v[2u + 4u * j + 2u]);
+    uint tid = gl_LocalInvocationIndex + gl_WorkGroupID.x * 256u;
+    uint stride = gl_NumWorkGroups.x * 256u;
+    SrcBuf s = SrcBuf(src);
+    DstBuf d = DstBuf(dst);
+    uint nvec = bytes >> 4;
+    for (uint i = tid; i < nvec; i += stride) {
+        d.v[i] = s.v[i];
+    }
+}

@@ -1,0 +1,111 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Nano indexer scores, WMMA path: score[t][ik] = sum_h max(iq[t][h] . ikc[ik], 0) * wproj[t][h] * scale,
+// for ik <= pos[t]. One workgroup of 4 waves (128 threads) handles 4 tokens (16 rows = 4 tokens x
+// 4 heads) and 128 ik columns (8 tiles of 16); wave w owns 2 of the 8 tiles. Q (f32) is converted to
+// f16 tiles in shared memory; K rows (f16 [ctx][128]) are loaded straight from the cache with a
+// column-major stride of 128.
+#include "common.glsl"
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+layout(local_size_x = 128) in;
+layout(push_constant, scalar) uniform P {
+    uint64_t step;  // u32[n] positions
+    uint64_t iq;    // f32[n][512] LN'd indexer queries (aiqb), token-major
+    uint64_t wproj; // f32[n][64] per-head weights (first 4 used), token-major
+    uint64_t ikc;   // f16 [ctx][128] indexer keys
+    uint64_t score; // out f32[n][nkv], token-major
+    float scale;
+    uint nkv;       // score row length (= ctx)
+    uint n;         // tokens in the chunk
+} p;
+layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer FV4 {
+    vec4 v[];
+};
+layout(buffer_reference, scalar, buffer_reference_align = 2) readonly buffer A16 {
+    float16_t v[];
+};
+#define ACC coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
+#define MA coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA>
+#define MB coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB>
+const uint TP = 132u;
+shared uint qsh[8u * TP];     // [8 k-steps][16 rows][16 dims] f16 pairs, pitch 132 uints
+shared float psum[8u * 256u]; // per tile 16x16 accumulator (row = token*4+head, col = ik)
+shared float sw[16];          // wproj * scale for 4 tokens x 4 heads
+shared uint pos4[4];
+
+void main() {
+    uint g = gl_LocalInvocationIndex;
+    uint w = gl_SubgroupID;
+    uint l = gl_SubgroupInvocationID;
+    uint t0 = gl_WorkGroupID.y * 4u;
+    uint ik_base = gl_WorkGroupID.x * 128u;
+    uint n = p.n;
+    U32Buf STEP = U32Buf(p.step);
+    F32Buf WP = F32Buf(p.wproj);
+    F32Buf S = F32Buf(p.score);
+    FV4 IQ = FV4(p.iq);
+    A16 IK = A16(p.ikc);
+    // tokens' positions and per-head weights
+    if (g < 16u) {
+        uint tok = t0 + (g >> 2u);
+        uint h = g & 3u;
+        // n is not passed; out-of-range tokens are clamped to the last valid one and never written
+        uint tn = min(tok, n - 1u);
+        sw[g] = WP.v[tn * 64u + h] * p.scale;
+    }
+    if (g < 4u) {
+        uint tok = min(t0 + g, n - 1u);
+        pos4[g] = STEP.v[tok];
+    }
+    // Q -> shared f16 tiles: iteration i = token in the group (4 tokens), thread g = one vec4
+    for (uint i = 0u; i < 4u; i++) {
+        uint tok = t0 + i;
+        vec4 v = tok < n ? IQ.v[tok * 128u + g] : vec4(0.0);
+        uint row = i * 4u + (g >> 5u);
+        uint k = (g & 31u) >> 2u;
+        uint u = k * TP + row * 8u + (g & 3u) * 2u;
+        qsh[u] = packHalf2x16(v.xy);
+        qsh[u + 1u] = packHalf2x16(v.zw);
+    }
+    barrier();
+    // wave w: two 16-ik tiles (w*2, w*2+1)
+    ACC acc[2];
+    [[unroll]] for (uint j = 0u; j < 2u; j++) acc[j] = ACC(0.0);
+    [[unroll]] for (uint k = 0u; k < 8u; k++) {
+        MA am;
+        coopMatLoad(am, qsh, k * TP, 8u, gl_CooperativeMatrixLayoutRowMajor);
+        [[unroll]] for (uint j = 0u; j < 2u; j++) {
+            uint ik0 = ik_base + (w * 2u + j) * 16u;
+            MB bm;
+            coopMatLoad(
+                bm, IK.v, ik0 * 128u + k * 16u, 128u,
+                gl_CooperativeMatrixLayoutColumnMajor
+            );
+            acc[j] = coopMatMulAdd(am, bm, acc[j]);
+        }
+    }
+    [[unroll]] for (uint j = 0u; j < 2u; j++)
+        coopMatStore(acc[j], psum, (w * 2u + j) * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+    barrier();
+    // reduce over the 4 heads: lane handles 2 (token, ik) pairs of each of its wave's 2 tiles
+    [[unroll]] for (uint j = 0u; j < 2u; j++) {
+        uint nt = w * 2u + j;
+        uint tb = nt * 256u;
+        uint ik0 = ik_base + nt * 16u;
+        [[unroll]] for (uint q = 0u; q < 2u; q++) {
+            uint idx = l * 2u + q;
+            uint tok = idx >> 4u;
+            uint c = idx & 15u;
+            uint r = tok * 4u;
+            float s = max(psum[tb + r * 16u + c], 0.0) * sw[tok * 4u + 0u]
+                    + max(psum[tb + (r + 1u) * 16u + c], 0.0) * sw[tok * 4u + 1u]
+                    + max(psum[tb + (r + 2u) * 16u + c], 0.0) * sw[tok * 4u + 2u]
+                    + max(psum[tb + (r + 3u) * 16u + c], 0.0) * sw[tok * 4u + 3u];
+            uint gt = t0 + tok;
+            uint ik = ik0 + c;
+            if (gt < n && ik <= pos4[tok] && ik < p.nkv) S.v[gt * p.nkv + ik] = s;
+        }
+    }
+}

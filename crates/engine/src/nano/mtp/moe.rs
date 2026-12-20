@@ -34,6 +34,7 @@ impl NanoMtpDecoder<'_> {
                 probs_b: m.probs_b,
                 ids: s.ids,
                 wts: s.wts,
+                ids_bar: 0,
             },
         );
         r.barrier();
@@ -48,6 +49,8 @@ impl NanoMtpDecoder<'_> {
             cols: 1,
             x_col: 0,
             y_col: 0,
+
+            addr_tab: 0,
         };
         self.k.mv.record_batch(
             r, m.up.ty, m.up.addr, LAT as u64, SHFF, s.latent, s.up, &up_b,
@@ -75,6 +78,8 @@ impl NanoMtpDecoder<'_> {
             cols: 1,
             x_col: 0,
             y_col: 0,
+
+            addr_tab: 0,
         };
         self.k.mv.record_batch(
             r,

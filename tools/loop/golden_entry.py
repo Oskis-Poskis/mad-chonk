@@ -5,6 +5,7 @@ Synthetic inputs (identical in the Rust test): anchor[i] = sin(i), mprev[i] = co
 Prints the first 8 floats of h after entry(p) and after mix(layer 15, p), plus the folded gate rows.
 """
 import json
+import os
 import struct
 import sys
 
@@ -72,7 +73,11 @@ def read_gguf(path):
 
 
 def main():
-    path = sys.argv[1] if len(sys.argv) > 1 else "/home/samsepi0l/models/Looped-Qwen4-35B-A3B/loop-adapter.gguf"
+    path = (
+        sys.argv[1]
+        if len(sys.argv) > 1
+        else os.path.expanduser("~/models/Looped-Qwen4-35B-A3B/loop-adapter.gguf")
+    )
     kv, T = read_gguf(path)
     assert kv["loop.hc_count"] == HC and kv["loop.hidden_size"] == D
     c0, c1 = kv["loop.core_start"], kv["loop.core_end"]

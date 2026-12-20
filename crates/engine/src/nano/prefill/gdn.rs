@@ -75,7 +75,7 @@ impl NanoPrefill<'_> {
         // delta rule, persistent over the chunk (state in registers, one dispatch)
         r.dispatch(
             &self.gdn_delta_b,
-            [16, GDN_H, 1],
+            [8, GDN_H, 1],
             &GdnDeltaBArgs {
                 s: st.s,
                 qn: b.qn,

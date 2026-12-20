@@ -1,0 +1,175 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Nano sparse attention (prefill), WMMA path: one workgroup of 4 waves (128 threads) per query
+// token, all 16 q heads of the single shared KV head (NoPE, kq_scale = 1/16).
+//   pass 1: scores S[16 heads][nsel] = Q[16][256] * K[sel][256]^T in 16x16x16 tiles, f16 operands,
+//           f32 accumulation, written to the per-token scratch (16 * 2048 floats). The 16 k-steps
+//           are split 4 per wave and the four 16x16 partials reduced in shared memory.
+//   pass 2: softmax per head (4 heads per wave): max, then exp(s - max) written back f32 with 1/sum.
+//   pass 3: selected tokens in blocks of 16: all waves write the P tile and copy their 4 dim tiles
+//           of the 16 V rows; each wave holds 4 output accumulators (16 dims each).
+// Shared tiles are f16 pairs in uint words, row length 16 f16 = 8 uints, tile pitch 132 uints
+// (16B aligned, spreads LDS banks between tiles).
+#include "common.glsl"
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+layout(local_size_x = 128) in;
+layout(push_constant, scalar) uniform P {
+    uint64_t sel;   // u32[m][2048] selected token indices, ascending, token-major
+    uint64_t nsel;  // u32[m] number selected
+    uint64_t q;     // f32[m][4096] queries (NoPE), token-major
+    uint64_t kc;    // f16 [ctx][256] k cache
+    uint64_t vc;    // f16 [ctx][256] v cache
+    uint64_t o;     // out f32[m][4096], token-major
+    float scale;    // kq_scale
+    uint nch;       // unused (kept for the shared argument block)
+    uint64_t score; // scratch f32[token][32768] reused per token of the batch
+} p;
+layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer A128 {
+    uvec4 v[];
+};
+layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer FV4 {
+    vec4 v[];
+};
+#define ACC coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
+#define MA coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA>
+#define MB coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB>
+const uint TP = 132u;              // tile pitch in uint words (128 used)
+const uint QSH = 0u;               // 16 k-step tiles, reused as VSH (16 dim tiles) in pass 3
+const uint KSH = 16u * TP;         // 16 k-step tiles, reused as PSH (128 uints) in pass 3
+const uint VSH = 0u;
+const uint PSH = 16u * TP;
+shared uint sh[2u * 16u * TP];
+shared float psum[4u * 256u];
+shared float invl[16];
+
+void main() {
+    uint g = gl_LocalInvocationIndex;
+    uint w = gl_SubgroupID;
+    uint l = gl_SubgroupInvocationID;
+    uint t = gl_WorkGroupID.x;
+    U32Buf SEL = U32Buf(p.sel);
+    U32Buf NSEL = U32Buf(p.nsel);
+    F32Buf S = F32Buf(p.score);
+    F32Buf O = F32Buf(p.o);
+    uint n = NSEL.v[t];
+    if (n == 0u) {
+        if (g < 16u) {
+            for (uint d = g * 16u; d < g * 16u + 16u; d++) O.v[t * 4096u + d] = 0.0;
+        }
+        return;
+    }
+    uint sb = t * 2048u;
+    uint qb = t * 4096u;
+    uint sc = t * 32768u;
+    FV4 QV = FV4(p.q);
+    A128 KC = A128(p.kc), VC = A128(p.vc);
+    // ---- pass 1: Q -> shared tiles: each thread converts 8 vec4 chunks of the token's 4096 floats
+    for (uint i = 0u; i < 8u; i++) {
+        vec4 v = QV.v[t * 1024u + i * 128u + g];
+        uint head = 2u * i + (g >> 6u);
+        uint k = (g >> 2u) & 15u;
+        uint u = QSH + k * TP + head * 8u + (g & 3u) * 2u;
+        sh[u] = packHalf2x16(v.xy);
+        sh[u + 1u] = packHalf2x16(v.zw);
+    }
+    uint nb = (n + 15u) >> 4u;
+    for (uint blk = 0u; blk < nb; blk++) {
+        // copy this wave's 4 k-step tiles (64 dims) of the 16 selected K rows
+        for (uint it = 0u; it < 4u; it++) {
+            uint token = it * 4u + (l >> 3u);
+            uint sub = l & 7u;
+            uint idx = blk * 16u + token;
+            uint tok = idx < n ? SEL.v[sb + idx] : 0u;
+            uvec4 v = idx < n ? KC.v[tok * 32u + w * 8u + sub] : uvec4(0u);
+            uint u = KSH + (w * 4u + (sub >> 1u)) * TP + token * 8u + (sub & 1u) * 4u;
+            sh[u] = v.x;
+            sh[u + 1u] = v.y;
+            sh[u + 2u] = v.z;
+            sh[u + 3u] = v.w;
+        }
+        barrier();
+        ACC sacc = ACC(0.0);
+        [[unroll]] for (uint kk = 0u; kk < 4u; kk++) {
+            uint k = w * 4u + kk;
+            MA am;
+            MB bm;
+            coopMatLoad(am, sh, QSH + k * TP, 8u, gl_CooperativeMatrixLayoutRowMajor);
+            coopMatLoad(bm, sh, KSH + k * TP, 8u, gl_CooperativeMatrixLayoutColumnMajor);
+            sacc = coopMatMulAdd(am, bm, sacc);
+        }
+        coopMatStore(sacc, psum, w * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+        barrier();
+        [[unroll]] for (uint j = 0u; j < 2u; j++) {
+            uint o = g * 2u + j;
+            float s = (psum[o] + psum[256u + o]) + (psum[512u + o] + psum[768u + o]);
+            S.v[sc + (o >> 4u) * 2048u + blk * 16u + (o & 15u)] = s * p.scale;
+        }
+        barrier();
+    }
+    memoryBarrierBuffer();
+    barrier();
+    // ---- pass 2: per-head softmax, 4 heads per wave; exp(s - max) in place, store 1/sum
+    for (uint hh = 0u; hh < 4u; hh++) {
+        uint h = w * 4u + hh;
+        uint row = sc + h * 2048u;
+        float mx = -1.0 / 0.0;
+        for (uint i = l; i < n; i += 32u) mx = max(mx, S.v[row + i]);
+        mx = subgroupMax(mx);
+        float sm = 0.0;
+        for (uint i = l; i < n; i += 32u) {
+            float e = exp(S.v[row + i] - mx);
+            S.v[row + i] = e;
+            sm += e;
+        }
+        sm = subgroupAdd(sm);
+        if (l == 0u) invl[h] = 1.0 / sm;
+    }
+    memoryBarrierBuffer();
+    barrier();
+    // ---- pass 3: P * V over 16-token blocks; wave w owns dim tiles 4w .. 4w + 3
+    ACC acc[4];
+    [[unroll]] for (uint dt = 0u; dt < 4u; dt++) acc[dt] = ACC(0.0);
+    for (uint blk = 0u; blk < nb; blk++) {
+        // P tile: 128 threads, one packed f16 pair (head, 2 tokens) each
+        {
+            uint head = g >> 3u;
+            uint pair = g & 7u;
+            uint i0 = blk * 16u + 2u * pair;
+            float e0 = 0.0, e1 = 0.0;
+            if (i0 < n) e0 = S.v[sc + head * 2048u + i0] * invl[head];
+            if (i0 + 1u < n) e1 = S.v[sc + head * 2048u + i0 + 1u] * invl[head];
+            sh[PSH + g] = packHalf2x16(vec2(e0, e1));
+        }
+        // V tile: wave w copies dims 64w .. 64w + 63 for all 16 selected rows
+        for (uint it = 0u; it < 4u; it++) {
+            uint token = it * 4u + (l >> 3u);
+            uint sub = l & 7u;
+            uint idx = blk * 16u + token;
+            uint tok = idx < n ? SEL.v[sb + idx] : 0u;
+            uvec4 v = idx < n ? VC.v[tok * 32u + w * 8u + sub] : uvec4(0u);
+            uint u = VSH + (w * 4u + (sub >> 1u)) * TP + token * 8u + (sub & 1u) * 4u;
+            sh[u] = v.x;
+            sh[u + 1u] = v.y;
+            sh[u + 2u] = v.z;
+            sh[u + 3u] = v.w;
+        }
+        barrier();
+        MA am;
+        coopMatLoad(am, sh, PSH, 8u, gl_CooperativeMatrixLayoutRowMajor);
+        [[unroll]] for (uint dt = 0u; dt < 4u; dt++) {
+            MB bm;
+            coopMatLoad(
+                bm, sh, VSH + (w * 4u + dt) * TP, 8u, gl_CooperativeMatrixLayoutRowMajor
+            );
+            acc[dt] = coopMatMulAdd(am, bm, acc[dt]);
+        }
+        barrier();
+    }
+    [[unroll]] for (uint dt = 0u; dt < 4u; dt++)
+        coopMatStore(
+            acc[dt], O.v, qb + (w * 4u + dt) * 16u, 256u,
+            gl_CooperativeMatrixLayoutRowMajor
+        );
+}

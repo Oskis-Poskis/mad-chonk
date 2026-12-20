@@ -1,0 +1,42 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Nano prefill MoE: prefix over the 512 expert counts (one workgroup, thread = expert). Writes the
+// expert items (one per 128 pairs), the 0xFFFFFFFF padding slots of each expert run and of the tail
+// of slot_of_pair, and turns counts[e] into the scatter cursor base[e].
+#include "common.glsl"
+layout(local_size_x = 512) in;
+layout(push_constant, scalar) uniform P {
+    U32Buf counts;
+    U32Buf slot_of_pair;
+    U32Buf items;
+    uint max_pairs;
+    uint max_items;
+} p;
+shared uint scnt[512];
+shared uint sbase[512];
+void main() {
+    uint e = gl_LocalInvocationIndex;
+    uint c = p.counts.v[e];
+    scnt[e] = c;
+    for (uint i = e; i < p.max_items; i += 512u) p.items.v[4u * i + 2u] = 0u;
+    barrier();
+    uint off = 0u, ib = 0u;
+    for (uint i = 0u; i < e; i++) {
+        uint ci = scnt[i];
+        off += (ci + 15u) & ~15u;
+        ib += (ci + 127u) >> 7u;
+    }
+    uint padded = (c + 15u) & ~15u;
+    for (uint q = 0u; 128u * q < padded; q++) {
+        p.items.v[4u * (ib + q)] = e;
+        p.items.v[4u * (ib + q) + 1u] = off + 128u * q;
+        p.items.v[4u * (ib + q) + 2u] = min(128u, padded - 128u * q);
+    }
+    for (uint k = c; k < padded; k++) p.slot_of_pair.v[off + k] = 0xFFFFFFFFu;
+    sbase[e] = off;
+    barrier();
+    uint total = sbase[511] + ((scnt[511] + 15u) & ~15u);
+    for (uint i = total + e; i < p.max_pairs; i += 512u)
+        p.slot_of_pair.v[i] = 0xFFFFFFFFu;
+    p.counts.v[e] = off;
+}

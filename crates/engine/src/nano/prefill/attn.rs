@@ -47,18 +47,20 @@ impl NanoPrefill<'_> {
         );
         r.barrier();
         // indexer scores over the whole cache, token-major (row stride ctx)
+        let score_args = AttnScoreBArgs {
+            step: self.pos.addr,
+            iq: b.aiqb,
+            wproj: b.awp,
+            ikc: cache.ikc,
+            score: b.score,
+            scale,
+            nkv: self.ctx,
+            n,
+        };
         r.dispatch(
-            &self.attn_score_b,
-            [(pos0 + n).div_ceil(256), n, 1],
-            &AttnScoreBArgs {
-                step: self.pos.addr,
-                iq: b.aiqb,
-                wproj: b.awp,
-                ikc: cache.ikc,
-                score: b.score,
-                scale,
-                nkv: self.ctx,
-            },
+            &self.attn_score_wmma,
+            [(pos0 + n).div_ceil(128), n.div_ceil(4), 1],
+            &score_args,
         );
         r.barrier();
         // top-k selection per token
@@ -75,21 +77,31 @@ impl NanoPrefill<'_> {
             },
         );
         r.barrier();
-        // fused sparse attention + online-softmax combine, 8 q heads per workgroup
-        r.dispatch(
-            &self.attn_sparse_b,
-            [NH / 8, n, 1],
-            &AttnSparseBArgs {
-                sel: b.sel,
-                nsel: b.nsel,
-                q: b.aq,
-                kc: cache.kc,
-                vc: cache.vc,
-                o: b.ao,
-                scale: kq,
-                nch: N_ATTN_CHUNKS,
-            },
-        );
+        // WMMA sparse attention: per token 16 heads x nsel scores use 32768 floats of scratch;
+        // split the chunk into token batches that fit in the indexer score buffer (n * ctx floats).
+        let batch = ((n as u64 * self.ctx as u64) / 32768).clamp(1, n as u64) as u32;
+        let mut t0 = 0u32;
+        while t0 < n {
+            let m = batch.min(n - t0);
+            let t64 = t0 as u64;
+            r.dispatch(
+                &self.attn_wmma,
+                [m, 1, 1],
+                &AttnSparseBArgs {
+                    sel: b.sel + t64 * IDX_TOP as u64 * 4,
+                    nsel: b.nsel + t64 * 4,
+                    q: b.aq + t64 * (NH * HD) as u64 * 4,
+                    kc: cache.kc,
+                    vc: cache.vc,
+                    o: b.ao + t64 * (NH * HD) as u64 * 4,
+                    scale: kq,
+                    nch: N_ATTN_CHUNKS,
+                    score: b.score,
+                },
+            );
+            r.barrier();
+            t0 += m;
+        }
         r.barrier();
         // output projection wo: 4096 -> 3072 into mo
         self.dense(r, &a.out, NH * HD, E, b.ao, NH * HD, n, b.mo, E);

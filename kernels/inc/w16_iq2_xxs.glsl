@@ -1,4 +1,4 @@
-// IQ2_XXS (66 B / 256): f16 d, u8 qs[64].
+// IQ2_XXS (66 B / 256): f16 d, u8 qs[64]. Pre-unpacked f16 grid + sign-mask LUT.
 #include "iq_lut.glsl"
 #ifdef W16_RAW
 void w16_fetch(uint64_t ra, uint g0, out uint r[W16_RAW]) {
@@ -19,13 +19,11 @@ void w16_from(uint r[W16_RAW], uint g) {
         uint sign7 = bitfieldExtract(ss, 7 * int(l), 7);
         uint sign8 = sign7 | ((uint(bitCount(sign7)) & 1u) << 7);
         uint qs = bitfieldExtract(qw, 8 * int(l), 8);
-        uvec2 gr = iq_lut_u64(p.lut, IQ2XXS_GRID_OFFSET, qs);
-        vec4 v0 = iq_unpack_signed4(gr.x, sign8 & 15u);
-        vec4 v1 = iq_unpack_signed4(gr.y, sign8 >> 4);
-        wq[8u * k + 0u] = db * v0.x; wq[8u * k + 1u] = db * v0.y;
-        wq[8u * k + 2u] = db * v0.z; wq[8u * k + 3u] = db * v0.w;
-        wq[8u * k + 4u] = db * v1.x; wq[8u * k + 5u] = db * v1.y;
-        wq[8u * k + 6u] = db * v1.z; wq[8u * k + 7u] = db * v1.w;
+        uvec4 gr = iq_lut_f16x8(p.lut, F16_IQ2XXS_GRID_OFFSET, qs) ^ iq_sign_mask(p.lut, sign8);
+        wq[8u * k + 0u] = db * unpackHalf2x16(gr.x).x; wq[8u * k + 1u] = db * unpackHalf2x16(gr.x).y;
+        wq[8u * k + 2u] = db * unpackHalf2x16(gr.y).x; wq[8u * k + 3u] = db * unpackHalf2x16(gr.y).y;
+        wq[8u * k + 4u] = db * unpackHalf2x16(gr.z).x; wq[8u * k + 5u] = db * unpackHalf2x16(gr.z).y;
+        wq[8u * k + 6u] = db * unpackHalf2x16(gr.w).x; wq[8u * k + 7u] = db * unpackHalf2x16(gr.w).y;
     }
 }
 #endif
@@ -41,12 +39,10 @@ void w16(uint64_t ra, uint g) {
         uint sign7 = bitfieldExtract(ss, 7 * int(l), 7);
         uint sign8 = sign7 | ((uint(bitCount(sign7)) & 1u) << 7);
         uint qs = bitfieldExtract(qw, 8 * int(l), 8);
-        uvec2 gr = iq_lut_u64(p.lut, IQ2XXS_GRID_OFFSET, qs);
-        vec4 v0 = iq_unpack_signed4(gr.x, sign8 & 15u);
-        vec4 v1 = iq_unpack_signed4(gr.y, sign8 >> 4);
-        wq[8u * k + 0u] = db * v0.x; wq[8u * k + 1u] = db * v0.y;
-        wq[8u * k + 2u] = db * v0.z; wq[8u * k + 3u] = db * v0.w;
-        wq[8u * k + 4u] = db * v1.x; wq[8u * k + 5u] = db * v1.y;
-        wq[8u * k + 6u] = db * v1.z; wq[8u * k + 7u] = db * v1.w;
+        uvec4 gr = iq_lut_f16x8(p.lut, F16_IQ2XXS_GRID_OFFSET, qs) ^ iq_sign_mask(p.lut, sign8);
+        wq[8u * k + 0u] = db * unpackHalf2x16(gr.x).x; wq[8u * k + 1u] = db * unpackHalf2x16(gr.x).y;
+        wq[8u * k + 2u] = db * unpackHalf2x16(gr.y).x; wq[8u * k + 3u] = db * unpackHalf2x16(gr.y).y;
+        wq[8u * k + 4u] = db * unpackHalf2x16(gr.z).x; wq[8u * k + 5u] = db * unpackHalf2x16(gr.z).y;
+        wq[8u * k + 6u] = db * unpackHalf2x16(gr.w).x; wq[8u * k + 7u] = db * unpackHalf2x16(gr.w).y;
     }
 }

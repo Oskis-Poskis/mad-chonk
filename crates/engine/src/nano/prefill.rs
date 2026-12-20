@@ -40,7 +40,9 @@ pub(super) struct NanoPrefill<'g> {
     rmsnorm_b: Kernel,
     route_b: Kernel,
     combine_pf: Kernel,
-    sort: Kernel,
+    moe_hist: Kernel,
+    moe_prefix: Kernel,
+    moe_scatter: Kernel,
     gather: Kernel,
     gdn_conv_b: Kernel,
     gdn_ring_b: Kernel,
@@ -48,9 +50,9 @@ pub(super) struct NanoPrefill<'g> {
     gdn_delta_b: Kernel,
     gdn_norm_b: Kernel,
     attn_prep_b: Kernel,
-    attn_score_b: Kernel,
+    attn_score_wmma: Kernel,
     attn_topk_b: Kernel,
-    attn_sparse_b: Kernel,
+    attn_wmma: Kernel,
     exp_up: Vec<(GgmlType, Kernel)>,
     exp_down: Vec<(GgmlType, Kernel)>,
     #[allow(dead_code)]
@@ -127,26 +129,37 @@ impl<'g> NanoPrefill<'g> {
             rmsnorm_b: gpu.kernel("nano_rmsnorm_b", kernels::NANO_RMSNORM_B, 32, &[])?,
             route_b: gpu.kernel("nano_moe_route_b", kernels::NANO_MOE_ROUTE_B, 32, &[])?,
             combine_pf: gpu.kernel("nano_moe_combine_pf", kernels::NANO_MOE_COMBINE_PF, 32, &[])?,
-            sort: gpu.kernel("nano_moe_sort", kernels::NANO_MOE_SORT, 32, &[])?,
+            moe_hist: gpu.kernel("nano_moe_hist", kernels::NANO_MOE_HIST, 32, &[])?,
+            moe_prefix: gpu.kernel("nano_moe_prefix", kernels::NANO_MOE_PREFIX, 32, &[])?,
+            moe_scatter: gpu.kernel("nano_moe_scatter", kernels::NANO_MOE_SCATTER, 32, &[])?,
             gather: gpu.kernel("nano_moe_gather", kernels::NANO_MOE_GATHER, 32, &[])?,
             gdn_conv_b: gpu.kernel("nano_gdn_conv_b", kernels::NANO_GDN_CONV_B, 32, &[])?,
             gdn_ring_b: gpu.kernel("nano_gdn_ring_b", kernels::NANO_GDN_RING_B, 32, &[])?,
             gdn_prep_b: gpu.kernel("nano_gdn_prep_b", kernels::NANO_GDN_PREP_B, 32, &[])?,
-            gdn_delta_b: gpu.kernel("nano_gdn_delta_b", kernels::NANO_GDN_DELTA_B, 32, &[])?,
+            gdn_delta_b: gpu.kernel("nano_gdn_delta_b", kernels::NANO_GDN_DELTA_B, 32, &[16])?,
             gdn_norm_b: gpu.kernel("nano_gdn_norm_b", kernels::NANO_GDN_NORM_B, 32, &[])?,
             attn_prep_b: gpu.kernel("nano_attn_prep_b", kernels::NANO_ATTN_PREP_B, 32, &[])?,
-            attn_score_b: gpu.kernel("nano_attn_score_b", kernels::NANO_ATTN_SCORE_B, 32, &[])?,
-            attn_topk_b: gpu.kernel("nano_attn_topk_b", kernels::NANO_ATTN_TOPK_B, 32, &[])?,
-            attn_sparse_b: gpu.kernel(
-                "nano_attn_sparse_h8",
-                kernels::NANO_ATTN_SPARSE_H8,
+            attn_score_wmma: gpu.kernel(
+                "nano_attn_score_wmma",
+                kernels::NANO_ATTN_SCORE_WMMA,
                 32,
                 &[],
             )?,
+            attn_topk_b: gpu.kernel("nano_attn_topk_b", kernels::NANO_ATTN_TOPK_B, 32, &[])?,
+            attn_wmma: gpu.kernel("nano_attn_wmma", kernels::NANO_ATTN_WMMA, 32, &[])?,
             exp_up,
             exp_down,
             arena,
         })
+    }
+
+    /// Device buffer backing the prefill arena (unused between chunks; decode may reuse it).
+    pub(super) fn arena_buf(&self) -> &Buffer {
+        &self.arena.buffer
+    }
+
+    pub(super) fn arena_size(&self) -> u64 {
+        self.arena.buffer.size
     }
 
     fn exp_up_kernel(&self, ty: GgmlType) -> &Kernel {

@@ -106,7 +106,7 @@ def make_audit_doc(approx_tokens: int, seed_offset: int = 0) -> str:
         idx = i + seed_offset
         if idx == n_blocks // 2:
             blocks.append(
-                f"[AUDIT-{idx:05d}] CRITICAL FINDING: endpoint /api/v2/export?token=RX7900XT_KEY_4291 "
+                f"[AUDIT-{idx:05d}] CRITICAL FINDING: endpoint /api/v2/export?token=DEMO_TOKEN_7F3A "
                 f"returns X-Debug-Build: phase2-wmma-ok without CSRF check; HTTP 200 latency=14.2ms."
             )
         else:
@@ -217,7 +217,7 @@ def run_suite(port: int, temp: float, doc32: str, doc64: str) -> Dict[str, Any]:
         {
             "role": "user",
             "content": (
-                "Resultado de curl -i contra /api/v2/export?token=RX7900XT_KEY_4291:\n"
+                "Resultado de curl -i contra /api/v2/export?token=DEMO_TOKEN_7F3A:\n"
                 "HTTP/1.1 200 OK\nX-Debug-Build: phase2-wmma-ok\nSet-Cookie: sid=demo; Path=/\n"
                 "Access-Control-Allow-Origin: *\n"
                 "Propón 3 mitigaciones concretas en Nginx/backend y un parche corto en Python."
@@ -266,13 +266,13 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required=True)
     ap.add_argument("--temp", type=float, default=0.0)
-    ap.add_argument("--prod-bin", default="/home/zubenelakrab/.local/bin/amd-engine-server-rx7900xt")
-    ap.add_argument("--cand-bin", default="/home/zubenelakrab/Repositories/Lab/amd-xt-qwen4-lab/target-lab/release/amd-engine-server")
-    ap.add_argument("--ple", default="/home/zubenelakrab/models/qwen4/Qwen4-35B-A3B-engram-Q8_0.gguf_file")
-    ap.add_argument("--dflash2", default="/home/zubenelakrab/models/qwen4/Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf")
+    ap.add_argument("--prod-bin", default=os.path.expanduser("~/.local/bin/amd-engine-server-rx7900xt"))
+    ap.add_argument("--cand-bin", default=os.path.expanduser("~/Repositories/Lab/amd-xt-qwen4-lab/target-lab/release/amd-engine-server"))
+    ap.add_argument("--ple", default=os.path.expanduser("~/models/qwen4/Qwen4-35B-A3B-engram-Q8_0.gguf_file"))
+    ap.add_argument("--dflash2", default=os.path.expanduser("~/models/qwen4/Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf"))
     ap.add_argument("--tag", default="long_ctx_gate")
     ap.add_argument("--configs", default="prod,cand_hybrid")
-    ap.add_argument("--out-dir", default="/home/zubenelakrab/Repositories/Lab/amd-xt-qwen4-lab/bench/results")
+    ap.add_argument("--out-dir", default=os.path.expanduser("~/Repositories/Lab/amd-xt-qwen4-lab/bench/results"))
     args = ap.parse_args()
 
     doc32 = make_audit_doc(31000, seed_offset=0)

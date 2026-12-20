@@ -59,6 +59,7 @@ impl NanoPrefill<'_> {
                 probs_b: m.probs_b,
                 ids: b.ids,
                 wts: b.wts,
+                counts: b.counts,
                 stride_logits: NE,
             },
         );
@@ -72,17 +73,39 @@ impl NanoPrefill<'_> {
             );
         }
         r.barrier();
+        let nwg = slots_pad.div_ceil(256);
         r.dispatch(
-            &self.sort,
-            [1, 1, 1],
-            &MoeSortArgs {
+            &self.moe_hist,
+            [nwg, 1, 1],
+            &MoeHistArgs {
                 ids: b.ids,
-                pair_of_slot: b.pair_of_slot,
+                counts: b.counts,
+                slots: slots_pad,
+                pad: 0,
+            },
+        );
+        r.barrier();
+        r.dispatch(
+            &self.moe_prefix,
+            [1, 1, 1],
+            &MoePrefixArgs {
+                counts: b.counts,
                 slot_of_pair: b.slot_of_pair,
                 items: b.items,
-                slots: slots_pad,
                 max_pairs: pairs,
                 max_items: items,
+            },
+        );
+        r.barrier();
+        r.dispatch(
+            &self.moe_scatter,
+            [nwg, 1, 1],
+            &MoeScatterArgs {
+                ids: b.ids,
+                counts: b.counts,
+                pair_of_slot: b.pair_of_slot,
+                slot_of_pair: b.slot_of_pair,
+                slots: slots_pad,
                 pad: 0,
             },
         );

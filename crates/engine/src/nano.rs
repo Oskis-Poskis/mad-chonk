@@ -297,8 +297,8 @@ pub struct NanoKernels {
     pub q8_multi: Kernel,
     pub gdn_delta: Kernel,
     pub gdn_norm: Kernel,
-    pub gdn_out: Kernel,
     pub moe_route: Kernel,
+    pub hot_copy: Kernel,
     pub relu2: Kernel,
     pub moe_combine_rmsnorm: Kernel,
     pub moe_combine: Kernel,
@@ -329,8 +329,8 @@ impl NanoKernels {
             self.q8_multi,
             self.gdn_delta,
             self.gdn_norm,
-            self.gdn_out,
             self.moe_route,
+            self.hot_copy,
             self.relu2,
             self.moe_combine_rmsnorm,
             self.moe_combine,
@@ -386,8 +386,8 @@ impl NanoKernels {
             q8_multi: gpu.kernel("nano_q8_multi", kernels::NANO_Q8_MULTI, 32, &[])?,
             gdn_delta: gpu.kernel("nano_gdn_delta", kernels::NANO_GDN_DELTA, 32, &[])?,
             gdn_norm: gpu.kernel("nano_gdn_norm", kernels::NANO_GDN_NORM, 32, &[])?,
-            gdn_out: gpu.kernel("nano_gdn_out", kernels::NANO_GDN_OUT, 32, &[])?,
             moe_route: gpu.kernel("nano_moe_route", kernels::NANO_MOE_ROUTE, 32, &[])?,
+            hot_copy: gpu.kernel("nano_hot_copy", kernels::NANO_HOT_COPY, 32, &[])?,
             relu2: gpu.kernel("nano_relu2", kernels::NANO_RELU2, 32, &[])?,
             moe_combine_rmsnorm: gpu.kernel(
                 "nano_moe_combine_rmsnorm",
@@ -525,28 +525,23 @@ unsafe impl Args for GdnNormArgs {}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct GdnOutArgs {
-    w: u64,
-    o: u64,
-    wg: u64,
-    nw: u64,
-    y: u64,
-    row_bytes: u32,
-    rows: u32,
-    units: u32,
-    eps: f32,
-}
-unsafe impl Args for GdnOutArgs {}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
 struct MoeRouteArgs {
     logits: u64,
     probs_b: u64,
     ids: u64,
     wts: u64,
+    ids_bar: u64,
 }
 unsafe impl Args for MoeRouteArgs {}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct HotCopyArgs {
+    jobs: u64,
+    max_jobs: u32,
+    pad: u32,
+}
+unsafe impl Args for HotCopyArgs {}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -748,6 +743,158 @@ struct AttnCacheBuf {
     ikc: u64,
 }
 
+const HOT_COPY_GROUPS_X: u32 = 32;
+const HOT_STEP_JOBS: u32 = 16;
+const HOT_K: usize = 2;
+const HOT_MARGIN: u32 = 1;
+const HOT_STEP_BYTES: u64 = 16 << 20;
+
+struct HotTensor {
+    src: u64,
+    stride: u64,
+    dst: u64,
+    tab_off: usize,
+}
+
+struct HotLayer {
+    layer: usize,
+    tensors: Vec<HotTensor>,
+    counts: Vec<u32>,
+    slot_of: Vec<i32>,
+    slots: Vec<Option<u32>>,
+    expert_bytes: u64,
+}
+
+struct HotCache {
+    /// Kept alive for the lifetime of the table addresses.
+    tables: Buffer,
+    /// Per layer: (up table address, down table address), 0 when that tensor is not cached.
+    tabs: Vec<(u64, u64)>,
+    /// BAR job list for `nano_hot_copy` (count + u64[4] records).
+    jobs: Buffer,
+    layers: Vec<HotLayer>,
+    cursor: usize,
+}
+
+impl HotCache {
+    fn write_jobs(&mut self, jobs: &[(u64, u64, u64)]) {
+        assert!(jobs.len() <= HOT_STEP_JOBS as usize, "too many hot jobs {}", jobs.len());
+        let b = unsafe { self.jobs.bytes_mut() };
+        b[0..8].copy_from_slice(&(jobs.len() as u64).to_le_bytes());
+        for (j, &(src, dst, bytes)) in jobs.iter().enumerate() {
+            let o = (2 + 4 * j) * 8;
+            b[o..o + 8].copy_from_slice(&src.to_le_bytes());
+            b[o + 8..o + 16].copy_from_slice(&dst.to_le_bytes());
+            b[o + 16..o + 24].copy_from_slice(&bytes.to_le_bytes());
+            b[o + 24..o + 32].copy_from_slice(&0u64.to_le_bytes());
+        }
+    }
+
+    fn clear_jobs(&mut self) {
+        let b = unsafe { self.jobs.bytes_mut() };
+        b[0..8].copy_from_slice(&0u64.to_le_bytes());
+    }
+
+    fn invalidate(&mut self) {
+        for hl in &mut self.layers {
+            hl.counts.fill(0);
+            hl.slot_of.fill(-1);
+            hl.slots.fill(None);
+        }
+        let b = unsafe { self.tables.bytes_mut() };
+        for hl in &self.layers {
+            for t in &hl.tensors {
+                for e in 0..NE as usize {
+                    let a = t.src + e as u64 * t.stride;
+                    let off = t.tab_off + e * 8;
+                    b[off..off + 8].copy_from_slice(&a.to_le_bytes());
+                }
+            }
+        }
+        self.clear_jobs();
+    }
+
+    /// Read one step's routing ids and update the cache (tables + pending copy jobs).
+    fn observe(&mut self, ids_raw: &[u8]) {
+        let ids: Vec<u32> = ids_raw
+            .chunks_exact(4)
+            .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+            .collect();
+        for hl in &mut self.layers {
+            let o = hl.layer * NU as usize;
+            for n in 0..NU as usize {
+                let e = ids[o + n] as usize;
+                if e < NE as usize {
+                    hl.counts[e] += 1;
+                }
+            }
+        }
+        let mut jobs: Vec<(u64, u64, u64)> = Vec::new();
+        let mut used_bytes = 0u64;
+        let n_layers = self.layers.len();
+        let start = self.cursor % n_layers.max(1);
+        for step in 0..n_layers {
+            let idx = (start + step) % n_layers;
+            let hl = &mut self.layers[idx];
+            let mut cand: Vec<usize> = (0..NE as usize)
+                .filter(|&e| hl.slot_of[e] < 0 && hl.counts[e] > 0)
+                .collect();
+            cand.sort_by(|&a, &b| hl.counts[b].cmp(&hl.counts[a]).then(a.cmp(&b)));
+            cand.truncate(HOT_K);
+            let mut applied = 0usize;
+            for e in cand {
+                if applied >= HOT_K {
+                    break;
+                }
+                let (slot, victim) = if let Some(s) = hl.slots.iter().position(|v| v.is_none()) {
+                    (s, None)
+                } else {
+                    let victim = hl
+                        .slots
+                        .iter()
+                        .filter_map(|v| *v)
+                        .min_by(|&a, &b| hl.counts[a as usize].cmp(&hl.counts[b as usize]).then(a.cmp(&b)))
+                        .unwrap();
+                    if hl.counts[e] <= hl.counts[victim as usize] + HOT_MARGIN {
+                        continue;
+                    }
+                    (hl.slot_of[victim as usize] as usize, Some(victim))
+                };
+                let n_tensors = hl.tensors.len();
+                if jobs.len() + n_tensors > HOT_STEP_JOBS as usize
+                    || used_bytes + hl.expert_bytes > HOT_STEP_BYTES
+                {
+                    break;
+                }
+                if let Some(v) = victim {
+                    hl.slots[slot] = None;
+                    hl.slot_of[v as usize] = -1;
+                }
+                hl.slots[slot] = Some(e as u32);
+                hl.slot_of[e] = slot as i32;
+                let tb = unsafe { self.tables.bytes_mut() };
+                for t in &hl.tensors {
+                    if let Some(v) = victim {
+                        let a = t.src + v as u64 * t.stride;
+                        let off = t.tab_off + v as usize * 8;
+                        tb[off..off + 8].copy_from_slice(&a.to_le_bytes());
+                    }
+                    let dst = t.dst + slot as u64 * t.stride;
+                    let off = t.tab_off + e * 8;
+                    tb[off..off + 8].copy_from_slice(&dst.to_le_bytes());
+                    jobs.push((t.src + e as u64 * t.stride, dst, t.stride));
+                }
+                used_bytes += hl.expert_bytes;
+                applied += 1;
+            }
+        }
+        if n_layers > 0 {
+            self.cursor = (start + 1) % n_layers;
+        }
+        self.write_jobs(&jobs);
+    }
+}
+
 pub struct NanoDecoder<'g> {
     gpu: &'g Gpu,
     w: NanoWeightsW,
@@ -783,6 +930,8 @@ pub struct NanoDecoder<'g> {
     /// Number of 64-token sparse-attention chunks for the recorded command (≤ [`N_ATTN_CHUNKS`]);
     /// also the partial stride used by `attn_sparse` and `attn_combine`.
     step_sparse_chunks: u32,
+    hot_ids: Buffer,
+    hot: Option<HotCache>,
 }
 
 fn f32_buf(a: &mut Arena, n: u32) -> Result<u64> {
@@ -889,7 +1038,7 @@ fn scratch_bytes(cfg: &model::nano::NanoConfig, ctx: u32) -> u64 {
 /// Bytes of the GDN state arena: per GDN layer the delta state and its conv ring.
 fn state_bytes(cfg: &model::nano::NanoConfig) -> u64 {
     let n_gdn = cfg.attn.iter().filter(|&&a| !a).count() as u64;
-    ((GDN_H as u64 * GDN_D as u64 * GDN_D as u64 * 4 + 4 * GDN_CH as u64 * 4) * n_gdn)
+    ((GDN_H as u64 * GDN_V as u64 * GDN_D as u64 * 4 + 4 * GDN_CH as u64 * 4) * n_gdn)
         .next_multiple_of(256)
 }
 
@@ -1043,17 +1192,17 @@ impl<'g> NanoDecoder<'g> {
         let mut gdn_state: Vec<Option<GdnStateBuf>> = vec![None; cfg.n_layer];
         {
             let mut st = Staging::new(gpu, 64 << 20)?;
-            let zero = vec![
+            let layer_zero = vec![
                 0u8;
-                (GDN_H as u64 * GDN_D as u64 * GDN_D as u64 * 4 + 4 * GDN_CH as u64 * 4)
-                    as usize
+                (GDN_H as u64 * GDN_V as u64 * GDN_D as u64 * 4 + 4 * GDN_CH as u64 * 4) as usize
             ];
+            let zero = layer_zero;
             let result = (|| {
                 for il in 0..cfg.n_layer {
                     if cfg.attn[il] {
                         continue;
                     }
-                    let s = states.alloc(GDN_H as u64 * GDN_D as u64 * GDN_D as u64 * 4)?;
+                    let s = states.alloc(GDN_H as u64 * GDN_V as u64 * GDN_D as u64 * 4)?;
                     let ring = states.alloc(4 * GDN_CH as u64 * 4)?;
                     st.upload(gpu, &states.buffer, s.offset, &zero)?;
                     gdn_state[il] = Some(GdnStateBuf {
@@ -1088,6 +1237,21 @@ impl<'g> NanoDecoder<'g> {
 
         let logits_buf = gpu.buffer(Heap::Bar, NANO_VOCAB as u64 * 4)?;
         let step = gpu.buffer(Heap::Bar, STEP_BYTES)?;
+        let has_host = (0..cfg.n_layer).any(|il| {
+            cfg.moe[il]
+                && ["up", "down"].iter().any(|which| {
+                    let name = format!("blk.{il}.ffn_{which}_exps.weight");
+                    w.get(&name).is_some_and(|t| t.heap == Heap::Host)
+                })
+        });
+        let pre = if has_host {
+            let chunk = prefill::fit_chunk(gpu, ctx)?;
+            Some(Box::new(prefill::NanoPrefill::new(gpu, ctx, chunk)?))
+        } else {
+            None
+        };
+        let hot_ids = gpu.buffer(Heap::Bar, N_LAYER as u64 * NU as u64 * 4)?;
+        let hot = Self::build_hot_cache(gpu, w, cfg, pre.as_deref())?;
         let mut dec = NanoDecoder {
             gpu,
             w: weights,
@@ -1112,12 +1276,138 @@ impl<'g> NanoDecoder<'g> {
             step,
             cmd: None,
             timed,
-            pre: None,
+            pre,
             step_score_groups: ctx.div_ceil(256).max(1) * 32,
             step_sparse_chunks: N_ATTN_CHUNKS,
+            hot_ids,
+            hot,
         };
         dec.rerecord()?;
         Ok(dec)
+    }
+
+    fn build_hot_cache(
+        gpu: &Gpu,
+        dw: &DeviceWeights,
+        cfg: &model::nano::NanoConfig,
+        pre: Option<&prefill::NanoPrefill>,
+    ) -> Result<Option<HotCache>> {
+        struct TS {
+            src: u64,
+            stride: u64,
+            up: bool,
+        }
+        struct LS {
+            layer: usize,
+            tensors: Vec<TS>,
+        }
+        let mut specs: Vec<LS> = Vec::new();
+        for il in 0..cfg.n_layer {
+            if !cfg.moe[il] {
+                continue;
+            }
+            let mut tensors = Vec::new();
+            for up in [true, false] {
+                let name = format!("blk.{il}.ffn_{}_exps.weight", if up { "up" } else { "down" });
+                let Some(t) = dw.get(&name) else { continue };
+                if t.heap != Heap::Host {
+                    continue;
+                }
+                let stride = t.bytes / NE as u64;
+                assert_eq!(stride * NE as u64, t.bytes, "expert stride {name}");
+                assert_eq!(stride % 256, 0, "expert stride alignment {name}: {stride}");
+                tensors.push(TS { src: t.addr, stride, up });
+            }
+            if !tensors.is_empty() {
+                specs.push(LS { layer: il, tensors });
+            }
+        }
+        if specs.is_empty() {
+            return Ok(None);
+        }
+        let total_stride: u64 = specs
+            .iter()
+            .flat_map(|l| l.tensors.iter())
+            .map(|t| t.stride)
+            .sum();
+        let n_tensors: usize = specs.iter().map(|l| l.tensors.len()).sum();
+        let Some(p) = pre else {
+            return Ok(None);
+        };
+        let (pool_addr, pool_size) = (p.arena_buf().addr, p.arena_size());
+        let cap = ((pool_size / total_stride) as usize).min(NE as usize);
+        if cap == 0 {
+            eprintln!("hot cache disabled: pool {pool_size} B < expert group {total_stride} B");
+            return Ok(None);
+        }
+        let mut tables = gpu.buffer(Heap::Bar, n_tensors as u64 * NE as u64 * 8)?;
+        let mut tab_bytes = vec![0u8; n_tensors * NE as usize * 8];
+        let mut tabs = vec![(0u64, 0u64); N_LAYER as usize];
+        let mut layers: Vec<HotLayer> = Vec::new();
+        let mut tab_idx = 0usize;
+        let mut pool_off = 0u64;
+        for ls in &specs {
+            let mut tensors = Vec::new();
+            let mut expert_bytes = 0u64;
+            for t in &ls.tensors {
+                let tab_off = tab_idx * NE as usize * 8;
+                for e in 0..NE as usize {
+                    let a = t.src + e as u64 * t.stride;
+                    let off = tab_off + e * 8;
+                    tab_bytes[off..off + 8].copy_from_slice(&a.to_le_bytes());
+                }
+                let dst = pool_addr + pool_off;
+                pool_off += cap as u64 * t.stride;
+                let tab_addr = tables.addr + tab_off as u64;
+                if t.up { tabs[ls.layer].0 = tab_addr; } else { tabs[ls.layer].1 = tab_addr; }
+                tensors.push(HotTensor { src: t.src, stride: t.stride, dst, tab_off });
+                expert_bytes += t.stride;
+                tab_idx += 1;
+            }
+            layers.push(HotLayer {
+                layer: ls.layer,
+                tensors,
+                counts: vec![0u32; NE as usize],
+                slot_of: vec![-1i32; NE as usize],
+                slots: vec![None; cap],
+                expert_bytes,
+            });
+        }
+        assert!(pool_off <= pool_size, "hot cache {pool_off} B > pool {pool_size} B");
+        {
+            let b = unsafe { tables.bytes_mut() };
+            b[..tab_bytes.len()].copy_from_slice(&tab_bytes);
+        }
+        let jobs = gpu.buffer(Heap::Bar, ((2 + 4 * HOT_STEP_JOBS) * 8) as u64)?;
+        let mut hot = HotCache {
+            tables,
+            tabs,
+            jobs,
+            layers,
+            cursor: 0,
+        };
+        hot.clear_jobs();
+        eprintln!(
+            "hot cache: {} layers, {} tensors, {cap} slots/layer, {:.1} MiB",
+            hot.layers.len(),
+            n_tensors,
+            (pool_off as f64) / 1048576.0
+        );
+        Ok(Some(hot))
+    }
+
+    fn hot_invalidate(&mut self) {
+        if let Some(h) = self.hot.as_mut() {
+            h.invalidate();
+        }
+    }
+
+    fn hot_observe(&mut self) {
+        if self.hot.is_none() {
+            return;
+        }
+        let raw = unsafe { self.hot_ids.bytes_mut() }.to_vec();
+        self.hot.as_mut().unwrap().observe(&raw);
     }
 
     pub fn ctx(&self) -> u32 {
@@ -1263,7 +1553,7 @@ impl<'g> NanoDecoder<'g> {
         );
     }
 
-    fn moe_route(&self, r: &mut Recorder<'_>, m: NanoMoeW, ms: MoeScratch) {
+    fn moe_route(&self, r: &mut Recorder<'_>, m: NanoMoeW, ms: MoeScratch, il: usize) {
         r.dispatch(
             &self.k.moe_route,
             [1, 1, 1],
@@ -1272,6 +1562,7 @@ impl<'g> NanoDecoder<'g> {
                 probs_b: m.probs_b,
                 ids: ms.ids,
                 wts: ms.wts,
+                ids_bar: self.hot_ids.addr + il as u64 * NU as u64 * 4,
             },
         );
     }
@@ -1311,6 +1602,7 @@ impl<'g> NanoDecoder<'g> {
                     x_col: 0,
                     y_col: 0,
                     lut: 0,
+                    addr_tab: 0,
                 },
             );
         } else {
@@ -1319,6 +1611,18 @@ impl<'g> NanoDecoder<'g> {
     }
 
     fn record_step(&self, r: &mut Recorder<'_>) {
+        if let Some(hot) = &self.hot {
+            r.dispatch(
+                &self.k.hot_copy,
+                [HOT_COPY_GROUPS_X, HOT_STEP_JOBS, 1],
+                &HotCopyArgs {
+                    jobs: hot.jobs.addr,
+                    max_jobs: HOT_STEP_JOBS,
+                    pad: 0,
+                },
+            );
+            r.barrier();
+        }
         // embed: e (step buffer) -> res[3][3072]
         r.dispatch(
             &self.k.embed,
@@ -1401,12 +1705,12 @@ impl<'g> NanoDecoder<'g> {
                         },
                     );
                     if let (Some(NanoFfnW::Moe(m)), Some(ms)) = (lw.ffn, ls.moe) {
-                        self.moe_route(r, m, ms);
+                        self.moe_route(r, m, ms, il);
                     }
                     r.barrier();
                     r.dispatch(
                         &self.k.gdn_delta,
-                        [32, GDN_H, 1],
+                        [16, GDN_H, 1],
                         &GdnDeltaArgs {
                             s: st.s,
                             qn: gs.qn,
@@ -1429,46 +1733,27 @@ impl<'g> NanoDecoder<'g> {
                         gs.wg,
                     );
                     r.barrier();
-                    if g.out.ty == GgmlType::Q6_K {
-                        let k = (GDN_H * GDN_V) as u64;
-                        r.dispatch(
-                            &self.k.gdn_out,
-                            [E.div_ceil(8), 1, 1],
-                            &GdnOutArgs {
-                                w: g.out.addr,
-                                o: gs.o,
-                                wg: gs.wg,
-                                nw: g.norm,
-                                y: self.mo,
-                                row_bytes: g.out.ty.row_bytes(k) as u32,
-                                rows: E,
-                                units: (k / crate::matvec::unit_weights(g.out.ty)) as u32,
-                                eps: self.eps,
-                            },
-                        );
-                    } else {
-                        r.dispatch(
-                            &self.k.gdn_norm,
-                            [GDN_H, 1, 1],
-                            &GdnNormArgs {
-                                o: gs.o,
-                                wg: gs.wg,
-                                nw: g.norm,
-                                y: gs.y,
-                                eps: self.eps,
-                            },
-                        );
-                        r.barrier();
-                        self.k.mv.record(
-                            r,
-                            g.out.ty,
-                            g.out.addr,
-                            (GDN_H * GDN_V) as u64,
-                            E,
-                            gs.y,
-                            self.mo,
-                        );
-                    }
+                    r.dispatch(
+                        &self.k.gdn_norm,
+                        [GDN_H, 1, 1],
+                        &GdnNormArgs {
+                            o: gs.o,
+                            wg: gs.wg,
+                            nw: g.norm,
+                            y: gs.y,
+                            eps: self.eps,
+                        },
+                    );
+                    r.barrier();
+                    self.k.mv.record(
+                        r,
+                        g.out.ty,
+                        g.out.addr,
+                        (GDN_H * GDN_V) as u64,
+                        E,
+                        gs.y,
+                        self.mo,
+                    );
                 }
                 NanoMixerW::Attn(a) => {
                     let as_ = ls.attn.unwrap();
@@ -1535,7 +1820,7 @@ impl<'g> NanoDecoder<'g> {
                     }
                     r.barrier();
                     if let (Some(NanoFfnW::Moe(m)), Some(ms)) = (lw.ffn, ls.moe) {
-                        self.moe_route(r, m, ms);
+                        self.moe_route(r, m, ms, il);
                     }
                     r.dispatch(
                         &self.k.attn_prep,
@@ -1653,6 +1938,7 @@ impl<'g> NanoDecoder<'g> {
                 match ffn {
                     NanoFfnW::Moe(m) => {
                         let ms = ls.moe.unwrap();
+                        let (up_tab, dn_tab) = self.hot.as_ref().map_or((0, 0), |h| h.tabs[il as usize]);
                         let up_b = Batch {
                             slots: NU,
                             expert_cols: 1,
@@ -1664,6 +1950,8 @@ impl<'g> NanoDecoder<'g> {
                             cols: 1,
                             x_col: 0,
                             y_col: 0,
+
+                            addr_tab: up_tab,
                         };
                         self.k.mv.record_batch(
                             r, m.up.ty, m.up.addr, LAT as u64, SHFF, ms.latent, ms.h, &up_b,
@@ -1680,6 +1968,8 @@ impl<'g> NanoDecoder<'g> {
                             cols: 1,
                             x_col: 0,
                             y_col: 0,
+
+                            addr_tab: dn_tab,
                         };
                         self.k.mv.record_batch(
                             r,
@@ -1821,6 +2111,11 @@ impl<'g> NanoDecoder<'g> {
         }
         g.free(self.logits_buf);
         g.free(self.step);
+        g.free(self.hot_ids);
+        if let Some(h) = self.hot.take() {
+            g.free(h.tables);
+            g.free(h.jobs);
+        }
     }
 
     /// The prefill chunk size in tokens (multiple of 64, at most [`PF_CHUNK`]): the largest that
@@ -1858,6 +2153,7 @@ impl<'g> NanoDecoder<'g> {
             "prefill beyond ctx {}",
             self.ctx
         );
+        self.hot_invalidate();
         let chunk = self.ensure_prefill()? as usize;
         let Self {
             w,
@@ -1922,6 +2218,7 @@ impl<'g> NanoDecoder<'g> {
         let t = self.gpu.run(self.cmd.as_ref().unwrap())?;
         let o = STEP_OUT as usize;
         let out = SampleOut::from_bytes(&b[o..o + SampleOut::BYTES as usize]);
+        self.hot_observe();
         Ok((out, t))
     }
 }
