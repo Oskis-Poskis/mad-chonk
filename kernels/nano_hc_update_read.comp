@@ -1,0 +1,93 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Nano hyper-connection residual update fused with the following read, one token:
+//   u[i] = ADD ? sh[i] + lu[i] : mo[i]
+//   res'[s][i] = sum_r mix[r][s] * res[r][i] + write[s] * u[i]
+//   out0[i] = rmsnorm(sum_s read0[s] * res'[s][i], gamma0[i])
+//   out1[i] = rmsnorm(sum_s read1[s] * res'[s][i], gamma1[i])   (TWO != 0)
+// One workgroup of 768 threads, one vec4 of the 3072 elements per thread. The arithmetic order
+// matches nano_hc_write / nano_add_hc_write followed by nano_hc_read / nano_hc_read2.
+#include "common.glsl"
+layout(constant_id = 0) const uint MIX_F32 = 0u; // 1: mix weights are f32, else f16
+layout(constant_id = 1) const uint ADD = 0u;     // 1: update is sh + lu, else mo
+layout(constant_id = 2) const uint TWO = 0u;     // 1: produce a second norm out1
+layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer XV4 { vec4 v[]; };
+layout(local_size_x = 768) in;
+layout(push_constant, scalar) uniform P {
+    F32Buf res;     // f32[3 * 3072] residual streams (in place)
+    uint64_t mix;   // f16 or f32 [3 * 3] mix[r + 3 * s]
+    F32Buf write;   // f32[3] write weights
+    F32Buf upd0;    // f32[3072] mixer output or shared-expert output
+    F32Buf upd1;    // f32[3072] latent-up output (ADD only)
+    F32Buf read0;   // f32[3] stream weights
+    F32Buf gamma0;  // f32[3072] norm weights
+    F32Buf out0;    // f32[3072]
+    F32Buf read1;   // f32[3] stream weights (TWO only)
+    F32Buf gamma1;  // f32[3072] norm weights (TWO only)
+    F32Buf out1;    // f32[3072] (TWO only)
+    float eps;
+} p;
+shared float red0[32];
+shared float red1[32];
+vec4 nrm(vec4 x, vec4 g) {
+    float ss = x.x * x.x + x.y * x.y + x.z * x.z + x.w * x.w;
+    float gs = subgroupAdd(ss);
+    return vec4(gs);
+}
+void main() {
+    uint i = gl_LocalInvocationIndex;
+    uint64_t ra = uint64_t(p.res);
+    vec4 r0 = XV4(ra).v[i];
+    vec4 r1 = XV4(ra + 12288u).v[i];
+    vec4 r2 = XV4(ra + 24576u).v[i];
+    vec4 u;
+    if (ADD != 0u) {
+        u = XV4(uint64_t(p.upd0)).v[i] + XV4(uint64_t(p.upd1)).v[i];
+    } else {
+        u = XV4(uint64_t(p.upd0)).v[i];
+    }
+    vec4 n0, n1, n2;
+    if (MIX_F32 != 0u) {
+        F32Buf mf = F32Buf(p.mix);
+        float w = p.write.v[0];
+        n0 = w * u + mf.v[0] * r0 + mf.v[3] * r1 + mf.v[6] * r2;
+        w = p.write.v[1];
+        n1 = w * u + mf.v[1] * r0 + mf.v[4] * r1 + mf.v[7] * r2;
+        w = p.write.v[2];
+        n2 = w * u + mf.v[2] * r0 + mf.v[5] * r1 + mf.v[8] * r2;
+    } else {
+        F16Buf mh = F16Buf(p.mix);
+        float w = p.write.v[0];
+        n0 = w * u + float(mh.v[0]) * r0 + float(mh.v[3]) * r1 + float(mh.v[6]) * r2;
+        w = p.write.v[1];
+        n1 = w * u + float(mh.v[1]) * r0 + float(mh.v[4]) * r1 + float(mh.v[7]) * r2;
+        w = p.write.v[2];
+        n2 = w * u + float(mh.v[2]) * r0 + float(mh.v[5]) * r1 + float(mh.v[8]) * r2;
+    }
+    XV4(ra).v[i] = n0;
+    XV4(ra + 12288u).v[i] = n1;
+    XV4(ra + 24576u).v[i] = n2;
+
+    float a0 = p.read0.v[0], a1 = p.read0.v[1], a2 = p.read0.v[2];
+    vec4 x = a0 * n0 + a1 * n1 + a2 * n2;
+    float gx = subgroupAdd(x.x * x.x + x.y * x.y + x.z * x.z + x.w * x.w);
+    if (subgroupElect()) red0[gl_SubgroupID] = gx;
+    vec4 y;
+    if (TWO != 0u) {
+        float b0 = p.read1.v[0], b1 = p.read1.v[1], b2 = p.read1.v[2];
+        y = b0 * n0 + b1 * n1 + b2 * n2;
+        float gy = subgroupAdd(y.x * y.x + y.y * y.y + y.z * y.z + y.w * y.w);
+        if (subgroupElect()) red1[gl_SubgroupID] = gy;
+    }
+    barrier();
+    float s0 = 0.0;
+    for (uint n = 0u; n < 24u; n++) s0 += red0[n];
+    float inv0 = 1.0 / sqrt(s0 / 3072.0 + p.eps);
+    XV4(uint64_t(p.out0)).v[i] = x * inv0 * XV4(uint64_t(p.gamma0)).v[i];
+    if (TWO != 0u) {
+        float s1 = 0.0;
+        for (uint n = 0u; n < 24u; n++) s1 += red1[n];
+        float inv1 = 1.0 / sqrt(s1 / 3072.0 + p.eps);
+        XV4(uint64_t(p.out1)).v[i] = y * inv1 * XV4(uint64_t(p.gamma1)).v[i];
+    }
+}

@@ -291,14 +291,13 @@ pub struct NanoKernels {
     pub embed: Kernel,
     pub hc_read: Kernel,
     pub hc_read2: Kernel,
-    pub hc_write: Kernel,
-    pub hc_write_f32: Kernel,
-    pub hc_add_write: Kernel,
-    pub hc_add_write_f32: Kernel,
+    /// `nano_hc_update_read` variants: index `mix_f32 * 4 + add * 2 + two`.
+    pub hc_update_read: Vec<Kernel>,
     pub gdn_conv_prep: Kernel,
     pub q8_multi: Kernel,
     pub gdn_delta: Kernel,
     pub gdn_norm: Kernel,
+    pub gdn_out: Kernel,
     pub moe_route: Kernel,
     pub relu2: Kernel,
     pub moe_combine_rmsnorm: Kernel,
@@ -326,14 +325,11 @@ impl NanoKernels {
             self.embed,
             self.hc_read,
             self.hc_read2,
-            self.hc_write,
-            self.hc_write_f32,
-            self.hc_add_write,
-            self.hc_add_write_f32,
             self.gdn_conv_prep,
             self.q8_multi,
             self.gdn_delta,
             self.gdn_norm,
+            self.gdn_out,
             self.moe_route,
             self.relu2,
             self.moe_combine_rmsnorm,
@@ -352,25 +348,35 @@ impl NanoKernels {
         ] {
             gpu.destroy_kernel(k);
         }
+        for k in self.hc_update_read {
+            gpu.destroy_kernel(k);
+        }
     }
 
     pub fn new(gpu: &Gpu) -> Result<NanoKernels> {
+        let mut mv = MatVec::new(gpu)?;
+        // The shared expert down projection (Q5_K, K = 4096, 3072 rows) measured faster on the
+        // rows-walking kernel for Nano; keep the env var as an override (`=0` falls back).
+        if std::env::var_os("AMD_ENGINE_MVD_Q5_K_4096").is_none() {
+            mv.shapes.mvd_q5_k_4096 = true;
+        }
         Ok(NanoKernels {
-            mv: MatVec::new(gpu)?,
+            mv,
             smp: Sampler::new(gpu)?,
             gather: gpu.kernel("gather_rows", kernels::GATHER_ROWS, 32, &[])?,
             embed: gpu.kernel("nano_embed", kernels::NANO_EMBED, 32, &[])?,
             hc_read: gpu.kernel("nano_hc_read", kernels::NANO_HC_READ, 32, &[])?,
             hc_read2: gpu.kernel("nano_hc_read2", kernels::NANO_HC_READ2, 32, &[])?,
-            hc_write: gpu.kernel("nano_hc_write", kernels::NANO_HC_WRITE, 32, &[])?,
-            hc_write_f32: gpu.kernel("nano_hc_write", kernels::NANO_HC_WRITE, 32, &[1])?,
-            hc_add_write: gpu.kernel("nano_add_hc_write", kernels::NANO_ADD_HC_WRITE, 32, &[])?,
-            hc_add_write_f32: gpu.kernel(
-                "nano_add_hc_write",
-                kernels::NANO_ADD_HC_WRITE,
-                32,
-                &[1],
-            )?,
+            hc_update_read: (0..8)
+                .map(|v: u32| {
+                    gpu.kernel(
+                        "nano_hc_update_read",
+                        kernels::NANO_HC_UPDATE_READ,
+                        32,
+                        &[v >> 2, (v >> 1) & 1, v & 1],
+                    )
+                })
+                .collect::<Result<Vec<_>>>()?,
             gdn_conv_prep: gpu.kernel(
                 "nano_gdn_conv_prep",
                 kernels::NANO_GDN_CONV_PREP,
@@ -380,6 +386,7 @@ impl NanoKernels {
             q8_multi: gpu.kernel("nano_q8_multi", kernels::NANO_Q8_MULTI, 32, &[])?,
             gdn_delta: gpu.kernel("nano_gdn_delta", kernels::NANO_GDN_DELTA, 32, &[])?,
             gdn_norm: gpu.kernel("nano_gdn_norm", kernels::NANO_GDN_NORM, 32, &[])?,
+            gdn_out: gpu.kernel("nano_gdn_out", kernels::NANO_GDN_OUT, 32, &[])?,
             moe_route: gpu.kernel("nano_moe_route", kernels::NANO_MOE_ROUTE, 32, &[])?,
             relu2: gpu.kernel("nano_relu2", kernels::NANO_RELU2, 32, &[])?,
             moe_combine_rmsnorm: gpu.kernel(
@@ -446,24 +453,21 @@ unsafe impl Args for HcRead2Args {}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct HcWriteArgs {
+struct HcUpdateReadArgs {
     res: u64,
     mix: u64,
     write: u64,
-    update: u64,
+    upd0: u64,
+    upd1: u64,
+    read0: u64,
+    gamma0: u64,
+    out0: u64,
+    read1: u64,
+    gamma1: u64,
+    out1: u64,
+    eps: f32,
 }
-unsafe impl Args for HcWriteArgs {}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct HcAddWriteArgs {
-    res: u64,
-    mix: u64,
-    write: u64,
-    sh: u64,
-    lu: u64,
-}
-unsafe impl Args for HcAddWriteArgs {}
+unsafe impl Args for HcUpdateReadArgs {}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -518,6 +522,21 @@ struct GdnNormArgs {
     eps: f32,
 }
 unsafe impl Args for GdnNormArgs {}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct GdnOutArgs {
+    w: u64,
+    o: u64,
+    wg: u64,
+    nw: u64,
+    y: u64,
+    row_bytes: u32,
+    rows: u32,
+    units: u32,
+    eps: f32,
+}
+unsafe impl Args for GdnOutArgs {}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -1146,23 +1165,33 @@ impl<'g> NanoDecoder<'g> {
         );
     }
 
+    /// Residual update (`hc`: mixer or FFN mix/write) fused with the following HC read (one norm
+    /// or, with `second`, two). `add` reads `upd0 + upd1` (shared expert + latent up), else `upd0`.
     #[allow(clippy::too_many_arguments)]
-    fn hc_read2(
+    fn hc_update_read(
         &self,
         r: &mut Recorder<'_>,
-        res: u64,
+        hc: NanoHcW,
+        add: bool,
+        upd0: u64,
+        upd1: u64,
         read0: u64,
         gamma0: u64,
         out0: u64,
-        read1: u64,
-        gamma1: u64,
-        out1: u64,
+        second: Option<(u64, u64, u64)>,
     ) {
+        let two = second.is_some();
+        let (read1, gamma1, out1) = second.unwrap_or((0, 0, 0));
+        let idx = ((hc.mix_f32 as usize) << 2) | ((add as usize) << 1) | (two as usize);
         r.dispatch(
-            &self.k.hc_read2,
+            &self.k.hc_update_read[idx],
             [1, 1, 1],
-            &HcRead2Args {
-                res,
+            &HcUpdateReadArgs {
+                res: self.res,
+                mix: hc.mix,
+                write: hc.write,
+                upd0,
+                upd1,
                 read0,
                 gamma0,
                 out0,
@@ -1174,41 +1203,43 @@ impl<'g> NanoDecoder<'g> {
         );
     }
 
-    fn hc_write_add(&self, r: &mut Recorder<'_>, hc: NanoHcW, sh: u64, lu: u64) {
-        let kernel = if hc.mix_f32 {
-            &self.k.hc_add_write_f32
+    fn gdn_beta_alpha(&self, r: &mut Recorder<'_>, g: NanoGdnW, gs: GdnScratch) {
+        if g.beta.ty == GgmlType::Q8_0 && g.alpha.ty == GgmlType::Q8_0 {
+            r.dispatch(
+                &self.k.q8_multi,
+                [48, 1, 1],
+                &Q8MultiArgs {
+                    x: self.cur,
+                    w0: g.beta.addr,
+                    w1: g.alpha.addr,
+                    w2: 0,
+                    y0: gs.beta,
+                    y1: gs.alpha,
+                    y2: 0,
+                    b1: GDN_R * GDN_H,
+                    b2: GDN_R * GDN_H + GDN_H,
+                },
+            );
         } else {
-            &self.k.hc_add_write
-        };
-        r.dispatch(
-            kernel,
-            [HC, E / 256, 1],
-            &HcAddWriteArgs {
-                res: self.res,
-                mix: hc.mix,
-                write: hc.write,
-                sh,
-                lu,
-            },
-        );
-    }
-
-    fn hc_write(&self, r: &mut Recorder<'_>, hc: NanoHcW, update: u64) {
-        let kernel = if hc.mix_f32 {
-            &self.k.hc_write_f32
-        } else {
-            &self.k.hc_write
-        };
-        r.dispatch(
-            kernel,
-            [HC, E / 256, 1],
-            &HcWriteArgs {
-                res: self.res,
-                mix: hc.mix,
-                write: hc.write,
-                update,
-            },
-        );
+            self.k.mv.record(
+                r,
+                g.beta.ty,
+                g.beta.addr,
+                E as u64,
+                GDN_R * GDN_H,
+                self.cur,
+                gs.beta,
+            );
+            self.k.mv.record(
+                r,
+                g.alpha.ty,
+                g.alpha.addr,
+                E as u64,
+                GDN_H,
+                self.cur,
+                gs.alpha,
+            );
+        }
     }
 
     fn moe_pre_route(&self, r: &mut Recorder<'_>, m: NanoMoeW, ms: MoeScratch) {
@@ -1299,25 +1330,32 @@ impl<'g> NanoDecoder<'g> {
         );
         r.barrier();
         let step = self.step.addr;
-        for il in 0..N_LAYER {
-            let lw = self.w.layers[il];
-            let ls = self.layer_scratch[il];
-            // attention sublayer
+        // Layer 0's input read; every later layer's read is fused into the previous residual update.
+        {
+            let lw = self.w.layers[0];
             if let Some(moe_read) = lw.hc_moe_read {
-                self.hc_read2(
-                    r,
-                    self.res,
-                    lw.hc_attn.read,
-                    lw.attn_norm,
-                    self.cur,
-                    moe_read,
-                    lw.ffn_pre_exp_norm.unwrap(),
-                    self.shortcut,
+                r.dispatch(
+                    &self.k.hc_read2,
+                    [1, 1, 1],
+                    &HcRead2Args {
+                        res: self.res,
+                        read0: lw.hc_attn.read,
+                        gamma0: lw.attn_norm,
+                        out0: self.cur,
+                        read1: moe_read,
+                        gamma1: lw.ffn_pre_exp_norm.unwrap(),
+                        out1: self.shortcut,
+                        eps: self.eps,
+                    },
                 );
             } else {
                 self.hc_read(r, self.res, lw.hc_attn.read, lw.attn_norm, self.cur);
             }
-            r.barrier();
+        }
+        r.barrier();
+        for il in 0..N_LAYER {
+            let lw = self.w.layers[il];
+            let ls = self.layer_scratch[il];
             match lw.mixer {
                 NanoMixerW::Gdn(g) => {
                     let gs = ls.gdn.unwrap();
@@ -1347,6 +1385,7 @@ impl<'g> NanoDecoder<'g> {
                     if let (Some(NanoFfnW::Moe(m)), Some(ms)) = (lw.ffn, ls.moe) {
                         self.moe_pre_route(r, m, ms);
                     }
+                    self.gdn_beta_alpha(r, g, gs);
                     r.barrier();
                     r.dispatch(
                         &self.k.gdn_conv_prep,
@@ -1361,42 +1400,6 @@ impl<'g> NanoDecoder<'g> {
                             vn: gs.vn,
                         },
                     );
-                    if g.beta.ty == GgmlType::Q8_0 && g.alpha.ty == GgmlType::Q8_0 {
-                        r.dispatch(
-                            &self.k.q8_multi,
-                            [48, 1, 1],
-                            &Q8MultiArgs {
-                                x: self.cur,
-                                w0: g.beta.addr,
-                                w1: g.alpha.addr,
-                                w2: 0,
-                                y0: gs.beta,
-                                y1: gs.alpha,
-                                y2: 0,
-                                b1: GDN_R * GDN_H,
-                                b2: GDN_R * GDN_H + GDN_H,
-                            },
-                        );
-                    } else {
-                        self.k.mv.record(
-                            r,
-                            g.beta.ty,
-                            g.beta.addr,
-                            E as u64,
-                            GDN_R * GDN_H,
-                            self.cur,
-                            gs.beta,
-                        );
-                        self.k.mv.record(
-                            r,
-                            g.alpha.ty,
-                            g.alpha.addr,
-                            E as u64,
-                            GDN_H,
-                            self.cur,
-                            gs.alpha,
-                        );
-                    }
                     if let (Some(NanoFfnW::Moe(m)), Some(ms)) = (lw.ffn, ls.moe) {
                         self.moe_route(r, m, ms);
                     }
@@ -1426,27 +1429,46 @@ impl<'g> NanoDecoder<'g> {
                         gs.wg,
                     );
                     r.barrier();
-                    r.dispatch(
-                        &self.k.gdn_norm,
-                        [GDN_H, 1, 1],
-                        &GdnNormArgs {
-                            o: gs.o,
-                            wg: gs.wg,
-                            nw: g.norm,
-                            y: gs.y,
-                            eps: self.eps,
-                        },
-                    );
-                    r.barrier();
-                    self.k.mv.record(
-                        r,
-                        g.out.ty,
-                        g.out.addr,
-                        (GDN_H * GDN_V) as u64,
-                        E,
-                        gs.y,
-                        self.mo,
-                    );
+                    if g.out.ty == GgmlType::Q6_K {
+                        let k = (GDN_H * GDN_V) as u64;
+                        r.dispatch(
+                            &self.k.gdn_out,
+                            [E.div_ceil(8), 1, 1],
+                            &GdnOutArgs {
+                                w: g.out.addr,
+                                o: gs.o,
+                                wg: gs.wg,
+                                nw: g.norm,
+                                y: self.mo,
+                                row_bytes: g.out.ty.row_bytes(k) as u32,
+                                rows: E,
+                                units: (k / crate::matvec::unit_weights(g.out.ty)) as u32,
+                                eps: self.eps,
+                            },
+                        );
+                    } else {
+                        r.dispatch(
+                            &self.k.gdn_norm,
+                            [GDN_H, 1, 1],
+                            &GdnNormArgs {
+                                o: gs.o,
+                                wg: gs.wg,
+                                nw: g.norm,
+                                y: gs.y,
+                                eps: self.eps,
+                            },
+                        );
+                        r.barrier();
+                        self.k.mv.record(
+                            r,
+                            g.out.ty,
+                            g.out.addr,
+                            (GDN_H * GDN_V) as u64,
+                            E,
+                            gs.y,
+                            self.mo,
+                        );
+                    }
                 }
                 NanoMixerW::Attn(a) => {
                     let as_ = ls.attn.unwrap();
@@ -1604,11 +1626,29 @@ impl<'g> NanoDecoder<'g> {
                 }
             }
             r.barrier();
-            self.hc_write(r, lw.hc_attn, self.mo);
-            r.barrier();
+            // The read after this residual update: the FFN input for layers with an FFN, else the
+            // next layer's mixer input (and MoE shortcut), else the head read.
+            let next = self.w.layers.get(il + 1).copied();
+            let next_read = if let Some(nl) = next {
+                if let Some(moe_read) = nl.hc_moe_read {
+                    (
+                        nl.hc_attn.read,
+                        nl.attn_norm,
+                        self.cur,
+                        Some((moe_read, nl.ffn_pre_exp_norm.unwrap(), self.shortcut)),
+                    )
+                } else {
+                    (nl.hc_attn.read, nl.attn_norm, self.cur, None)
+                }
+            } else {
+                (self.w.hc_head_read, self.w.output_norm, self.head, None)
+            };
             // FFN sublayer: the routed up kernel writes relu^2 directly into `h`.
             if let (Some(hc), Some(ffn_norm), Some(ffn)) = (lw.hc_ffn, lw.ffn_norm, lw.ffn) {
-                self.hc_read(r, self.res, hc.read, ffn_norm, self.cur2);
+                // Mixer residual update + FFN input norm (`cur2`), fused.
+                self.hc_update_read(
+                    r, lw.hc_attn, false, self.mo, 0, hc.read, ffn_norm, self.cur2, None,
+                );
                 r.barrier();
                 match ffn {
                     NanoFfnW::Moe(m) => {
@@ -1694,7 +1734,9 @@ impl<'g> NanoDecoder<'g> {
                             ms.sh,
                         );
                         r.barrier();
-                        self.hc_write_add(r, hc, ms.sh, ms.lu);
+                        let (r0, g0, o0, second) = next_read;
+                        self.hc_update_read(r, hc, true, ms.sh, ms.lu, r0, g0, o0, second);
+                        r.barrier();
                     }
                     NanoFfnW::Dense(d) => {
                         let ds = ls.dense.unwrap();
@@ -1717,21 +1759,18 @@ impl<'g> NanoDecoder<'g> {
                             .mv
                             .record(r, d.down.ty, d.down.addr, DFF as u64, E, ds.h, ds.out);
                         r.barrier();
-                        self.hc_write(r, hc, ds.out);
+                        let (r0, g0, o0, second) = next_read;
+                        self.hc_update_read(r, hc, false, ds.out, 0, r0, g0, o0, second);
+                        r.barrier();
                     }
                 }
+            } else {
+                let (r0, g0, o0, second) = next_read;
+                self.hc_update_read(r, lw.hc_attn, false, self.mo, 0, r0, g0, o0, second);
                 r.barrier();
             }
         }
-        // head: hc read -> LM head -> sampler
-        self.hc_read(
-            r,
-            self.res,
-            self.w.hc_head_read,
-            self.w.output_norm,
-            self.head,
-        );
-        r.barrier();
+        // head: the head read was fused into the last residual update; LM head -> sampler
         self.k.mv.record(
             r,
             self.w.output.ty,

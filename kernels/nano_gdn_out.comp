@@ -1,0 +1,76 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+// Nano GDN output projection with the output norm fused in, one token: each workgroup computes
+// y = rmsnorm(o * silu(wg)) * nw (24 heads x 64, the arithmetic of nano_gdn_norm) into shared memory,
+// then multiplies y by the Q6_K weight (K = 1536, rows = 3072) with the row/unit order of the generic
+// Q6_K mat-vec at LPR 32, WG 256 (8 rows per workgroup, 96 units per row, 3 units per lane).
+#include "common.glsl"
+#include "wbuf.glsl"
+layout(local_size_x = 256) in;
+layout(push_constant, scalar) uniform P {
+    uint64_t w;
+    uint64_t o;
+    uint64_t wg;
+    uint64_t nw;
+    uint64_t y;
+    uint row_bytes;
+    uint rows;
+    uint units;
+    float eps;
+} p;
+shared float sy[1536];
+uint ld4(W16 w, uint byte) {
+    return uint(w.v[byte >> 1]) | (uint(w.v[(byte >> 1) + 1u]) << 16);
+}
+vec4 y4(uint i) {
+    uint b = 4u * i;
+    return vec4(sy[b], sy[b + 1u], sy[b + 2u], sy[b + 3u]);
+}
+float unit_dot(uint64_t ra, uint u) {
+    uint sb = u >> 4, t = u & 15u, n = t >> 3, l0 = (t & 7u) * 4u;
+    W16 w = W16(ra + uint64_t(210u * sb));
+    uint qa = ld4(w, 64u * n + l0), qb = ld4(w, 64u * n + 32u + l0), qh = ld4(w, 128u + 32u * n + l0);
+    uint is = l0 >> 4;
+    uint s01 = ld4(w, 192u + 8u * n), s23 = ld4(w, 196u + 8u * n);
+    uint scw[2] = uint[2](s01, s23);
+    float d = unpackHalf2x16(uint(w.v[104])).x;
+    uint e0 = (256u * sb + 128u * n + l0) >> 2;
+    float r = 0.0;
+    for (uint k = 0u; k < 4u; k++) {
+        uint sidx = is + 2u * k;
+        float s = float(bitfieldExtract(int(scw[sidx >> 2]), int(8u * (sidx & 3u)), 8));
+        uint ql = (k & 1u) == 0u ? qa : qb;
+        uint sh = (k >> 1) * 4u;
+        vec4 q;
+        for (uint i = 0u; i < 4u; i++)
+            q[i] = float(int(((ql >> (8u * i + sh)) & 15u) | (((qh >> (8u * i + 2u * k)) & 3u) << 4)) - 32);
+        r += s * dot(q, y4(e0 + 8u * k));
+    }
+    return d * r;
+}
+void main() {
+    uint t = gl_LocalInvocationIndex;
+    uint warp = t >> 5u, lane = t & 31u;
+    F32Buf bo = F32Buf(p.o), bwg = F32Buf(p.wg), bnw = F32Buf(p.nw);
+    for (uint h = warp; h < 24u; h += 8u) {
+        uint i0 = h * 64u + lane, i1 = i0 + 32u;
+        float g0 = bwg.v[i0], g1 = bwg.v[i1];
+        float x0 = bo.v[i0] * (g0 / (1.0 + exp(-g0)));
+        float x1 = bo.v[i1] * (g1 / (1.0 + exp(-g1)));
+        float ss = subgroupAdd(x0 * x0 + x1 * x1);
+        float inv = 1.0 / sqrt(ss / 64.0 + p.eps);
+        sy[i0] = x0 * inv * bnw.v[i0];
+        sy[i1] = x1 * inv * bnw.v[i1];
+    }
+    barrier();
+    uint row = gl_WorkGroupID.x * 8u + warp;
+    if (row < p.rows) {
+        uint64_t ra = p.w + uint64_t(row) * uint64_t(p.row_bytes);
+        float acc = 0.0;
+        for (uint u = lane; u < p.units; u += 32u) acc += unit_dot(ra, u);
+        for (uint o = 16u; o > 0u; o >>= 1u) acc += subgroupShuffleXor(acc, o);
+        if (lane == 0u) F32Buf(p.y).v[row] = acc;
+    }
+}

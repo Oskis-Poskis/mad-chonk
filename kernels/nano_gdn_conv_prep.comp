@@ -1,11 +1,12 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
-// Nano GDN causal conv (kernel 4) + silu + head prep, one token. The qkv of the current token is written
-// to a ring of 4 slots (indexed by position); the conv reads the last 4 slots. Grid [24, 7, 1]:
-// x = head, y = 0 q, 1..3 k step r = y - 1, 4..6 v step r = y - 4. 128 threads per workgroup.
-// q/k heads are L2-normalised over 128, v is padded from 64 to 128.
+#extension GL_KHR_shader_subgroup_shuffle : require
+// Nano GDN causal conv (kernel 4) + silu + head prep, one token, vectorized: one warp (32 lanes)
+// per (head, group), each lane handles 4 consecutive channels (q, k step r, v step r); L2 norms of
+// q/k use one subgroup sum (no shared memory or barriers). Grid [24, 7, 1]: x = head, y = 0 q,
+// 1..3 k step r = y - 1, 4..6 v step r = y - 4. v lanes 16..31 write the zero padding of vn.
 #include "common.glsl"
-layout(local_size_x = 128) in;
+layout(local_size_x = 32) in;
 layout(push_constant, scalar) uniform P {
     U32Buf step;    // u32[0] = position
     F32Buf qkv;     // f32[16896] conv input (q | k | v projections)
@@ -15,46 +16,51 @@ layout(push_constant, scalar) uniform P {
     F32Buf kn;      // out f32[3 * 24 * 128] L2-normed k per step
     F32Buf vn;      // out f32[3 * 24 * 128] v per step, padded to 128
 } p;
-shared float red[4];
-float conv_ch(uint ch, uint base) {
-    p.ring.v[base * 16896u + ch] = p.qkv.v[ch];
-    float y = p.cw.v[ch * 4u + 3] * p.ring.v[base * 16896u + ch]
-        + p.cw.v[ch * 4u + 2] * p.ring.v[((base + 3u) & 3u) * 16896u + ch]
-        + p.cw.v[ch * 4u + 1] * p.ring.v[((base + 2u) & 3u) * 16896u + ch]
-        + p.cw.v[ch * 4u + 0] * p.ring.v[((base + 1u) & 3u) * 16896u + ch];
-    return y / (1.0 + exp(-y));
-}
-float group_sum(float v) {
-    v = subgroupAdd(v);
-    if (subgroupElect()) red[gl_SubgroupID] = v;
-    barrier();
-    float s = 0.0;
-    for (uint i = 0u; i < 4u; i++) s += red[i];
-    barrier();
-    return s;
-}
+layout(buffer_reference, scalar, buffer_reference_align = 16) buffer V4 { vec4 v[]; };
 void main() {
+    uint h = gl_WorkGroupID.x, g = gl_WorkGroupID.y, lane = gl_LocalInvocationIndex;
     uint pos = p.step.v[0];
     uint base = pos & 3u;
-    uint h = gl_WorkGroupID.x, g = gl_WorkGroupID.y, i = gl_LocalInvocationIndex;
-    if (g == 0u) {
-        uint ch = h * 128u + i;
-        float x = conv_ch(ch, base);
-        float inv = 1.0 / sqrt(group_sum(x * x) + 1e-6);
-        p.qn.v[h * 128u + i] = x * inv;
-    } else if (g <= 3u) {
-        uint r = g - 1u;
-        uint ch = 3072u + r * 3072u + h * 128u + i;
-        float x = conv_ch(ch, base);
-        float inv = 1.0 / sqrt(group_sum(x * x) + 1e-6);
-        p.kn.v[(r * 24u + h) * 128u + i] = x * inv;
+    uint ch0;
+    uint r = 0u;
+    bool is_v = g >= 4u;
+    if (is_v) {
+        r = g - 4u;
+        if (lane >= 16u) {
+            V4(uint64_t(p.vn)).v[(r * 24u + h) * 32u + lane] = vec4(0.0);
+            return;
+        }
+        ch0 = 12288u + r * 1536u + h * 64u + 4u * lane;
+    } else if (g == 0u) {
+        ch0 = h * 128u + 4u * lane;
     } else {
-        uint r = g - 4u;
-        if (i < 64u) {
-            uint ch = 12288u + r * 1536u + h * 64u + i;
-            p.vn.v[(r * 24u + h) * 128u + i] = conv_ch(ch, base);
+        r = g - 1u;
+        ch0 = 3072u + r * 3072u + h * 128u + 4u * lane;
+    }
+    V4 qkv = V4(uint64_t(p.qkv));
+    V4 ring = V4(uint64_t(p.ring));
+    V4 cw = V4(uint64_t(p.cw));
+    vec4 cur = qkv.v[ch0 >> 2];
+    ring.v[(base * 16896u + ch0) >> 2] = cur;
+    vec4 p1 = ring.v[(((base + 3u) & 3u) * 16896u + ch0) >> 2];
+    vec4 p2 = ring.v[(((base + 2u) & 3u) * 16896u + ch0) >> 2];
+    vec4 p3 = ring.v[(((base + 1u) & 3u) * 16896u + ch0) >> 2];
+    vec4 c0 = cw.v[ch0], c1 = cw.v[ch0 + 1u], c2 = cw.v[ch0 + 2u], c3 = cw.v[ch0 + 3u];
+    vec4 w3 = vec4(c0.w, c1.w, c2.w, c3.w);
+    vec4 w2 = vec4(c0.z, c1.z, c2.z, c3.z);
+    vec4 w1 = vec4(c0.y, c1.y, c2.y, c3.y);
+    vec4 w0 = vec4(c0.x, c1.x, c2.x, c3.x);
+    vec4 y = w3 * cur + w2 * p1 + w1 * p2 + w0 * p3;
+    vec4 o = y / (vec4(1.0) + exp(-y));
+    if (is_v) {
+        V4(uint64_t(p.vn)).v[(r * 24u + h) * 32u + lane] = o;
+    } else {
+        float inv = 1.0 / sqrt(subgroupAdd(dot(o, o)) + 1e-6);
+        vec4 outv = o * inv;
+        if (g == 0u) {
+            V4(uint64_t(p.qn)).v[h * 32u + lane] = outv;
         } else {
-            p.vn.v[(r * 24u + h) * 128u + i] = 0.0;
+            V4(uint64_t(p.kn)).v[(r * 24u + h) * 32u + lane] = outv;
         }
     }
 }

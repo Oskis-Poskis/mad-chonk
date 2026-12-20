@@ -214,7 +214,7 @@ the `load_experts` host-streaming path must carry ~4–6 layers' experts (or bui
   diff 0). Server smoke on the 5406-token prompt: turn 2 (5413 tokens, 5406 cached) TTFT 3350 ms cold
   → 89 ms warm even with an auxiliary title request in between (prompt_n 7, prompt_s 72 ms including
   the first decode step); warm and cold turn-2 responses identical.
-- N3 decode kernel/graph pass (uncommitted on `c392f2c`): `nano_gdn_delta` keeps the GDN state in
+- N3 decode kernel/graph pass (committed as `4b07c4d` on `c392f2c`): `nano_gdn_delta` keeps the GDN state in
   registers across the three householder steps and stores it once; `nano_gdn_norm` runs one warp per
   head (32 threads, 2 values/lane, no shared memory or barriers); the MoE graph is reordered so
   router + latent_down are issued during the mixer, routing during the mixer barriers, independent
@@ -260,5 +260,34 @@ the `load_experts` host-streaming path must carry ~4–6 layers' experts (or bui
   GiB (~1.4–1.6 ms/token), more than the ~0.7–0.9 ms/token saved by a 1.37 ms cheaper draft. Kept
   shortlist/loader work; `--mtp` remains accepted-but-ignored. Revisit if a cheaper draft (or
   token-overlap/N-gram drafting) and a columnized Nano verify window can be justified.
+- N3 decode pass 2 (on `4b07c4d`): `nano_hc_update_read` fuses every residual update
+  (`hc_write`/`hc_add_write`) with the following HC read (one or two norms; 8 spec-constant variants
+  for F32-mix/add/two), replacing 72 update+read kernel pairs per step and their barriers (~0.045
+  ms/token, ~0.7%); the old `nano_hc_write`/`nano_add_hc_write` decode pipelines and shaders are
+  removed (prefill keeps its `*_b` kernels). `nano_gdn_out` fuses the 24x64 GDN output norm + Q6_K
+  K=1536/rows=3072 matvec in the generic skeleton order for 31/32 GDN layers; the lone Q5_K layer
+  keeps `nano_gdn_norm` + generic matvec (~0.025-0.027 ms/token). `nano_gdn_conv_prep` is now
+  warp-per-(head,group) with 4 channels/lane via vec4 loads/stores and subgroupAdd L2 norm (no
+  barriers; ~0.021 ms/token vs the old fused kernel, skip upper bound 0.059 ms). Q8_0 beta/alpha
+  multi-matvec moved before the first mixer barrier (~0.010-0.012 ms/token). Nano enables
+  `mvd_q5_k_4096` by default (`AMD_ENGINE_MVD_Q5_K_4096=0` keeps the old kernel) for the shared-expert
+  down Q5_K K=4096 rows=3072 projection (~0.022 ms/token; e2e step KL 1.72e-6 vs 1.73e-6).
+  Same-process A/B warm decode (`--ctx 32768 --host-expert-layers 9 --reserve 0.25`, 50 warmup +
+  150 steps) went from ~6.82-6.87 to **~6.76 ms/token (~147.8 tok/s)**, total ~0.10-0.12 ms/token
+  (~1.5-1.8%). Back-to-back server A/B on the 23-token `sea` prompt / 200 greedy tokens
+  (`--ctx 32768 --host-expert-layers 9`, six 200-token requests per binary): `4b07c4d` median
+  1413.6 ms / 141.48 tok/s (7.068 ms/token) -> new 1391.2 ms / **143.77 tok/s** (6.956 ms/token),
+  -0.112 ms/token (+1.61%); absolute rates still depend on clock/desktop state. Warmed microbench
+  (`nano_parts_tmp`, deleted): non-expert dense matvecs 3.40-3.43 ms/token at 871-875 GB/s (near HBM
+  peak), routers 0.218 ms (807 GB/s), routed experts with barriers 0.510 up-device / 0.496
+  down-device / 0.678 up-host / 0.612 down-host ms, no-barrier device 0.449/0.388 ms, host PCIe
+  ~26-27 GB/s (~1.29 ms/token total). Tried/reverted without a consistent e2e win: fusing relu²
+  epilogue into Q5_K/Q4_K/IQ4_XS skeleton matvecs (`nano_mv_*_relu2` was 0.045-0.055 ms/token
+  slower, likely epilogue register pressure), combined `uvec4` IQ LUT shared load (same 836-845 GB/s),
+  router/shape sweeps (`MV_WALL`, `MV_RULES=32x128`, `MVR_IQ_RPG_768/4096`, Q4_K/Q5_K rules).
+  Parity on cleaned tree (UD-IQ2_XXS): e2e 16/16 argmax worst KL 8.6e-10 / rel-L2 1.0e-5; long e2e
+  (2100 prompt, 4 gen) argmax equal KL 4.0e-4; prefill 3/3 (21-token KL 1.19e-4, continuation step
+  KLs 5.38e-5/1.72e-6/2.12e-6/3.16e-6, two-chunk KL 2.70e-3, snapshot max diff 0); MTP worst KL
+  3.95e-11 / hidden rel-L2 2.20e-6; engine lib 55 passed/4 ignored, nano-server 10 passed.
 - TODO: host-expert placement + ngram prefetch oracle, spec decode loop wiring (MTP drafts + trunk verify;
   `--mtp` accepted but ignored), compare rendered prompts against live llama-server `/apply-template`.
