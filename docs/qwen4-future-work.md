@@ -2,7 +2,7 @@
 
 Read-only survey of upstream `Maggus407/Crimson` (formerly `AMD-Engine`), active forks,
 and llama.cpp Vulkan PRs. Scope: `mad-chonk-qwen4` (Qwen4-35B-A3B); Nano IQ fast-kernel
-work is tracked separately. Validate every item against the matching precision gate before
+work is tracked in `docs/nano-future-work.md`. Validate every item against the matching precision gate before
 shipping.
 
 ## Upstream commits worth revisiting
