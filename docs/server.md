@@ -106,12 +106,12 @@ The Qwen4 server reads these environment variables (in addition to the model loo
 
 ## Prefill and batching
 
-On the RX 7900 XTX, F16 prefill uses 2,048-token chunks when VRAM allows and 1,024 otherwise.
-`PF_MAX_TOK` overrides the chunk size (a multiple of 64 from 64 to 2,048). When enabled,
-`PF_BATCH_TOK` runs the routed experts of several chunks together, up to 8,192 prompt tokens;
-`0` disables expert batches. `PF_EXP_AHEAD` and `PF_EXP_WAHEAD` tune expert-tile prefetching.
-`GET /v1/models` reports the active `prefill_chunk_tokens`, `prefill_batch_tokens`, and
-`prefill_scratch_bytes` under `meta.engine` once the model is loaded.
+On the RX 7900 XTX, F16 prefill uses 2,048-token chunks and up to 8,192-token expert batches
+when VRAM allows, and 1,024 otherwise. `PF_MAX_TOK` overrides the chunk size (a multiple of 64
+from 64 to 2,048); `PF_BATCH_TOK` overrides the expert batch size (`0` disables expert batches).
+`PF_EXP_AHEAD` and `PF_EXP_WAHEAD` tune expert-tile prefetching. `GET /v1/models` reports the
+active `prefill_chunk_tokens`, `prefill_batch_tokens`, and `prefill_scratch_bytes` under
+`meta.engine` once the model is loaded.
 
 ## Metrics
 

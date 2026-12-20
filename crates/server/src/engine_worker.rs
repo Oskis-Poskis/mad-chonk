@@ -43,6 +43,7 @@ mod marks;
 use marks::header_marks;
 mod options;
 pub use options::Options;
+mod prefill;
 mod request;
 
 fn failure(e: gpu::Error) -> Failure {
@@ -135,19 +136,12 @@ fn serve(
             return Err(failure(e));
         }
     };
-    // Everything the decoder ever allocates on the device is allocated here, under the budget check:
-    // the prefill scratch too, which otherwise comes with the first long prompt.
-    let mut result = dec.prefill_alloc().map_err(failure);
-    if result.is_ok() && opt.depth.drafts() > 0 && opt.shortlist > special.len() {
-        let ids = match &opt.draft_vocab {
-            None => spec::draft_vocab(special, opt.shortlist - special.len()),
-            Some(DraftVocab::Q4xPl) => spec::draft_vocab_q4x_pl(special, opt.shortlist),
-            Some(DraftVocab::BpeCode) => spec::draft_vocab_bpe_code(special, opt.shortlist),
-            Some(DraftVocab::Custom { ids, .. }) => {
-                spec::draft_vocab_from_ids(special, ids, opt.shortlist)
-            }
-        };
-        result = dec.set_shortlist(&ids, 8192).map_err(failure);
+    // The shortlist is resident before the serving prefill layout is chosen and its scratch allocated.
+    let mut result = prefill::shortlist(&mut dec, opt, special);
+    let _chunk = result.is_ok().then(|| dec.select_server_chunk());
+    if result.is_ok() {
+        result = dec.prefill_alloc().map_err(failure);
+        prefill::record(opt);
     }
     if let (Ok(()), Some(df_path)) = (&result, &opt.dflash2) {
         let df_reserve = opt.reserve.min(256 << 20);

@@ -29,7 +29,7 @@ use futures_util::stream::{self, StreamExt};
 use serde_json::{Value, json};
 use std::convert::Infallible;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 use template::ChatTemplate;
@@ -103,6 +103,9 @@ pub struct App {
     jobs: Sender<Job>,
     /// The model sits in VRAM.
     pub loaded: Arc<AtomicBool>,
+    /// Prefill chunk and expert batch of the resident decoder.
+    pub chunk: Arc<AtomicU32>,
+    pub batch: Arc<AtomicU32>,
     /// A streaming request waits this long for the engine's first event (so a refused load is an HTTP
     /// status) before it answers 200 and reports everything inside the stream.
     pub stream_wait: Duration,
@@ -161,6 +164,8 @@ impl App {
             hidden,
             jobs,
             loaded,
+            chunk: Default::default(),
+            batch: Default::default(),
             stream_wait: Duration::from_secs(3),
             metrics: Metrics::default(),
             config: json!({}),
@@ -283,11 +288,11 @@ async fn models(State(app): State<Arc<App>>) -> Json<Value> {
     let active = app
         .loaded
         .load(Ordering::Acquire)
-        .then(engine::decode::pf_max)
+        .then(|| app.chunk.load(Ordering::Relaxed))
         .filter(|n| *n > 0);
     if let Some(n) = active.or_else(engine::decode::Decoder::prefill_chunk) {
         config["prefill_chunk_tokens"] = json!(n);
-        let batch = engine::decode::pf_batch().max(n);
+        let batch = active.map_or(n, |_| app.batch.load(Ordering::Relaxed).max(n));
         config["prefill_batch_tokens"] = active.map(|_| json!(batch)).unwrap_or(Value::Null);
         let plan = engine::decode::Decoder::prefill_batch_plan(app.ctx as u32, n, batch);
         config["prefill_scratch_bytes"] = json!(plan.bytes());
@@ -299,7 +304,7 @@ async fn models(State(app): State<Arc<App>>) -> Json<Value> {
             "object": "model",
             "created": app.started,
             "owned_by": "amd-engine",
-            "meta": {"n_ctx": app.ctx, "n_vocab": app.tok.tokens.len(), "engine": app.config},
+            "meta": {"n_ctx": app.ctx, "n_vocab": app.tok.tokens.len(), "engine": config},
         }],
     }))
 }

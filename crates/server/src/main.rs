@@ -376,6 +376,8 @@ fn main() {
     let loaded = Arc::new(AtomicBool::new(false));
     let mut app =
         App::new(&w.model, opt.ctx as usize, tx, loaded.clone()).unwrap_or_else(|e| die(e));
+    app.chunk = opt.chunk.clone();
+    app.batch = opt.batch.clone();
     if let Some(name) = arg("--alias") {
         app.model_id = name;
     }

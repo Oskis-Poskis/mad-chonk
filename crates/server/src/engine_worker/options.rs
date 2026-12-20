@@ -3,9 +3,14 @@
 use super::DraftVocab;
 use crate::tower::VisionOptions;
 use engine::spec;
+use std::sync::Arc;
+use std::sync::atomic::AtomicU32;
 use std::time::Duration;
 
 pub struct Options {
+    /// Prefill chunk and expert batch of the resident decoder (`/v1/models` reports them).
+    pub chunk: Arc<AtomicU32>,
+    pub batch: Arc<AtomicU32>,
     /// Multiple of 4096 in 16384..=524288; 262144 by default.
     pub ctx: u32,
     /// Q8_0 K/V cells instead of the default F16.
@@ -47,6 +52,8 @@ impl Options {
     /// shortlist 40,960.
     pub fn serving() -> Options {
         Options {
+            chunk: Default::default(),
+            batch: Default::default(),
             ctx: 262144,
             kv_q8: false,
             depth: spec::Depth::SERVING,

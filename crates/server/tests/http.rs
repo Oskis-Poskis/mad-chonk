@@ -602,6 +602,16 @@ async fn small_routes() {
         serde_json::from_str::<Value>(&b).unwrap(),
         json!({"status": "ok", "loaded": false})
     );
+    r.app.loaded.store(true, Ordering::Relaxed);
+    r.app.chunk.store(2048, Ordering::Relaxed);
+    r.app.batch.store(8192, Ordering::Relaxed);
+    let (_, b) = call(&r, "GET", "/v1/models", None).await;
+    let loaded: Value = serde_json::from_str(&b).unwrap();
+    let engine = &loaded["data"][0]["meta"]["engine"];
+    assert_eq!(engine["prefill_chunk_tokens"], 2048);
+    assert_eq!(engine["prefill_batch_tokens"], 8192);
+    assert!(engine["prefill_scratch_bytes"].as_u64().unwrap() > 500_000_000);
+    r.app.loaded.store(false, Ordering::Relaxed);
     let (s, _) = call(&r, "GET", "/", None).await;
     assert_eq!(s, StatusCode::OK);
 
