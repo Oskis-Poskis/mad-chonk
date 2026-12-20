@@ -15,9 +15,6 @@
 
 ## Speed
 
-Measured on an RX 7900 XTX with greedy generation. Each card puts the same-machine llama.cpp
-reference on the left and mad-chonk on the right.
-
 ![Speed on RX 7900 XTX: mad-chonk-nano and mad-chonk-qwen4 vs llama.cpp](docs/speed.svg)
 
 The llama.cpp references were measured on the same RX 7900 XTX: mad-chonk-nano against
