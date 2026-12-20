@@ -1,6 +1,6 @@
-//! amd-engine-server: the engine behind an OpenAI-compatible endpoint.
+//! crimson-server: the engine behind an OpenAI-compatible endpoint.
 //!
-//! `amd-engine-server --help` prints the options (`args::USAGE`); an argument the server does not know
+//! `crimson-server --help` prints the options (`args::USAGE`); an argument the server does not know
 //! is refused.
 //!
 //! `--margins` takes three numbers with `--spec 3` (TODO S2). `--suffix K` (TODO C3): a round whose last
@@ -39,7 +39,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 fn die(msg: String) -> ! {
-    eprintln!("amd-engine-server: {msg}");
+    eprintln!("crimson-server: {msg}");
     std::process::exit(2)
 }
 
@@ -47,7 +47,7 @@ fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     match args::check(&a).unwrap_or_else(|e| die(e)) {
         args::Early::Help => return print!("{}", args::USAGE),
-        args::Early::Version => return println!("amd-engine-server {}", env!("CARGO_PKG_VERSION")),
+        args::Early::Version => return println!("crimson-server {}", env!("CARGO_PKG_VERSION")),
         args::Early::ListDevices => {
             let all = gpu::devices().unwrap_or_else(|e| die(e.to_string()));
             return all.iter().for_each(|d| println!("{d}"));
@@ -74,7 +74,7 @@ fn main() {
         .unwrap_or_else(|| die("--host-expert-layers: 0 to 40".into()));
     if opt.host_expert_layers > 0 {
         eprintln!(
-            "amd-engine-server: experimental host experts in {} layers, expect slower inference",
+            "crimson-server: experimental host experts in {} layers, expect slower inference",
             opt.host_expert_layers
         );
     }
@@ -159,7 +159,7 @@ fn main() {
         }
         opt.depth = engine::spec::Depth::Off;
         opt.suffix = None;
-        eprintln!("amd-engine-server: looped adapter {path} at T={passes}, plain steps");
+        eprintln!("crimson-server: looped adapter {path} at T={passes}, plain steps");
     }
     // `auto` (the default since TODO C4) and `hybrid[:K]` (K-289) need the marker ids once the model opens.
     // CLI `--no-suffix` / `--suffix` override `AMD_ENGINE_SUFFIX`; unset keeps stock `sc117` (`auto`).
@@ -281,7 +281,7 @@ fn main() {
     let mtp = model::verify::mtp_revision(&w.model, w.cfg.n_layer);
     if mtp != model::verify::MtpRevision::Update20261207 {
         eprintln!(
-            "amd-engine-server: the MTP block of {} is the {}; the measured speeds need the update of 2026-12-07 (fewer drafts are accepted otherwise)",
+            "crimson-server: the MTP block of {} is the {}; the measured speeds need the update of 2026-12-07 (fewer drafts are accepted otherwise)",
             path.display(),
             mtp.name()
         );
@@ -476,9 +476,9 @@ fn main() {
             .await
             .unwrap_or_else(|e| die(format!("cannot listen on {addr}: {e}")));
         if !listener.local_addr().is_ok_and(|a| a.ip().is_loopback()) {
-            eprintln!("amd-engine-server: warning: non-loopback listener without authentication. Restrict access to trusted clients.");
+            eprintln!("crimson-server: warning: non-loopback listener without authentication. Restrict access to trusted clients.");
         }
-        eprintln!("amd-engine-server: listening on http://{addr}");
+        eprintln!("crimson-server: listening on http://{addr}");
         let serve = axum::serve(listener, router(Arc::new(app)));
         let mut term =
             tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap();

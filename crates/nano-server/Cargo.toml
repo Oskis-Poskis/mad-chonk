@@ -7,7 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "amd-engine-nano-server"
+name = "crimson-nano-server"
 path = "src/main.rs"
 
 [dependencies]

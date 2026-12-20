@@ -155,7 +155,7 @@ impl Gpu {
         unsafe {
             let entry = ash::Entry::load().map_err(|e| Error::Loader(e.to_string()))?;
             let app = vk::ApplicationInfo::default()
-                .application_name(c"amd-engine")
+                .application_name(c"crimson")
                 .api_version(vk::API_VERSION_1_3);
             let instance = entry
                 .create_instance(

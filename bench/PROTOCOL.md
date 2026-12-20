@@ -295,7 +295,7 @@ sha256sum -c SHA256SUMS
 export AMD_ENGINE_MODEL=/path/to/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
 export AMD_ENGINE_WORKLOADS="$PWD"
 ./server --list-devices
-./amd-engine quant-check
+./crimson quant-check
 ./bench-env >environment.json
 ./device-test --ignored --nocapture --test-threads=1 device_and_budgets upload_download_all_heaps arena_alignment axpy_and_subgroups
 ./load-test --ignored --nocapture --test-threads=1

@@ -19,8 +19,8 @@ export CARGO_TARGET_DIR="$build"
 export RUSTFLAGS="--remap-path-prefix=$HOME=/home/user --remap-path-prefix=$PWD=/src/amd-engine"
 
 cargo build --locked --release -p server -p cli -p benchrun --bins "${features[@]}"
-strip -o "$stage/server" "$build/release/amd-engine-server"
-for name in amd-engine bench-env bench-endpoint; do
+strip -o "$stage/server" "$build/release/crimson-server"
+for name in crimson bench-env bench-endpoint; do
     strip -o "$stage/$name" "$build/release/$name"
 done
 
@@ -46,7 +46,7 @@ cp bench/workloads/{copy,long,reason,novel}.txt tools/check-image-cache.py "$sta
 (
     cd "$stage"
     printf '%s\n' "$policy" >wait-policy.txt
-    files=(server amd-engine bench-env bench-endpoint device-test load-test wait-policy.txt
+    files=(server crimson bench-env bench-endpoint device-test load-test wait-policy.txt
            copy.txt long.txt reason.txt novel.txt check-image-cache.py)
     sha256sum "${files[@]}" >SHA256SUMS
     tar -czf "$stage.tar.gz" -- SHA256SUMS "${files[@]}"

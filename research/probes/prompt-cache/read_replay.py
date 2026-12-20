@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 TRACE = ROOT / 'bench/results/G2-20261208'
-CLI = ROOT / 'target/release/amd-engine'
+CLI = ROOT / 'target/release/crimson'
 
 
 def segmented_counts(texts):

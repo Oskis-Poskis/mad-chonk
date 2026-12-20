@@ -1,22 +1,22 @@
-//! amd-engine developer CLI: what the model file says, without the GPU (`USAGE`).
+//! crimson developer CLI: what the model file says, without the GPU (`USAGE`).
 use std::io::Read;
 
 const USAGE: &str = "\
-amd-engine: look at the model file (no GPU involved)
+crimson: look at the model file (no GPU involved)
 
-  amd-engine [--model FILE] quant-check               compare tensor layout to UD-IQ4_XS
-  amd-engine [--model FILE] info                      the model's configuration
-  amd-engine [--model FILE] tokenize [--special] TEXT token ids of TEXT (TEXT - reads stdin)
-  amd-engine [--model FILE] render < request.json     an OpenAI chat request as the rendered prompt
+  crimson [--model FILE] quant-check               compare tensor layout to UD-IQ4_XS
+  crimson [--model FILE] info                      the model's configuration
+  crimson [--model FILE] tokenize [--special] TEXT token ids of TEXT (TEXT - reads stdin)
+  crimson [--model FILE] render < request.json     an OpenAI chat request as the rendered prompt
                                                       and its token ids
-  amd-engine --help | --version
+  crimson --help | --version
 
 --model FILE  first shard of the model. Default: AMD_ENGINE_MODEL, else that file in ./models/,
               ~/.local/share/amd-engine/ or ~/Downloads/
 ";
 
 fn fail(msg: &str) -> ! {
-    eprintln!("amd-engine: {msg}");
+    eprintln!("crimson: {msg}");
     std::process::exit(2)
 }
 
@@ -33,7 +33,7 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("info" | "tokenize" | "render" | "quant-check") => {}
         Some("--help" | "-h") => return print!("{USAGE}"),
-        Some("--version") => return println!("amd-engine {}", env!("CARGO_PKG_VERSION")),
+        Some("--version") => return println!("crimson {}", env!("CARGO_PKG_VERSION")),
         Some(other) => fail(&format!("unknown command {other:?}; --help lists them")),
         None => {
             eprint!("{USAGE}");
@@ -42,7 +42,7 @@ fn main() {
     }
     let model_path = model_arg.unwrap_or_else(|| {
         model::gguf::locate::find_model().unwrap_or_else(|e| {
-            eprintln!("amd-engine: {e}");
+            eprintln!("crimson: {e}");
             std::process::exit(1)
         })
     });
