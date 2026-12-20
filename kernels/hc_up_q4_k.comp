@@ -2,5 +2,6 @@
 #extension GL_GOOGLE_include_directive : require
 // Fused HC mixer part B, Q4_K up weights (inc/hc_up.glsl).
 #include "common.glsl"
+#define HC_UP_POS 16u
 #include "hc_up.glsl"
 #include "unit_q4_k.glsl"

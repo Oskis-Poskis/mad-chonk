@@ -155,8 +155,10 @@ impl HcShape {
     }
 }
 
-/// Positions per `hc_up` workgroup (`POS` in `inc/hc_up.glsl`).
+/// Positions per generic `hc_up` workgroup (`POS` in `inc/hc_up.glsl`): BF16 and Q8_0.
 const UP_POS: u32 = 4;
+/// Positions per Q4_K/Q5_K `hc_up` workgroup: four lanes per row, 16 positions = 64 rows fill 256 threads.
+const UP_POS_K256: u32 = 16;
 /// K slices of `hc_down` (`NSLICE`, 512 floats each).
 const DOWN_SLICES: u32 = 16;
 
@@ -366,20 +368,16 @@ impl HcFused {
             return;
         }
         assert!(res_out != res_in && (comb.is_none() || inj_out != inj));
+        let up_pos = match w.up_ty {
+            // hc_up_q6_k.comp takes 16 positions per workgroup, inc/hc_up.glsl UP_POS
+            GgmlType::Q6_K => 16,
+            GgmlType::Q4_K | GgmlType::Q5_K => UP_POS_K256,
+            GgmlType::Q8_0 if self.shape.up_q8_fast => 16 * self.shape.up_passes,
+            _ => UP_POS,
+        };
         r.dispatch(
             kern,
-            // hc_up_q6_k.comp takes 16 positions per workgroup, inc/hc_up.glsl UP_POS
-            [
-                2048 / if w.up_ty == GgmlType::Q6_K {
-                    16
-                } else if w.up_ty == GgmlType::Q8_0 && self.shape.up_q8_fast {
-                    16 * self.shape.up_passes
-                } else {
-                    UP_POS
-                },
-                1,
-                1,
-            ],
+            [2048 / up_pos, 1, 1],
             &UpArgs {
                 fin: s.fin,
                 w: w.up,

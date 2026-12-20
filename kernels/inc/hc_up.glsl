@@ -10,7 +10,13 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 #extension GL_KHR_shader_subgroup_shuffle : require
 #include "wbuf.glsl"
-#define POS 4u
+// Positions per workgroup: K = 2048 up projections run one thread per weight unit; Q4_K/Q5_K
+// (K = 256, four 64-weight units -> 4 lanes per row) need 16 positions (64 rows) to fill the
+// 256-thread workgroup. Q6_K has its own kernel with POS 16; BF16 and Q8_0 keep 4.
+#ifndef HC_UP_POS
+#define HC_UP_POS 4u
+#endif
+#define POS HC_UP_POS
 layout(constant_id = 0) const uint LPR = 16;
 layout(constant_id = 1) const uint NCOL = 1;
 layout(local_size_x = 256) in;
@@ -63,11 +69,11 @@ void main() {
         }
     }
     barrier();
-    // epilogue: one lane per (column, position, stream): t = 16 col + 4 pos + s. The four streams of a
-    // position sit in one quad; lane s = 0 adds them in stream order. (Serial over the streams on 4 lanes
-    // this cost 2 µs per extra column.)
-    if (t < 4u * POS * NCOL) {
-        uint col = t / (4u * POS), pos = (t / 4u) % POS, s = t & 3u, i = i0 + pos;
+    // epilogue: one lane per (column, position, stream): e = (4 POS) col + 4 pos + s. The four streams
+    // of a position sit in one quad; lane s = 0 adds them in stream order. (Serial over the streams on
+    // 4 lanes this cost 2 µs per extra column.)
+    for (uint e = t; e < 4u * POS * NCOL; e += 256u) {
+        uint col = e / (4u * POS), pos = (e / 4u) % POS, s = e & 3u, i = i0 + pos;
         uint fb = col * 264u, k = 2048u * s + i;
         float r = p.res.v[8192u * col + k];
         if (uint64_t(p.outv) != 0ul) r += p.outv.v[2048u * col + i] * (2.0 * (1.0 / (1.0 + exp(-p.inj.v[4u * col + s]))));
