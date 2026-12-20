@@ -73,7 +73,7 @@ pub struct Shapes {
     pub mvd6_rpg: u32,
     /// `AMD_ENGINE_MVD_Q4_K` (`1` | `2048` | `4096`, default off): rows-walking wide-load Q4_K kernel.
     pub mvd_q4_k: (bool, bool),
-    /// `MVD_Q4_K_3072=1`: rows-walking Q4_K for K = 3072 (Nano GDN attn_k and dense ffn up).
+    /// `AMD_ENGINE_MVD_Q4_K_3072=0` (default on): rows-walking Q4_K for K = 3072 (Nano attn_k, ffn up).
     pub mvd_q4_k_3072: bool,
     /// `AMD_ENGINE_MVD_IQ4_XS` (`1` | `2048` | `4096`, default off): rows-walking LDS-LUT wide-load IQ4_XS kernel.
     pub mvd_iq4_xs: (bool, bool),
@@ -217,7 +217,7 @@ impl Shapes {
         mvd_q6_k: (false, false),
         mvd6_rpg: 16,
         mvd_q4_k: (false, false),
-        mvd_q4_k_3072: false,
+        mvd_q4_k_3072: true,
         mvd_iq4_xs: (false, false),
         mvd_q5_k_4096: false,
         mvd_q8_512: false,
@@ -299,7 +299,7 @@ impl Shapes {
                     Ok("4096") => (false, true),
                     _ => (false, false),
                 },
-                mvd_q4_k_3072: std::env::var("AMD_ENGINE_MVD_Q4_K_3072").as_deref() == Ok("1"),
+                mvd_q4_k_3072: std::env::var("AMD_ENGINE_MVD_Q4_K_3072").as_deref() != Ok("0"),
                 mvd_iq4_xs: match std::env::var("AMD_ENGINE_MVD_IQ4_XS").as_deref() {
                     Ok("1") | Ok("both") => (true, true),
                     Ok("2048") => (true, false),
@@ -600,7 +600,7 @@ impl Shapes {
             (GgmlType::Q4_K, 3072) if rows >= 64 && self.mvd_q4_k_3072 => Some(DenseRows {
                 name: "mvd_q4_k_96",
                 spv: kernels::MVD_Q4_K_96,
-                rpg: self.mvd_rpg.min(64),
+                rpg: 48,
                 wg: 0,
                 wave: self.wave,
             }),

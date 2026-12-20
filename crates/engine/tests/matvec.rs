@@ -1346,4 +1346,6 @@ fn the_default_mvd8_shape_ships_wave64() {
     assert_eq!(s.mvd_wave, [None, Some(64)]);
     let d = s.dense_rows_kernel(GgmlType::Q8_0, 4096, 2048).unwrap();
     assert_eq!((d.name, d.rpg, d.wg, d.wave), ("mvd_q8_0", 8, 128, 64));
+    let d = s.dense_rows_kernel(GgmlType::Q4_K, 3072, 9216).unwrap();
+    assert_eq!((d.name, d.rpg, d.wg), ("mvd_q4_k_96", 48, 0));
 }
