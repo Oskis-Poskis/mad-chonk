@@ -80,15 +80,21 @@ fn main() {
     }
     opt.ctx = match parsed("--ctx", "131072").parse::<u32>() {
         Ok(c) if (16384..=524288).contains(&c) && c.is_multiple_of(4096) => c,
-        _ => die(format!("--ctx {}: multiple of 4096 in 16384..=524288", parsed("--ctx", "131072"))),
+        _ => die(format!(
+            "--ctx {}: multiple of 4096 in 16384..=524288",
+            parsed("--ctx", "131072")
+        )),
     };
     opt.kv_q8 = match parsed("--kv", if opt.ctx > 65536 { "q8" } else { "f16" }).as_str() {
         "q8" => true,
         "f16" => false,
         o => die(format!("--kv {o}: q8 or f16")),
     };
-    let dflash2_path = arg("--dflash2")
-        .or_else(|| std::env::var("AMD_ENGINE_DFLASH2").ok().filter(|s| !s.is_empty()));
+    let dflash2_path = arg("--dflash2").or_else(|| {
+        std::env::var("AMD_ENGINE_DFLASH2")
+            .ok()
+            .filter(|s| !s.is_empty())
+    });
     if let Some(p) = dflash2_path {
         let pb = std::path::PathBuf::from(&p);
         if !pb.is_file() {
@@ -118,7 +124,9 @@ fn main() {
     } else if let Some(m) = arg("--margins") {
         let v: Vec<f32> = m.split(',').filter_map(|x| x.parse().ok()).collect();
         if !(2..=max_spec).contains(&v.len()) {
-            die(format!("--margins {m}: 2 to {max_spec} numbers, e.g. 0.5,1"));
+            die(format!(
+                "--margins {m}: 2 to {max_spec} numbers, e.g. 0.5,1"
+            ));
         }
         margins = Some(v);
     }
@@ -127,8 +135,11 @@ fn main() {
     // passes T (default 3; the adapter's pass/rem rows). The engine reads them from the environment
     // (AMD_ENGINE_LOOP / AMD_ENGINE_LOOP_PASSES). Phase 1: plain steps and prefill run the loop;
     // speculation is off (per-request `loop_passes: 1` still gives the bit-identical stock bypass).
-    let loop_adapter = arg("--loop-adapter")
-        .or_else(|| std::env::var("AMD_ENGINE_LOOP").ok().filter(|s| !s.is_empty()));
+    let loop_adapter = arg("--loop-adapter").or_else(|| {
+        std::env::var("AMD_ENGINE_LOOP")
+            .ok()
+            .filter(|s| !s.is_empty())
+    });
     if let Some(path) = &loop_adapter {
         // SAFETY: before the worker thread starts; the engine's build reads these once at load.
         unsafe {
@@ -156,7 +167,11 @@ fn main() {
         engine::spec::suffix::SuffixSpec::Off
     } else {
         let raw = arg("--suffix")
-            .or_else(|| std::env::var("AMD_ENGINE_SUFFIX").ok().filter(|s| !s.is_empty()))
+            .or_else(|| {
+                std::env::var("AMD_ENGINE_SUFFIX")
+                    .ok()
+                    .filter(|s| !s.is_empty())
+            })
             .unwrap_or_else(|| "auto".into());
         engine::spec::suffix::SuffixSpec::parse(&raw).unwrap_or_else(|e| die(e))
     };
@@ -334,32 +349,28 @@ fn main() {
     } else {
         std::env::var("AMD_ENGINE_DRAFT_BRIDGE").as_deref() == Ok("1")
     };
-    if draft_bridge {
-        if let Some(p) = opt.suffix.as_mut() {
-            let mut bp = engine::spec::suffix::BridgePolicy::DEFAULT;
-            if let Ok(v) = std::env::var("AMD_ENGINE_BRIDGE_MIN_K") {
-                if let Ok(k) = v.parse::<usize>() {
-                    if k >= engine::spec::suffix::KMIN {
-                        bp.min_k[engine::spec::suffix::Region::Answer as usize] = Some(k);
-                        bp.min_k[engine::spec::suffix::Region::Call as usize] = Some(k.min(6));
-                    }
-                }
-            }
-            if let Ok(v) = std::env::var("AMD_ENGINE_BRIDGE_MIN_EXT") {
-                if let Ok(m) = v.parse::<usize>() {
-                    if m >= 1 {
-                        bp.min_ext = m;
-                    }
-                }
-            }
-            if let Ok(v) = std::env::var("AMD_ENGINE_BRIDGE_GAP") {
-                bp.allow_gap = v != "0";
-            }
-            if let Ok(v) = std::env::var("AMD_ENGINE_BRIDGE_CORROBORATE") {
-                bp.corroborate = v != "0";
-            }
-            p.bridge = Some(bp);
+    if draft_bridge && let Some(p) = opt.suffix.as_mut() {
+        let mut bp = engine::spec::suffix::BridgePolicy::DEFAULT;
+        if let Ok(v) = std::env::var("AMD_ENGINE_BRIDGE_MIN_K")
+            && let Ok(k) = v.parse::<usize>()
+            && k >= engine::spec::suffix::KMIN
+        {
+            bp.min_k[engine::spec::suffix::Region::Answer as usize] = Some(k);
+            bp.min_k[engine::spec::suffix::Region::Call as usize] = Some(k.min(6));
         }
+        if let Ok(v) = std::env::var("AMD_ENGINE_BRIDGE_MIN_EXT")
+            && let Ok(m) = v.parse::<usize>()
+            && m >= 1
+        {
+            bp.min_ext = m;
+        }
+        if let Ok(v) = std::env::var("AMD_ENGINE_BRIDGE_GAP") {
+            bp.allow_gap = v != "0";
+        }
+        if let Ok(v) = std::env::var("AMD_ENGINE_BRIDGE_CORROBORATE") {
+            bp.corroborate = v != "0";
+        }
+        p.bridge = Some(bp);
     }
     let (tx, rx) = std::sync::mpsc::channel();
     let loaded = Arc::new(AtomicBool::new(false));

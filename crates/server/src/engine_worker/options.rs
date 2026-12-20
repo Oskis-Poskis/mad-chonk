@@ -1,8 +1,8 @@
 //! How the engine thread is set up.
 
+use super::DraftVocab;
 use crate::tower::VisionOptions;
 use engine::spec;
-use super::DraftVocab;
 use std::time::Duration;
 
 pub struct Options {

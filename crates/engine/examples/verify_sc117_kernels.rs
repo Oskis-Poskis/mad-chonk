@@ -37,7 +37,10 @@ fn main() {
         }
         let k = t.dims[0];
         let rows = t.dims[1] as u32;
-        if k < 256 || k > 8192 || rows > 8192 || (k % 256 != 0 && t.ty != GgmlType::F32 && t.ty != GgmlType::BF16) {
+        if !(256..=8192).contains(&k)
+            || rows > 8192
+            || (!k.is_multiple_of(256) && t.ty != GgmlType::F32 && t.ty != GgmlType::BF16)
+        {
             continue;
         }
         if !seen.insert((t.ty, k)) {
@@ -57,21 +60,42 @@ fn main() {
 
         let run_mv = |mv: &MatVec, name: &str| -> f32 {
             gpu.once(|r| {
-                mv.record_batch(r, dt.ty, dt.addr, k, rows, x_buf.addr, y_buf.addr, &Batch::ONE);
+                mv.record_batch(
+                    r,
+                    dt.ty,
+                    dt.addr,
+                    k,
+                    rows,
+                    x_buf.addr,
+                    y_buf.addr,
+                    &Batch::ONE,
+                );
                 r.barrier_host();
-            }).unwrap();
+            })
+            .unwrap();
             let mut yb = vec![0u8; rows as usize * 4];
             gpu.download(&y_buf, 0, &mut yb).unwrap();
-            let y_gpu: Vec<f32> = yb.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
+            let y_gpu: Vec<f32> = yb
+                .chunks_exact(4)
+                .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+                .collect();
             let mut max_err = 0.0f32;
             let mut max_rel = 0.0f32;
             for i in 0..rows as usize {
                 let err = (y_gpu[i] - y_cpu[i]).abs();
                 let rel = err / y_cpu[i].abs().max(1e-4);
-                if err > max_err { max_err = err; }
-                if rel > max_rel { max_rel = rel; }
+                if err > max_err {
+                    max_err = err;
+                }
+                if rel > max_rel {
+                    max_rel = rel;
+                }
             }
-            println!("{name:12} {:10} K={k:4} R={rows:4} ({:35}): max_abs={max_err:.3e} max_rel={max_rel:.3e}", dt.ty.name(), t.name);
+            println!(
+                "{name:12} {:10} K={k:4} R={rows:4} ({:35}): max_abs={max_err:.3e} max_rel={max_rel:.3e}",
+                dt.ty.name(),
+                t.name
+            );
             max_err
         };
 
@@ -90,22 +114,53 @@ fn main() {
             let wt = gpu.buffer(Heap::Device, ws).unwrap();
             let x16_hi = gpu.buffer(Heap::Device, xs).unwrap();
             let x16_lo = gpu.buffer(Heap::Device, xs).unwrap();
-            let c_buf = gpu.buffer(Heap::Device, (engine::gemm::pad(rows) as u64) * 64 * 4).unwrap();
+            let c_buf = gpu
+                .buffer(Heap::Device, (engine::gemm::pad(rows) as u64) * 64 * 4)
+                .unwrap();
             gpu.once(|r| {
                 gemm.record_decode(r, dt.ty, dt.addr, k as u32, rows, wt.addr);
-                gemm.record_pack(r, x_buf.addr, k as u32, k as u32, 1, x16_hi.addr, x16_lo.addr);
+                gemm.record_pack(
+                    r,
+                    x_buf.addr,
+                    k as u32,
+                    k as u32,
+                    1,
+                    x16_hi.addr,
+                    x16_lo.addr,
+                );
                 r.barrier();
-                gemm.record_mul(r, wt.addr, rows, k as u32, x16_hi.addr, x16_lo.addr, 1, c_buf.addr, engine::gemm::pad(rows));
+                gemm.record_mul(
+                    r,
+                    wt.addr,
+                    rows,
+                    k as u32,
+                    x16_hi.addr,
+                    x16_lo.addr,
+                    1,
+                    c_buf.addr,
+                    engine::gemm::pad(rows),
+                );
                 r.barrier_host();
-            }).unwrap();
+            })
+            .unwrap();
             let mut cb = vec![0u8; rows as usize * 4];
             gpu.download(&c_buf, 0, &mut cb).unwrap();
-            let y_gpu: Vec<f32> = cb.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
+            let y_gpu: Vec<f32> = cb
+                .chunks_exact(4)
+                .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+                .collect();
             for i in 0..rows as usize {
                 let err = (y_gpu[i] - y_cpu[i]).abs();
-                if err > e3 { e3 = err; }
+                if err > e3 {
+                    e3 = err;
+                }
             }
-            println!("{:12} {:10} K={k:4} R={rows:4} ({:35}): max_abs={e3:.3e}", "dq+gemm_s", dt.ty.name(), t.name);
+            println!(
+                "{:12} {:10} K={k:4} R={rows:4} ({:35}): max_abs={e3:.3e}",
+                "dq+gemm_s",
+                dt.ty.name(),
+                t.name
+            );
             gpu.free(wt);
             gpu.free(x16_hi);
             gpu.free(x16_lo);

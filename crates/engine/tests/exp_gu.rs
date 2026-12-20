@@ -95,18 +95,56 @@ fn gu_vs_three() {
     let mut st = Staging::new(&g, 64 << 20).unwrap();
     let want = std::env::var("GU_TYPE").unwrap_or("IQ4_XS".into());
     let (ty, exp_name, exp_spv, fused_name, fused_spv) = match want.as_str() {
-        "IQ4_XS" => (gguf::GgmlType::IQ4_XS, "gemm_exp_iq4_xs", kernels::GEMM_EXP_IQ4_XS, "gemm_expgu_iq4_xs", kernels::GEMM_EXPGU_IQ4_XS),
-        "IQ3_S" => (gguf::GgmlType::IQ3_S, "gemm_exp_iq3_s", kernels::GEMM_EXP_IQ3_S, "gemm_expgu_iq3_s", kernels::GEMM_EXPGU_IQ3_S),
-        "IQ3_XXS" => (gguf::GgmlType::IQ3_XXS, "gemm_exp_iq3_xxs", kernels::GEMM_EXP_IQ3_XXS, "gemm_expgu_iq3_xxs", kernels::GEMM_EXPGU_IQ3_XXS),
-        "IQ2_S" => (gguf::GgmlType::IQ2_S, "gemm_exp_iq2_s", kernels::GEMM_EXP_IQ2_S, "gemm_expgu_iq2_s", kernels::GEMM_EXPGU_IQ2_S),
-        "IQ2_XS" => (gguf::GgmlType::IQ2_XS, "gemm_exp_iq2_xs", kernels::GEMM_EXP_IQ2_XS, "gemm_expgu_iq2_xs", kernels::GEMM_EXPGU_IQ2_XS),
-        "IQ2_XXS" => (gguf::GgmlType::IQ2_XXS, "gemm_exp_iq2_xxs", kernels::GEMM_EXP_IQ2_XXS, "gemm_expgu_iq2_xxs", kernels::GEMM_EXPGU_IQ2_XXS),
+        "IQ4_XS" => (
+            gguf::GgmlType::IQ4_XS,
+            "gemm_exp_iq4_xs",
+            kernels::GEMM_EXP_IQ4_XS,
+            "gemm_expgu_iq4_xs",
+            kernels::GEMM_EXPGU_IQ4_XS,
+        ),
+        "IQ3_S" => (
+            gguf::GgmlType::IQ3_S,
+            "gemm_exp_iq3_s",
+            kernels::GEMM_EXP_IQ3_S,
+            "gemm_expgu_iq3_s",
+            kernels::GEMM_EXPGU_IQ3_S,
+        ),
+        "IQ3_XXS" => (
+            gguf::GgmlType::IQ3_XXS,
+            "gemm_exp_iq3_xxs",
+            kernels::GEMM_EXP_IQ3_XXS,
+            "gemm_expgu_iq3_xxs",
+            kernels::GEMM_EXPGU_IQ3_XXS,
+        ),
+        "IQ2_S" => (
+            gguf::GgmlType::IQ2_S,
+            "gemm_exp_iq2_s",
+            kernels::GEMM_EXP_IQ2_S,
+            "gemm_expgu_iq2_s",
+            kernels::GEMM_EXPGU_IQ2_S,
+        ),
+        "IQ2_XS" => (
+            gguf::GgmlType::IQ2_XS,
+            "gemm_exp_iq2_xs",
+            kernels::GEMM_EXP_IQ2_XS,
+            "gemm_expgu_iq2_xs",
+            kernels::GEMM_EXPGU_IQ2_XS,
+        ),
+        "IQ2_XXS" => (
+            gguf::GgmlType::IQ2_XXS,
+            "gemm_exp_iq2_xxs",
+            kernels::GEMM_EXP_IQ2_XXS,
+            "gemm_expgu_iq2_xxs",
+            kernels::GEMM_EXPGU_IQ2_XXS,
+        ),
         _ => panic!("GU_TYPE"),
     };
     let wa = u32::from(std::env::var("GU_WAHEAD").as_deref() == Ok("1"));
     // the served kernels: single f16, pair tiles one k-step ahead
     let exp = g.kernel(exp_name, exp_spv, 32, &[0, 1, 0]).unwrap();
-    let pack = g.kernel("swiglu_pack16", kernels::SWIGLU_PACK16, 32, &[]).unwrap();
+    let pack = g
+        .kernel("swiglu_pack16", kernels::SWIGLU_PACK16, 32, &[])
+        .unwrap();
     let fused = g.kernel(fused_name, fused_spv, 32, &[wa]).unwrap();
     let mut wbufs = Vec::new();
     let mut geom = (0u64, 0u64);

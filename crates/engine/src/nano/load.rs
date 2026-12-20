@@ -195,7 +195,11 @@ fn select_host(
     let peak = (3 * n_layer) as i64 / 4;
     let prior = |block: usize| -> i64 {
         let d = block as i64 - peak;
-        let bonus = if attn.get(block).copied().unwrap_or(false) { 5 } else { 0 };
+        let bonus = if attn.get(block).copied().unwrap_or(false) {
+            5
+        } else {
+            0
+        };
         -(d * d) + bonus
     };
     let options: Vec<Vec<(u64, Vec<usize>)>> = blocks
@@ -255,8 +259,7 @@ fn select_host(
         dp = next;
         hist.push(dp.clone());
     }
-    let units = (target..=total_units)
-        .find(|&u| (1..=max_blocks).any(|l| dp[l][u] != neg))?;
+    let units = (target..=total_units).find(|&u| (1..=max_blocks).any(|l| dp[l][u] != neg))?;
     let l = (1..=max_blocks)
         .filter(|&l| dp[l][units] != neg)
         .max_by_key(|&l| dp[l][units])?;

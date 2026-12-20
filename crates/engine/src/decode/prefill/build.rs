@@ -175,7 +175,7 @@ impl Prefill {
     ) -> Result<Prefill> {
         let (mut a, plan) = Self::plan(ctx, pf_max(), pf_batch());
         let bytes = plan.bytes();
-        let (t, split) = (pf_max() as u64, split());
+        let split = split();
         let np = crate::decode::loop_passes();
         let pstep_bytes = PS_ROUND + 16 * u64::from(pf_batch() / ATT_ROUND);
         let ple_bytes = u64::from(pf_batch()) * 2048 * 4;

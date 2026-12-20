@@ -79,7 +79,10 @@ fn split_chunks(s: &str, max_bytes: usize) -> Vec<&str> {
 
 fn coverage(set: &HashSet<u32>, counts: &[u64]) -> (u64, u64) {
     let total: u64 = counts.iter().sum();
-    let hit: u64 = set.iter().map(|&t| counts.get(t as usize).copied().unwrap_or(0)).sum();
+    let hit: u64 = set
+        .iter()
+        .map(|&t| counts.get(t as usize).copied().unwrap_or(0))
+        .sum();
     (hit, total)
 }
 
@@ -163,12 +166,12 @@ fn run_q4x(args: &[String]) {
         let mut chunks: Vec<(usize, String)> = Vec::new();
         let mut idx = 0usize;
         for p in files {
-            if let Ok(bytes) = std::fs::read(p) {
-                if let Ok(s) = String::from_utf8(bytes) {
-                    for c in split_chunks(&s, CHUNK_BYTES) {
-                        chunks.push((idx, c.to_string()));
-                        idx += 1;
-                    }
+            if let Ok(bytes) = std::fs::read(p)
+                && let Ok(s) = String::from_utf8(bytes)
+            {
+                for c in split_chunks(&s, CHUNK_BYTES) {
+                    chunks.push((idx, c.to_string()));
+                    idx += 1;
                 }
             }
         }
@@ -247,7 +250,13 @@ fn run_q4x(args: &[String]) {
     let n_after_prior = list.len();
 
     let mut rest: Vec<u32> = (0..nv as u32).filter(|&id| !seen[id as usize]).collect();
-    rest.sort_by_key(|&id| (std::cmp::Reverse(total_train[id as usize]), bpe_ranks[id as usize], id));
+    rest.sort_by_key(|&id| {
+        (
+            std::cmp::Reverse(total_train[id as usize]),
+            bpe_ranks[id as usize],
+            id,
+        )
+    });
     for id in rest {
         if list.len() >= size {
             break;
@@ -300,44 +309,54 @@ fn run_q4x(args: &[String]) {
         pct(hq, tot)
     );
 
-    if let Some(ref_path) = eval_ref {
-        if let Ok(s) = std::fs::read_to_string(&ref_path) {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) {
-                if let Some(map) = v.get("prompts_t0").and_then(|p| p.as_object()) {
-                    println!("\n=== Out-of-sample qbench ref.json T=0 outputs ===");
-                    println!(
-                        "{:<20} {:>10} {:>10} {:>10}  (misses stock -> q4x-pl)",
-                        "Prompt", "stock", "bpe-40k", "q4x-pl"
-                    );
-                    for (name, entry) in map {
-                        let text = entry.get("text").and_then(|t| t.as_str()).unwrap_or("");
-                        let ids = tok.encode(text, false);
-                        let tot = ids.len() as u64;
-                        let hs = ids.iter().filter(|t| stock_set.contains(t)).count() as u64;
-                        let hb = ids.iter().filter(|t| bpe_set.contains(t)).count() as u64;
-                        let hq = ids.iter().filter(|t| q4x_set.contains(t)).count() as u64;
-                        let us: HashSet<u32> = ids.iter().copied().filter(|t| !stock_set.contains(t)).collect();
-                        let uq: HashSet<u32> = ids.iter().copied().filter(|t| !q4x_set.contains(t)).collect();
-                        println!(
-                            "{:<20} {:>9.3}% {:>9.3}% {:>9.3}%  (static {}->{}, unique/ring {}->{} / {tot} tok)",
-                            name,
-                            pct(hs, tot),
-                            pct(hb, tot),
-                            pct(hq, tot),
-                            tot - hs,
-                            tot - hq,
-                            us.len(),
-                            uq.len()
-                        );
-                    }
-                }
-            }
+    if let Some(ref_path) = eval_ref
+        && let Ok(s) = std::fs::read_to_string(&ref_path)
+        && let Ok(v) = serde_json::from_str::<serde_json::Value>(&s)
+        && let Some(map) = v.get("prompts_t0").and_then(|p| p.as_object())
+    {
+        println!("\n=== Out-of-sample qbench ref.json T=0 outputs ===");
+        println!(
+            "{:<20} {:>10} {:>10} {:>10}  (misses stock -> q4x-pl)",
+            "Prompt", "stock", "bpe-40k", "q4x-pl"
+        );
+        for (name, entry) in map {
+            let text = entry.get("text").and_then(|t| t.as_str()).unwrap_or("");
+            let ids = tok.encode(text, false);
+            let tot = ids.len() as u64;
+            let hs = ids.iter().filter(|t| stock_set.contains(t)).count() as u64;
+            let hb = ids.iter().filter(|t| bpe_set.contains(t)).count() as u64;
+            let hq = ids.iter().filter(|t| q4x_set.contains(t)).count() as u64;
+            let us: HashSet<u32> = ids
+                .iter()
+                .copied()
+                .filter(|t| !stock_set.contains(t))
+                .collect();
+            let uq: HashSet<u32> = ids
+                .iter()
+                .copied()
+                .filter(|t| !q4x_set.contains(t))
+                .collect();
+            println!(
+                "{:<20} {:>9.3}% {:>9.3}% {:>9.3}%  (static {}->{}, unique/ring {}->{} / {tot} tok)",
+                name,
+                pct(hs, tot),
+                pct(hb, tot),
+                pct(hq, tot),
+                tot - hs,
+                tot - hq,
+                us.len(),
+                uq.len()
+            );
         }
     }
 
     let bytes: Vec<u8> = list.iter().flat_map(|t| t.to_le_bytes()).collect();
     std::fs::write(out_path, bytes).unwrap();
-    println!("\nwrote {out_path} ({} ids, {} bytes)", list.len(), list.len() * 4);
+    println!(
+        "\nwrote {out_path} ({} ids, {} bytes)",
+        list.len(),
+        list.len() * 4
+    );
 }
 
 fn main() {

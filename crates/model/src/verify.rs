@@ -110,7 +110,11 @@ pub fn check(m: &Model) -> Result<()> {
         )
     };
     let have = census(m);
-    let bad: Vec<_> = have.iter().filter(|(ty, _)| !supported(*ty)).copied().collect();
+    let bad: Vec<_> = have
+        .iter()
+        .filter(|(ty, _)| !supported(*ty))
+        .copied()
+        .collect();
     if !bad.is_empty() {
         return Err(Error(format!(
             "unsupported tensor types in model: {} (all: {})",
@@ -118,8 +122,13 @@ pub fn check(m: &Model) -> Result<()> {
             spell(&have)
         )));
     }
-    if !m.tensor("per_layer_token_embd.weight").is_some_and(|t| matches!(t.ty, GgmlType::Q8_0 | GgmlType::IQ4_NL)) {
-        return Err(Error("missing or unsupported per_layer_token_embd.weight (need Q8_0 or IQ4_NL)".into()));
+    if !m
+        .tensor("per_layer_token_embd.weight")
+        .is_some_and(|t| matches!(t.ty, GgmlType::Q8_0 | GgmlType::IQ4_NL))
+    {
+        return Err(Error(
+            "missing or unsupported per_layer_token_embd.weight (need Q8_0 or IQ4_NL)".into(),
+        ));
     }
     Ok(())
 }

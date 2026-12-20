@@ -725,10 +725,11 @@ pub(super) fn checkpoint_pinned(
     let t0 = crate::decode::trace::mono();
     let l = dec.checkpoints();
     let held = l.len();
-    if l.len() >= CKPT_SLOTS && !l.contains(&(len as u32)) {
-        if let Some(i) = pick_ckpt_victim(&l, keep, pin_prefix) {
-            dec.checkpoint_drop(l[i]);
-        }
+    if l.len() >= CKPT_SLOTS
+        && !l.contains(&(len as u32))
+        && let Some(i) = pick_ckpt_victim(&l, keep, pin_prefix)
+    {
+        dec.checkpoint_drop(l[i]);
     }
     match dec.checkpoint(len as u32, mtp_tok) {
         Ok(()) => st.ckpts += 1,

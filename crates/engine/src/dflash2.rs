@@ -1678,28 +1678,28 @@ impl<'g> Dflash2<'g> {
         if profile {
             static PRINTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             let n = PRINTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if n == 12 {
-                if let Some(tm) = &t {
+            if n == 12
+                && let Some(tm) = &t
+            {
+                eprintln!(
+                    "=== DFLASH2 PROFILE (total_us={:.1}, inj_n={inj_n}, head_rows={head_rows}) ===",
+                    tm.total_us
+                );
+                let mut by_name: std::collections::BTreeMap<&str, (f64, usize)> =
+                    Default::default();
+                for (name, us) in &tm.each {
+                    let e = by_name.entry(name).or_insert((0.0, 0));
+                    e.0 += *us;
+                    e.1 += 1;
+                }
+                let mut rows: Vec<_> = by_name.into_iter().collect();
+                rows.sort_by(|a, b| b.1.0.total_cmp(&a.1.0));
+                for (name, (us, cnt)) in rows {
                     eprintln!(
-                        "=== DFLASH2 PROFILE (total_us={:.1}, inj_n={inj_n}, head_rows={head_rows}) ===",
-                        tm.total_us
+                        "  {name:<26} {:7.1} us ({cnt:3}x, avg {:5.1} us)",
+                        us,
+                        us / cnt as f64
                     );
-                    let mut by_name: std::collections::BTreeMap<&str, (f64, usize)> =
-                        Default::default();
-                    for (name, us) in &tm.each {
-                        let e = by_name.entry(name).or_insert((0.0, 0));
-                        e.0 += *us;
-                        e.1 += 1;
-                    }
-                    let mut rows: Vec<_> = by_name.into_iter().collect();
-                    rows.sort_by(|a, b| b.1.0.total_cmp(&a.1.0));
-                    for (name, (us, cnt)) in rows {
-                        eprintln!(
-                            "  {name:<26} {:7.1} us ({cnt:3}x, avg {:5.1} us)",
-                            us,
-                            us / cnt as f64
-                        );
-                    }
                 }
             }
         }

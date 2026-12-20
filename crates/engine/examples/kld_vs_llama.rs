@@ -16,7 +16,9 @@ fn read_exact_u32(r: &mut impl Read) -> u32 {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let kld_path = args.first().expect("usage: kld_vs_llama <base.kld> [--kv q8|f16] [--limit N]");
+    let kld_path = args
+        .first()
+        .expect("usage: kld_vs_llama <base.kld> [--kv q8|f16] [--limit N]");
     let kv_q8 = !args.windows(2).any(|w| w[0] == "--kv" && w[1] == "f16");
     let limit: Option<usize> = args
         .windows(2)
@@ -41,7 +43,7 @@ fn main() {
     let first = n_ctx / 2;
     let n_eval_total = n_ctx - 1 - first;
     let n_eval = limit.map_or(n_eval_total, |l| l.min(n_eval_total));
-    let nv = 2 * ((n_vocab + 1) / 2) + 4;
+    let nv = 2 * n_vocab.div_ceil(2) + 4;
 
     let model_path = model::gguf::locate::find_model().expect("find model");
     let w = model::Weights::open(&model_path).expect("open model");
@@ -73,17 +75,29 @@ fn main() {
     // Prefill 0..first in chunks of 1024
     let mut pos = 0usize;
     while pos < first {
-        let max_chunk = if std::env::var("PF_EXACT").is_ok_and(|v| v == "1") { 64 } else { 1024 };
+        let max_chunk = if std::env::var("PF_EXACT").is_ok_and(|v| v == "1") {
+            64
+        } else {
+            1024
+        };
         let len = (first - pos).min(max_chunk);
         for i in 0..len {
             let emb = model::ple::embedding(&w, &ple_rows[pos + i]);
             ple_buf[i * 2048..(i + 1) * 2048].copy_from_slice(&emb);
         }
-        dec.prefill(&toks[pos..pos + len], pos as u32, &ple_buf[..len * 2048], false)
-            .expect("prefill");
+        dec.prefill(
+            &toks[pos..pos + len],
+            pos as u32,
+            &ple_buf[..len * 2048],
+            false,
+        )
+        .expect("prefill");
         pos += len;
     }
-    eprintln!("prefilled {first} tokens in {:.2}s", t0.elapsed().as_secs_f64());
+    eprintln!(
+        "prefilled {first} tokens in {:.2}s",
+        t0.elapsed().as_secs_f64()
+    );
 
     // Evaluate positions first .. first + n_eval using 4-token verify windows
     let t1 = Instant::now();
@@ -161,8 +175,17 @@ fn main() {
                 }
             }
             if count < 8 || kld > 1.0 {
-                eprintln!("  pos={} tok_in={} tok_tgt={} kld={:.6} imax={} imax_base={} nll={:.3} nll_base={:.3}",
-                    p0 + c, toks[p0 + c], target_tok, kld, imax, imax_base, nll, nll_base);
+                eprintln!(
+                    "  pos={} tok_in={} tok_tgt={} kld={:.6} imax={} imax_base={} nll={:.3} nll_base={:.3}",
+                    p0 + c,
+                    toks[p0 + c],
+                    target_tok,
+                    kld,
+                    imax,
+                    imax_base,
+                    nll,
+                    nll_base
+                );
             }
             sum_kld += kld;
             sum_kld2 += kld * kld;
@@ -196,12 +219,18 @@ fn main() {
     let ppl_q = (sum_nll / count as f64).exp();
     let ppl_base = (sum_nll_base / count as f64).exp();
 
-    println!("Evaluated {count} positions in {:.2}s (kv_q8={kv_q8})", t1.elapsed().as_secs_f64());
+    println!(
+        "Evaluated {count} positions in {:.2}s (kv_q8={kv_q8})",
+        t1.elapsed().as_secs_f64()
+    );
     println!("Mean    PPL(Q)    : {ppl_q:.6} (base {ppl_base:.6})");
     println!("Mean    KLD       : {mean_kld:.6} +/- {err_kld:.6}");
     println!("Maximum KLD       : {max_kld:.6}");
     println!("99.9%   KLD       : {p999_kld:.6}");
     println!("Same top p        : {same_top_pct:.3}% ({n_same_top}/{count})");
     println!("Mean    Δp        : {mean_dp_pct:.4}%");
-    println!("RMS     Δp        : {rms_dp_pct:.4}% (max {:.4}%)", 100.0 * max_p_diff);
+    println!(
+        "RMS     Δp        : {rms_dp_pct:.4}% (max {:.4}%)",
+        100.0 * max_p_diff
+    );
 }

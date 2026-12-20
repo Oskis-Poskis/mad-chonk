@@ -778,7 +778,11 @@ struct HotCache {
 
 impl HotCache {
     fn write_jobs(&mut self, jobs: &[(u64, u64, u64)]) {
-        assert!(jobs.len() <= HOT_STEP_JOBS as usize, "too many hot jobs {}", jobs.len());
+        assert!(
+            jobs.len() <= HOT_STEP_JOBS as usize,
+            "too many hot jobs {}",
+            jobs.len()
+        );
         let b = unsafe { self.jobs.bytes_mut() };
         b[0..8].copy_from_slice(&(jobs.len() as u64).to_le_bytes());
         for (j, &(src, dst, bytes)) in jobs.iter().enumerate() {
@@ -853,7 +857,11 @@ impl HotCache {
                         .slots
                         .iter()
                         .filter_map(|v| *v)
-                        .min_by(|&a, &b| hl.counts[a as usize].cmp(&hl.counts[b as usize]).then(a.cmp(&b)))
+                        .min_by(|&a, &b| {
+                            hl.counts[a as usize]
+                                .cmp(&hl.counts[b as usize])
+                                .then(a.cmp(&b))
+                        })
                         .unwrap();
                     if hl.counts[e] <= hl.counts[victim as usize] + HOT_MARGIN {
                         continue;
@@ -1072,7 +1080,7 @@ impl<'g> NanoDecoder<'g> {
     ) -> Result<NanoDecoder<'g>> {
         let weights = NanoWeightsW::from_weights(w, cfg);
         let k = NanoKernels::new(gpu)?;
-        let eps = cfg.rms_eps as f32;
+        let eps = cfg.rms_eps;
 
         // scratch arena: per-token buffers + one shared per-layer scratch block. Every
         // sub-allocation starts at a 256-byte boundary. All layers reuse the same block: the
@@ -1194,7 +1202,8 @@ impl<'g> NanoDecoder<'g> {
             let mut st = Staging::new(gpu, 64 << 20)?;
             let layer_zero = vec![
                 0u8;
-                (GDN_H as u64 * GDN_V as u64 * GDN_D as u64 * 4 + 4 * GDN_CH as u64 * 4) as usize
+                (GDN_H as u64 * GDN_V as u64 * GDN_D as u64 * 4 + 4 * GDN_CH as u64 * 4)
+                    as usize
             ];
             let zero = layer_zero;
             let result = (|| {
@@ -1308,7 +1317,10 @@ impl<'g> NanoDecoder<'g> {
             }
             let mut tensors = Vec::new();
             for up in [true, false] {
-                let name = format!("blk.{il}.ffn_{}_exps.weight", if up { "up" } else { "down" });
+                let name = format!(
+                    "blk.{il}.ffn_{}_exps.weight",
+                    if up { "up" } else { "down" }
+                );
                 let Some(t) = dw.get(&name) else { continue };
                 if t.heap != Heap::Host {
                     continue;
@@ -1316,7 +1328,11 @@ impl<'g> NanoDecoder<'g> {
                 let stride = t.bytes / NE as u64;
                 assert_eq!(stride * NE as u64, t.bytes, "expert stride {name}");
                 assert_eq!(stride % 256, 0, "expert stride alignment {name}: {stride}");
-                tensors.push(TS { src: t.addr, stride, up });
+                tensors.push(TS {
+                    src: t.addr,
+                    stride,
+                    up,
+                });
             }
             if !tensors.is_empty() {
                 specs.push(LS { layer: il, tensors });
@@ -1342,7 +1358,7 @@ impl<'g> NanoDecoder<'g> {
         }
         let mut tables = gpu.buffer(Heap::Bar, n_tensors as u64 * NE as u64 * 8)?;
         let mut tab_bytes = vec![0u8; n_tensors * NE as usize * 8];
-        let mut tabs = vec![(0u64, 0u64); N_LAYER as usize];
+        let mut tabs = vec![(0u64, 0u64); N_LAYER];
         let mut layers: Vec<HotLayer> = Vec::new();
         let mut tab_idx = 0usize;
         let mut pool_off = 0u64;
@@ -1359,8 +1375,17 @@ impl<'g> NanoDecoder<'g> {
                 let dst = pool_addr + pool_off;
                 pool_off += cap as u64 * t.stride;
                 let tab_addr = tables.addr + tab_off as u64;
-                if t.up { tabs[ls.layer].0 = tab_addr; } else { tabs[ls.layer].1 = tab_addr; }
-                tensors.push(HotTensor { src: t.src, stride: t.stride, dst, tab_off });
+                if t.up {
+                    tabs[ls.layer].0 = tab_addr;
+                } else {
+                    tabs[ls.layer].1 = tab_addr;
+                }
+                tensors.push(HotTensor {
+                    src: t.src,
+                    stride: t.stride,
+                    dst,
+                    tab_off,
+                });
                 expert_bytes += t.stride;
                 tab_idx += 1;
             }
@@ -1373,7 +1398,10 @@ impl<'g> NanoDecoder<'g> {
                 expert_bytes,
             });
         }
-        assert!(pool_off <= pool_size, "hot cache {pool_off} B > pool {pool_size} B");
+        assert!(
+            pool_off <= pool_size,
+            "hot cache {pool_off} B > pool {pool_size} B"
+        );
         {
             let b = unsafe { tables.bytes_mut() };
             b[..tab_bytes.len()].copy_from_slice(&tab_bytes);
@@ -1938,7 +1966,7 @@ impl<'g> NanoDecoder<'g> {
                 match ffn {
                     NanoFfnW::Moe(m) => {
                         let ms = ls.moe.unwrap();
-                        let (up_tab, dn_tab) = self.hot.as_ref().map_or((0, 0), |h| h.tabs[il as usize]);
+                        let (up_tab, dn_tab) = self.hot.as_ref().map_or((0, 0), |h| h.tabs[il]);
                         let up_b = Batch {
                             slots: NU,
                             expert_cols: 1,

@@ -152,7 +152,10 @@ fn serve(
     if let (Ok(()), Some(df_path)) = (&result, &opt.dflash2) {
         let df_reserve = opt.reserve.min(256 << 20);
         match dec.attach_dflash2(df_path, df_reserve) {
-            Ok(()) => eprintln!("engine: DFlash2 drafter attached from {}", df_path.display()),
+            Ok(()) => eprintln!(
+                "engine: DFlash2 drafter attached from {}",
+                df_path.display()
+            ),
             Err(gpu::Error::OutOfBudget { .. }) => eprintln!(
                 "engine: DFlash2 skipped (insufficient VRAM headroom for {}); falling back to MTP",
                 df_path.display()
@@ -244,7 +247,10 @@ fn serve(
         } = job;
         // Looped adapter (alesha-v3): the request's pass count, or the built count (1 = the
         // bit-identical stock bypass).
-        if let Err(e) = dec.set_loop_passes(req.loop_passes.map_or(dec.loop_passes_max(), |p| p as usize)) {
+        if let Err(e) = dec.set_loop_passes(
+            req.loop_passes
+                .map_or(dec.loop_passes_max(), |p| p as usize),
+        ) {
             sink.finish(Err(Failure::Internal(e.to_string())));
             continue;
         }

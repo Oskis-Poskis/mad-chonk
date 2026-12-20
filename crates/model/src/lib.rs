@@ -16,10 +16,10 @@ pub mod ple;
 
 mod config;
 pub use config::*;
-pub mod looped;
 pub mod draft;
-pub mod nano;
 mod load;
+pub mod looped;
+pub mod nano;
 pub mod verify;
 
 #[derive(Debug)]

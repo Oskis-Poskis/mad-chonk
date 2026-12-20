@@ -303,6 +303,7 @@ impl Looped {
     /// The workspace entry of extra pass `p` (1..T): reads the anchor and mprev snapshots
     /// (token-major `[n][8192]`), writes h to `res_out` (`[n][8192]`). `n = 1` is the decode step's
     /// one-token scratch; a prefill chunk spreads the tokens over grid y.
+    #[allow(clippy::too_many_arguments)]
     pub fn record_entry(
         &self,
         r: &mut Recorder<'_>,
@@ -355,6 +356,7 @@ impl Looped {
     /// The cross-pass mixer of core layer `il` at extra pass `p` (1..T), in place on `h`
     /// (`[n][8192]`): reads the mprev snapshot (`[n][8192]`), the mixer's ns (`[n][8192]`)
     /// and the rank-128 projection (`[n][128]`).
+    #[allow(clippy::too_many_arguments)]
     pub fn record_mixer(
         &self,
         r: &mut Recorder<'_>,

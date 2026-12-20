@@ -283,7 +283,7 @@ async fn models(State(app): State<Arc<App>>) -> Json<Value> {
     let active = app
         .loaded
         .load(Ordering::Acquire)
-        .then(|| engine::decode::pf_max())
+        .then(engine::decode::pf_max)
         .filter(|n| *n > 0);
     if let Some(n) = active.or_else(engine::decode::Decoder::prefill_chunk) {
         config["prefill_chunk_tokens"] = json!(n);

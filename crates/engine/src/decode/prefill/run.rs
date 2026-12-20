@@ -214,22 +214,22 @@ impl<'g> Decoder<'g> {
             r.barrier();
             self.pf_mtp(&mut r, pf, n, nr, a.res);
         }
-        if df_take > 0 {
-            if let Some(df) = &self.dflash2 {
-                r.barrier();
-                df.record_inject_prefill_gemm(
-                    &mut r,
-                    &pf.gemm,
-                    &self.k.mv,
-                    a.wbig,
-                    a.fam,
-                    a.fam_bytes,
-                    pos0,
-                    nr,
-                    df_take,
-                    pf.exact,
-                );
-            }
+        if df_take > 0
+            && let Some(df) = &self.dflash2
+        {
+            r.barrier();
+            df.record_inject_prefill_gemm(
+                &mut r,
+                &pf.gemm,
+                &self.k.mv,
+                a.wbig,
+                a.fam,
+                a.fam_bytes,
+                pos0,
+                nr,
+                df_take,
+                pf.exact,
+            );
         }
         r.barrier_host();
         Ok((r.finish()?, a.res))
@@ -419,10 +419,10 @@ impl<'g> Decoder<'g> {
         } else {
             self.h_src = HSrc::Lost;
         }
-        if df_take > 0 {
-            if let Some(df) = self.dflash2.as_mut() {
-                df.advance_window(pos + (nr - df_take), df_take);
-            }
+        if df_take > 0
+            && let Some(df) = self.dflash2.as_mut()
+        {
+            df.advance_window(pos + (nr - df_take), df_take);
         }
         Ok(t)
     }

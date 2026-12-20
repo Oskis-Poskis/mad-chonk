@@ -480,7 +480,7 @@ pub fn generate_in(
             && (!df_fallback
                 || pos0 <= crate::dflash2::WINDOW as usize
                 || df_ema >= 1.5
-                || df_fallback_probe % 8 == 0);
+                || df_fallback_probe.is_multiple_of(8));
         if turn_use_df && proposal.is_none() && !round_use_df {
             df_fallback_probe += 1;
         }
@@ -689,7 +689,7 @@ pub fn generate_in(
             .collect();
         tl.params_s += lap(&mut t);
         let pr = Probe::start(dec);
-        let (outs, tm) = dec.window(&toks, pos0 as u32, &ples, &params)?;
+        let (outs, tm) = dec.window(&toks, pos0 as u32, ples, &params)?;
         let trunk_s = pr.end(dec, Side::Trunk, &mut tl);
         st.trunk_s += trunk_s;
         t = Instant::now();
@@ -800,10 +800,8 @@ pub fn generate_in(
             } else {
                 bridge_cooldown = bridge_cooldown.saturating_sub(1);
             }
-            if !was_dflash2 {
-                if let Some(h) = &mut history {
-                    h.observe(n_cols > 1);
-                }
+            if !was_dflash2 && let Some(h) = &mut history {
+                h.observe(n_cols > 1);
             }
         }
         eog = v.eog;

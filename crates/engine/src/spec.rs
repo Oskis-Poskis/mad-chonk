@@ -117,7 +117,7 @@ pub fn draft_vocab_from_ids(special: &[u32], ranked: &[u32], limit: usize) -> Ve
 
 /// Parses a little-endian `.u32` draft shortlist file.
 pub fn parse_draft_vocab_bytes(raw: &[u8]) -> std::result::Result<Vec<u32>, String> {
-    if raw.is_empty() || raw.len() % 4 != 0 {
+    if raw.is_empty() || !raw.len().is_multiple_of(4) {
         return Err(format!(
             "draft vocab file size {} is empty or not a multiple of 4 bytes",
             raw.len()

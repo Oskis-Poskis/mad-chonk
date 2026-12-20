@@ -78,7 +78,12 @@ fn argmax(v: &[f32]) -> usize {
 
 /// Feeds `ids` one token at a time through the decode step, then generates `n_gen` greedy tokens;
 /// returns the generated tokens and their logits. The PLE rows come from the sequence as in `e2e`.
-fn generate(dec: &mut Decoder, w: &model::Weights, ids: &[u32], n_gen: usize) -> (Vec<u32>, Vec<Vec<f32>>) {
+fn generate(
+    dec: &mut Decoder,
+    w: &model::Weights,
+    ids: &[u32],
+    n_gen: usize,
+) -> (Vec<u32>, Vec<Vec<f32>>) {
     let np = ids.len();
     let mut seq = ids.to_vec();
     let mut gl: Vec<Vec<f32>> = Vec::new();
@@ -96,7 +101,9 @@ fn generate(dec: &mut Decoder, w: &model::Weights, ids: &[u32], n_gen: usize) ->
             )
         };
         let ple = model::ple::embedding(w, &row);
-        let (o, _) = dec.step(cur, pos as u32, &ple, &SampleParams::greedy()).unwrap();
+        let (o, _) = dec
+            .step(cur, pos as u32, &ple, &SampleParams::greedy())
+            .unwrap();
         if pos + 1 >= np {
             gl.push(dec.logits().unwrap());
             seq.push(o.token);
@@ -190,11 +197,7 @@ fn looped_vs_reference() {
             } else {
                 let m = lc[ct] - lc[gt];
                 println!("  {name} step {i}: GPU {gt}, oracle {ct}, oracle margin {m:.4}");
-                if m <= TIE {
-                    ties += 1
-                } else {
-                    bad_c += 1
-                }
+                if m <= TIE { ties += 1 } else { bad_c += 1 }
             }
         }
         println!(

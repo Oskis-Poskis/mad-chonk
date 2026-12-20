@@ -322,24 +322,23 @@ impl<'g> Decoder<'g> {
                 let pending = (il > 1).then(|| moe_out(p));
                 self.pf_mixer(r, pf, &l.hc_attn, p.n, a.res, pending, a.inj[0]);
                 r.barrier();
-                if df_take > 0 {
-                    if let (Some(df), Some(slot)) = (&self.dflash2, crate::dflash2::target_slot(il))
-                    {
-                        let df_start = nr - df_take;
-                        for &q in parts {
-                            let lo = q.at.max(df_start);
-                            let hi = (q.at + q.nr).min(nr);
-                            if hi > lo {
-                                let qa = base.part(q);
-                                df.record_capture_prefill_at(
-                                    r,
-                                    qa.mixed,
-                                    lo - q.at,
-                                    hi - lo,
-                                    lo - df_start,
-                                    slot,
-                                );
-                            }
+                if df_take > 0
+                    && let (Some(df), Some(slot)) = (&self.dflash2, crate::dflash2::target_slot(il))
+                {
+                    let df_start = nr - df_take;
+                    for &q in parts {
+                        let lo = q.at.max(df_start);
+                        let hi = (q.at + q.nr).min(nr);
+                        if hi > lo {
+                            let qa = base.part(q);
+                            df.record_capture_prefill_at(
+                                r,
+                                qa.mixed,
+                                lo - q.at,
+                                hi - lo,
+                                lo - df_start,
+                                slot,
+                            );
                         }
                     }
                 }
@@ -386,22 +385,22 @@ impl<'g> Decoder<'g> {
                     self.save_ahead(r, pos0 + p.at + p.nr, Saved::Mtp);
                 }
             }
-            if df_take > 0 {
-                if let Some(df) = &self.dflash2 {
-                    r.barrier();
-                    df.record_inject_prefill_gemm(
-                        r,
-                        &pf.gemm,
-                        &self.k.mv,
-                        base.wbig,
-                        base.fam,
-                        base.fam_bytes,
-                        pos0,
-                        nr,
-                        df_take,
-                        pf.exact,
-                    );
-                }
+            if df_take > 0
+                && let Some(df) = &self.dflash2
+            {
+                r.barrier();
+                df.record_inject_prefill_gemm(
+                    r,
+                    &pf.gemm,
+                    &self.k.mv,
+                    base.wbig,
+                    base.fam,
+                    base.fam_bytes,
+                    pos0,
+                    nr,
+                    df_take,
+                    pf.exact,
+                );
             }
             r.barrier();
             for &p in parts {

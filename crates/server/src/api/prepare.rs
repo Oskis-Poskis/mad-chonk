@@ -459,9 +459,13 @@ mod prefix_pin_tests {
 
     #[test]
     fn detects_single_and_double_system_tools_blocks() {
-        let single = "<|im_start|>system\nYou are helpful.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n";
+        let single =
+            "<|im_start|>system\nYou are helpful.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n";
         let end = system_tools_prefix_byte_end(single);
-        assert_eq!(&single[..end], "<|im_start|>system\nYou are helpful.<|im_end|>\n");
+        assert_eq!(
+            &single[..end],
+            "<|im_start|>system\nYou are helpful.<|im_end|>\n"
+        );
         assert!(single[end..].starts_with("<|im_start|>user"));
 
         let tools_and_sys = "<|im_start|>system\n# Tools\n<tools>{}</tools><|im_end|>\n<|im_start|>system\nCore mandates.<|im_end|>\n<|im_start|>user\nFix bug<|im_end|>\n";
@@ -473,8 +477,14 @@ mod prefix_pin_tests {
         assert!(tools_and_sys[end2..].starts_with("<|im_start|>user"));
 
         // No system block
-        assert_eq!(system_tools_prefix_byte_end("<|im_start|>user\nHi<|im_end|>\n"), 0);
+        assert_eq!(
+            system_tools_prefix_byte_end("<|im_start|>user\nHi<|im_end|>\n"),
+            0
+        );
         // System-only prompt (nothing follows)
-        assert_eq!(system_tools_prefix_byte_end("<|im_start|>system\nOnly sys<|im_end|>\n"), 0);
+        assert_eq!(
+            system_tools_prefix_byte_end("<|im_start|>system\nOnly sys<|im_end|>\n"),
+            0
+        );
     }
 }

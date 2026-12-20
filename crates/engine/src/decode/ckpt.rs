@@ -3,7 +3,6 @@
 use super::*;
 mod ahead;
 mod park;
-mod snapshot;
 pub(super) use ahead::Saved;
 
 /// Checkpoint slots per sequence ([`Decoder::checkpoint`]; 66 MB of host memory each).
@@ -83,9 +82,6 @@ impl Parked {
     pub(crate) fn kv_bytes(&self) -> u64 {
         self.kv.iter().map(|b| b.size).sum()
     }
-    pub(crate) fn checkpoints(&self) -> Vec<u32> {
-        self.slots.iter().map(|s| s.len).collect()
-    }
     /// Host bytes held, without the host blocks of a handed-over sequence
     /// ([`Parked::host_bytes`]).
     pub fn bytes(&self) -> u64 {
@@ -103,17 +99,6 @@ impl<'g> Decoder<'g> {
         let bytes = self.ckpt_parts().iter().map(|p| p.2).sum::<u64>();
         debug_assert!(bytes * CKPT_SLOTS as u64 <= checkpoint_capacity(1));
         bytes
-    }
-
-    /// Apply a committed parking plan. The other checkpoints remain resumable.
-    pub(crate) fn park_thin(&mut self, p: &mut Parked, drop: &[u32]) {
-        let (go, stay): (Vec<Slot>, Vec<Slot>) = std::mem::take(&mut p.slots)
-            .into_iter()
-            .partition(|s| drop.contains(&s.len));
-        debug_assert_eq!(go.len(), drop.len());
-        p.slots = stay;
-        self.slot_free.extend(go.into_iter().map(|s| s.buf));
-        self.trim_free_slots();
     }
 
     /// (source buffer, offset, bytes) of everything that cannot be cut back to an earlier sequence

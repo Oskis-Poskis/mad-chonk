@@ -278,9 +278,12 @@ impl Bufs {
     }
 }
 
+/// Routed-expert GEMM pipelines per GGUF expert type the trunk uses.
+pub(super) type ExpKernels = (Vec<(GgmlType, Kernel)>, Vec<(GgmlType, Kernel)>);
+
 /// Routed-expert GEMM pipelines: `up` fuses relu^2 and writes packed f16 tiles (the down input),
 /// `down` writes the f32 expert outputs. One pipeline per GGUF expert type the trunk uses.
-pub(super) fn exp_kernels(gpu: &Gpu) -> Result<(Vec<(GgmlType, Kernel)>, Vec<(GgmlType, Kernel)>)> {
+pub(super) fn exp_kernels(gpu: &Gpu) -> Result<ExpKernels> {
     let mut up = Vec::new();
     let mut down = Vec::new();
     for (ty, name, spv, r2p, r2p_spv) in [

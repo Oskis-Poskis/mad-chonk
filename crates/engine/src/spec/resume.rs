@@ -66,7 +66,7 @@ pub(super) fn resume(
         if pin_ck != Some(plen as u32) {
             return None;
         }
-        if plen >= r_live + pc.pin_min_tokens && best.map_or(true, |(r, _)| plen > r) {
+        if plen >= r_live + pc.pin_min_tokens && best.is_none_or(|(r, _)| plen > r) {
             Some(plen)
         } else {
             None

@@ -237,11 +237,13 @@ impl<'g> Decoder<'g> {
                 r.barrier();
             }
             layer_body!(il, 0);
-            if lp.is_some() && il + 1 == c0 {
-                snapshot!(lp.unwrap().anchor);
-            }
-            if lp.is_some() && il + 1 == c1 {
-                snapshot!(lp.unwrap().mprev);
+            if let Some(l) = lp {
+                if il + 1 == c0 {
+                    snapshot!(l.anchor);
+                }
+                if il + 1 == c1 {
+                    snapshot!(l.mprev);
+                }
             }
         }
         if let Some(l) = lp {

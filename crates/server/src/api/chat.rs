@@ -1,7 +1,7 @@
 //! The chat completions endpoint.
 
 use super::*;
-
+#[allow(clippy::large_enum_variant)]
 enum Msg {
     Delta(Delta),
     Done {
