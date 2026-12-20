@@ -12,15 +12,19 @@ Both use a Rust host, hand-written GLSL compute kernels, and an OpenAI-compatibl
 
 Measured on an RX 7900 XTX with greedy generation:
 
-| Engine | Model | Context | Prefill | Decode |
-| --- | --- | ---: | ---: | ---: |
-| mad-nano | NemoChonk-Nano-95B-A7B-Preview, UD-IQ2_XXS | 32768 | 2,910.5 tok/s | 170.5 tok/s |
-| mad-queen | Qwen4-35B-A3B, UD-IQ4_XS | 131072 | 5,000–5,250 tok/s | about 300 tok/s |
+| Engine | Model | Context | Prefill (mad-chonk) | Prefill (llama.cpp) | Decode (mad-chonk) | Decode (llama.cpp) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| mad-nano | NemoChonk-Nano-95B-A7B-Preview, UD-IQ2_XXS | 32768 | 2,910.5 tok/s | 717–756 tok/s | 170.5 tok/s | 62.7–66.4 tok/s |
+| mad-queen | Qwen4-35B-A3B, UD-IQ4_XS | 131072 | 5,000–5,250 tok/s | about 2,200 tok/s | about 300 tok/s | 136–147 tok/s |
+
+The llama.cpp references were measured on the same RX 7900 XTX: mad-nano against llama.cpp
+master `76559a2ae` (HIP, `-ngl 99 -fa on -ncmoe 8`) for pp8192/tg256, and mad-queen against
+llama.cpp's Vulkan build at 131072 context. Prompt lengths differ between the two engine rows,
+so compare each engine primarily with its own llama.cpp column.
 
 For mad-nano, the final same-session ABBA run improved prefill by 37.0% and decode by 16.2%
 over the previous branch state, with identical output. Absolute rates vary a few percent with
-desktop load and clocks. For context, llama.cpp on the same machine measured 62.7–66.4 tok/s
-decode and 717–756 tok/s prefill on the same NemoChonk workload.
+desktop load and clocks.
 
 ## Requirements
 
