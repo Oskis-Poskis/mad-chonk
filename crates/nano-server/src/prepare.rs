@@ -10,6 +10,45 @@ pub struct Prepared {
     pub ids: Vec<u32>,
     /// The request offers tools (`[TOOL_CALLS]` markers are parsed).
     pub tools: bool,
+    /// Token length of the stable system+tools prefix (`0` when not computed): a checkpoint
+    /// snapshot there is reusable after compaction or in another session with the same prefix.
+    pub prefix_len: usize,
+}
+
+/// Longest token prefix shared by every request with the same leading system messages, tools,
+/// effort and schema (up to the first non-system message's content). Rendered with an empty first
+/// user message and matched against the real token ids so tokenizer boundary effects are exact.
+fn stable_prefix_len(
+    app: &App,
+    normalized: &Value,
+    tools: Option<&Value>,
+    effort: Option<Effort>,
+    add_gen: bool,
+    schema: Option<&Value>,
+    ids: &[u32],
+) -> usize {
+    if app.tpl.kind() != template::Kind::Nemochonk {
+        return 0;
+    }
+    let Some(msgs) = normalized.as_array() else {
+        return 0;
+    };
+    let mut dummy: Vec<Value> = Vec::new();
+    for m in msgs {
+        if m.get("role").and_then(Value::as_str) != Some("system") {
+            break;
+        }
+        dummy.push(m.clone());
+    }
+    dummy.push(json!({"role": "user", "content": ""}));
+    let Ok(prefix) = app
+        .tpl
+        .render_with(&Value::Array(dummy), tools, effort, add_gen, schema)
+    else {
+        return 0;
+    };
+    let pids = app.tok.encode_ex(&prefix, true, false);
+    ids.iter().zip(&pids).take_while(|(a, b)| a == b).count()
 }
 
 /// The request's level, as llama-server reads it: `chat_template_kwargs.enable_thinking: false` wins,
@@ -103,10 +142,24 @@ fn prepare_with(app: &App, req: &Value, tokenize: bool) -> Result<Prepared, ApiE
     } else {
         Vec::new()
     };
+    let prefix_len = if tokenize {
+        stable_prefix_len(
+            app,
+            &normalized,
+            tools.as_ref(),
+            effort,
+            add_gen,
+            schema.as_ref(),
+            &ids,
+        )
+    } else {
+        0
+    };
     Ok(Prepared {
         prompt,
         ids,
         tools: tools_on,
+        prefix_len,
     })
 }
 

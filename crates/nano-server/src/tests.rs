@@ -241,6 +241,23 @@ mod prepare_tests {
         )
         .unwrap();
         assert!(out.contains("[AVAILABLE_TOOLS][{"));
+        // the stable system+tools prefix is the same token prefix for different first user turns
+        let req = |msg: &str| {
+            json!({
+                "messages": [
+                    {"role": "system", "content": "You are helpful."},
+                    {"role": "user", "content": msg}
+                ],
+                "tools": [{"type": "function", "function": {"name": "f", "parameters": {"type": "object", "properties": {}}}}],
+                "reasoning_effort": "high"
+            })
+        };
+        let a = prepare(&app, &req("Hello")).unwrap();
+        let b = prepare(&app, &req("A different message")).unwrap();
+        assert!(a.prefix_len > 0);
+        assert_eq!(a.prefix_len, b.prefix_len);
+        assert_eq!(a.ids[..a.prefix_len], b.ids[..b.prefix_len]);
+        assert!(a.prefix_len < a.ids.len());
         // validation
         assert!(render(&app, json!({"messages": []})).is_err());
         assert!(render(&app, json!({"messages": [{"role": "assistant"}]})).is_err());

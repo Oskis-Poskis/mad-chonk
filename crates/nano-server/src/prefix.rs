@@ -49,6 +49,11 @@ impl PrefixCaches {
         (&e.tokens, &e.snap)
     }
 
+    /// Whether the exact token sequence is already cached (no need to snapshot it again).
+    pub fn has(&self, tokens: &[u32]) -> bool {
+        self.entries.iter().any(|e| e.tokens.as_slice() == tokens)
+    }
+
     fn bytes(&self) -> usize {
         self.entries.iter().map(|e| e.snap.data_len()).sum()
     }

@@ -64,6 +64,9 @@ pub struct GenRequest {
     pub seed: Option<u32>,
     /// K-291: token length of leading system+tools prefix to pin (`0` = none).
     pub pin_prefix: usize,
+    /// Nano: token length of the stable system+tools prefix to save as a prefix-cache checkpoint
+    /// (`0` = none), so prompts that diverge after it (e.g. after compaction) reuse it.
+    pub prefix_checkpoint: usize,
     /// `thinking_budget_tokens`: at most this many tokens inside the think block, which the prompt
     /// leaves open; `None` = unlimited.
     pub think_budget: Option<crate::budget::Budget>,

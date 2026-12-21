@@ -150,7 +150,6 @@ async fn chat_inner(app: Arc<App>, slot: Admission, body: Bytes) -> Result<Respo
     if let Some(seed) = &call_seed {
         text = text.in_call(seed);
     }
-
     let (tx, mut rx) = unbounded_channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let guard = CancelOnDrop(cancel.clone());
@@ -165,6 +164,7 @@ async fn chat_inner(app: Arc<App>, slot: Admission, body: Bytes) -> Result<Respo
             sampling: par.sampling,
             seed: par.seed,
             pin_prefix,
+            prefix_checkpoint: 0,
             loop_passes,
             think_budget: par.think_budget.filter(|_| thinking).map(|n| {
                 let end = "</think>";

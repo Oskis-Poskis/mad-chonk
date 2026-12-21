@@ -257,12 +257,17 @@ fn generate(
     let t_pre = Instant::now();
     let mut done = cache_n;
     let mut pos = cache_n as u32;
+    let cp = req.prefix_checkpoint.min(pre);
     while done < pre {
         if cancel.load(Ordering::Relaxed) {
             return Ok(GenStats::default());
         }
         let chunk = dec.prefill_chunk().map_err(failure)? as usize;
-        let n = (pre - done).min(chunk);
+        let n = if done < cp {
+            (pre - done).min(chunk).min(cp - done)
+        } else {
+            (pre - done).min(chunk)
+        };
         let embs: Vec<f32> = prompt[done..done + n]
             .iter()
             .flat_map(|&t| emb_of(t))
@@ -271,6 +276,12 @@ fn generate(
         done += n;
         pos += n as u32;
         LIVE_PREFILL_POS.store(done as u64, Ordering::Relaxed);
+        if cp > 0 && cp < pre && done == cp && !prefix.has(&prompt[..cp]) {
+            // Checkpoint the stable system+tools prefix: after compaction (or in another
+            // session with the same prefix) only the summary and kept tail are prefilled.
+            let snap = dec.snapshot(done as u32).map_err(failure)?;
+            prefix.insert(prompt[..cp].to_vec(), snap);
+        }
     }
     LIVE_PREFILL_POS.store(t_n as u64, Ordering::Relaxed);
     let mut prompt_s = t_pre.elapsed().as_secs_f64();

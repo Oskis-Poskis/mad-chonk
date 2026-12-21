@@ -143,6 +143,7 @@ async fn chat_inner(app: Arc<App>, body: Bytes) -> Result<Response, ApiError> {
             sampling: par.sampling,
             seed: par.seed,
             pin_prefix: 0,
+            prefix_checkpoint: prep.prefix_len,
             think_budget: None,
             loop_passes: None,
         },
