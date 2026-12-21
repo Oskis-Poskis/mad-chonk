@@ -1,0 +1,78 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Nano MoE latent-up Q8_0 rows-walking mat-vec (K = 768, 3072 rows, 256 threads, 16 rows per
+// workgroup) with the routed combine + RMSNorm prologue fused. The prologue computes
+//   m[k] = sum_{n < 10} wts[n] * ys[n * 768 + k],  x[k] = m[k] * inv * gamma[k]
+// in vec4 groups (threads 0..191 own one 4-element group each) and stores m into shared memory in
+// a bank-conflict-free transposed layout: group (block b = k / 32, sub-group g = (k % 32) / 4) at
+// xs4[g * 25 + b]. Streams 0..7 read lane b's 8 vec4 groups contiguously across lanes.
+#include "common.glsl"
+#include "wbuf.glsl"
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+layout(local_size_x = 256) in;
+layout(push_constant, scalar) uniform P {
+    uint64_t w;
+    uint64_t y;
+    uint64_t ys;
+    uint64_t wts;
+    uint64_t gamma;
+    float eps;
+    uint rows;
+    uint row_bytes;
+} p;
+layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer XV4 { vec4 v[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer W128V4 { uvec4 v[]; };
+shared vec4 xs4[8u * 25u];
+shared float red[8];
+void main() {
+    uint t = gl_LocalInvocationIndex;
+    float ss = 0.0;
+    if (t < 192u) {
+        vec4 acc = vec4(0.0);
+        XV4 ys = XV4(p.ys);
+        [[unroll]] for (uint n = 0u; n < 10u; n++)
+            acc += F32Buf(p.wts).v[n] * ys.v[n * 192u + t];
+        uint b = t >> 3u, gg = t & 7u;
+        xs4[gg * 25u + b] = acc;
+        ss = dot(acc, acc);
+    }
+    ss = subgroupAdd(ss);
+    if ((t & 31u) == 0u) red[t >> 5u] = ss;
+    barrier();
+    float s = red[0] + red[1] + red[2] + red[3] + red[4] + red[5];
+    float inv = 1.0 / sqrt(s / 768.0 + p.eps);
+    uint lane = t & 31u, stream = t >> 5u;
+    bool live = lane < 24u;
+    vec4 xr[8];
+    [[unroll]] for (uint g = 0u; g < 8u; g++) xr[g] = vec4(0.0);
+    if (live) {
+        XV4 gamma = XV4(p.gamma);
+        [[unroll]] for (uint g = 0u; g < 8u; g++)
+            xr[g] = xs4[g * 25u + lane] * inv * gamma.v[8u * lane + g];
+    }
+    const uint RPG = 16u;
+    uint r0 = gl_WorkGroupID.x * RPG, rend = min(p.rows, r0 + RPG);
+    bool odd = (lane & 1u) != 0u;
+    uint64_t wa = p.w + uint64_t((34u * lane) & ~3u);
+    for (uint i = 0u; i < 2u; i++) {
+        uint row = r0 + stream + 8u * i;
+        float a = 0.0;
+        if (live && row < rend) {
+            uint64_t ra = wa + uint64_t(row) * uint64_t(p.row_bytes);
+            uvec4 u0 = W128V4(ra).v[0], u1 = W128V4(ra).v[1];
+            uint u[9] = uint[9](u0.x, u0.y, u0.z, u0.w, u1.x, u1.y, u1.z, u1.w, W32(ra).v[8]);
+            float d = unpackHalf2x16(odd ? u[0] >> 16 : u[0]).x;
+            float sacc = 0.0;
+            [[unroll]] for (uint g = 0u; g < 8u; g++) {
+                int q = int(odd ? u[g + 1u] : (u[g] >> 16) | (u[g + 1u] << 16));
+                vec4 wv = vec4(bitfieldExtract(q, 0, 8), bitfieldExtract(q, 8, 8),
+                               bitfieldExtract(q, 16, 8), bitfieldExtract(q, 24, 8));
+                sacc += dot(wv, xr[g]);
+            }
+            a = d * sacc;
+        }
+        float v = subgroupAdd(a);
+        if (lane == 0u && row < rend) F32Buf(p.y).v[row] = v;
+    }
+}

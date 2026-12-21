@@ -32,6 +32,8 @@ pub struct NanoKernels {
     pub attn_combine: Kernel,
     pub q8_3072: Kernel,
     pub q8_768: Kernel,
+    pub q8_768_combine: Kernel,
+    pub q5k_relu2: Kernel,
 }
 
 impl NanoKernels {
@@ -61,6 +63,8 @@ impl NanoKernels {
             self.attn_combine,
             self.q8_3072,
             self.q8_768,
+            self.q8_768_combine,
+            self.q5k_relu2,
         ] {
             gpu.destroy_kernel(k);
         }
@@ -143,6 +147,18 @@ impl NanoKernels {
             attn_combine: gpu.kernel("nano_attn_combine", kernels::NANO_ATTN_COMBINE, 32, &[])?,
             q8_3072: gpu.kernel("nano_mv_q8_3072", kernels::NANO_MV_Q8_3072, 32, &[])?,
             q8_768: gpu.kernel("nano_mv_q8_768", kernels::NANO_MV_Q8_768, 32, &[])?,
+            q8_768_combine: gpu.kernel(
+                "nano_mv_q8_768_combine",
+                kernels::NANO_MV_Q8_768_COMBINE,
+                32,
+                &[],
+            )?,
+            q5k_relu2: gpu.kernel(
+                "nano_mv_q5k_3072_relu2",
+                kernels::NANO_MV_Q5K_3072_RELU2,
+                32,
+                &[],
+            )?,
         })
     }
 }

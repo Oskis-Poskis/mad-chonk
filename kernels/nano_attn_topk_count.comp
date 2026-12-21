@@ -1,14 +1,18 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
-// Nano indexer top-k, parallel selection counts (decode): one 1024-index round per workgroup-loop
-// step; writes counts[r] = keys > threshold and counts[1024 + r] = keys == threshold.
+#extension GL_KHR_shader_subgroup_shuffle : require
+// Nano indexer top-k, parallel selection counts (decode): finds the final 10-bit bucket from the
+// pass-2 histogram (hist), stores the exact threshold prefix/remain in state for write, then
+// counts per 1024-index round: counts[r] = keys > threshold and counts[1024 + r] = keys == threshold.
 #include "common.glsl"
+#include "topk_bucket.glsl"
 layout(local_size_x = 256) in;
 layout(push_constant, scalar) uniform P {
     U32Buf step;   // u32[0] = position
     F32Buf score;  // f32[nkv]
     U32Buf counts; // u32[2048]: gt[0..nrounds], eq[1024..]
     U32Buf state;  // u32[0] = prefix, u32[1] = remain
+    U32Buf hist;   // u32[1024] pass-2 histogram
 } p;
 shared uint wgt[8];
 shared uint weq[8];
@@ -19,9 +23,17 @@ uint fkey(float f) {
 void main() {
     uint nkv = p.step.v[0] + 1u;
     uint nrounds = (nkv + 1023u) >> 10u;
-    uint prefix = p.state.v[0];
+    uint prefix1 = p.state.v[0];
+    uint remain1 = p.state.v[1];
     uint lid = gl_LocalInvocationIndex;
     uint warp = gl_SubgroupID, lane = gl_SubgroupInvocationID;
+    uint bucket, remain;
+    topk_bucket(uint64_t(p.hist), 1024u, remain1, bucket, remain);
+    uint prefix = prefix1 | bucket;
+    if (gl_WorkGroupID.x == 0u && lid == 0u) {
+        p.state.v[0] = prefix;
+        p.state.v[1] = remain;
+    }
     for (uint r = gl_WorkGroupID.x; r < nrounds; r += gl_NumWorkGroups.x) {
         uint rbase = r << 10u;
         uint gt = 0u, eq = 0u;

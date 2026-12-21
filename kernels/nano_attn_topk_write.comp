@@ -1,49 +1,86 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
 #extension GL_KHR_shader_subgroup_shuffle : require
-// Nano indexer top-k, parallel emit (decode): one warp per 1024-index round, grid-strided over
-// rounds. Writes every key > threshold and the first remain keys == threshold in ascending index
-// order using the offsets from nano_attn_topk_scan. Grid [128,1,1] covers up to 131072 keys in
-// one round per workgroup; larger contexts loop.
+// Nano indexer top-k, parallel emit (decode): one 1024-thread workgroup per 1024-index round.
+// Each thread owns one index: writes every key > threshold and the first `remain` keys ==
+// threshold in ascending index order. The round's output offset is the exclusive prefix sum of
+// the gt/eq counts of earlier rounds (no scan kernel); eq/take prefixes over the 1024 lanes use one
+// shared warp-offset scan per quantity. Workgroup 0 lane 0 writes nsel, and all groups zero the
+// three pass histograms for the next layer.
 #include "common.glsl"
-layout(local_size_x = 32) in;
+layout(local_size_x = 1024) in;
 layout(push_constant, scalar) uniform P {
     U32Buf step;   // u32[0] = position
     F32Buf score;  // f32[nkv]
     U32Buf sel;    // out u32[k] selected tokens, ascending
     U32Buf nsel;   // out u32[0] = k
-    U32Buf counts; // u32[2048]: round base, eqbase
+    U32Buf counts; // u32[2048]: gt[0..nrounds], eq[1024..]
     U32Buf state;  // u32[0] = prefix, u32[1] = remain
+    U32Buf hist;   // u32[3 * 2048] pass histograms, zeroed for the next layer
     uint k;
 } p;
 uint fkey(float f) {
     uint u = floatBitsToUint(f);
     return u ^ ((u >> 31) == 0u ? 0x80000000u : 0xFFFFFFFFu);
 }
+shared uint w_eq[32];
+shared uint w_take[32];
+shared uint off_eq[32];
+shared uint off_take[32];
+shared uint sh_gt;
+shared uint sh_eq;
 void main() {
+    uint r = gl_WorkGroupID.x;
+    uint lid = gl_LocalInvocationIndex;
+    uint gid = r * 1024u + lid;
+    uint ngrid = gl_NumWorkGroups.x * 1024u;
+    for (uint idx = gid; idx < 6144u; idx += ngrid) p.hist.v[idx] = 0u;
+    if (r == 0u && lid == 0u) p.nsel.v[0] = p.k;
     uint nkv = p.step.v[0] + 1u;
     uint nrounds = (nkv + 1023u) >> 10u;
     uint prefix = p.state.v[0];
     uint remain = p.state.v[1];
-    uint lane = gl_LocalInvocationIndex;
-    for (uint r = gl_WorkGroupID.x; r < nrounds; r += gl_NumWorkGroups.x) {
-        uint base_out = p.counts.v[r];
-        uint eq_base = p.counts.v[1024u + r];
-        uint eq_run = 0u, out_run = 0u;
-        uint rbase = r << 10u;
-        for (uint j = 0u; j < 32u; j++) {
-            uint idx = rbase + (j << 5u) + lane;
-            bool valid = idx < nkv;
-            uint key = valid ? fkey(p.score.v[idx]) : 0u;
-            bool is_gt = valid && key > prefix;
-            bool is_eq = valid && key == prefix;
-            uint eq_excl = subgroupExclusiveAdd(is_eq ? 1u : 0u);
-            bool take = is_gt || (is_eq && eq_base + eq_run + eq_excl < remain);
-            uint out_excl = subgroupExclusiveAdd(take ? 1u : 0u);
-            if (take) p.sel.v[base_out + out_run + out_excl] = idx;
-            eq_run += subgroupAdd(is_eq ? 1u : 0u);
-            out_run += subgroupAdd(take ? 1u : 0u);
+    uint lane = lid & 31u;
+    uint warp = lid >> 5u;
+    for (; r < nrounds; r += gl_NumWorkGroups.x) {
+        uint idx = r * 1024u + lid;
+        bool valid = idx < nkv;
+        uint key = valid ? fkey(p.score.v[idx]) : 0u;
+        bool is_gt = valid && key > prefix;
+        bool is_eq = valid && key == prefix;
+        uint eq_incl = subgroupInclusiveAdd(is_eq ? 1u : 0u);
+        if (lane == 31u) w_eq[warp] = eq_incl;
+        barrier();
+        if (warp == 0u) {
+            uint v = w_eq[lane];
+            off_eq[lane] = subgroupExclusiveAdd(v);
+            uint g = 0u, e = 0u;
+            for (uint q = lane; q < r; q += 32u) {
+                g += p.counts.v[q];
+                e += p.counts.v[1024u + q];
+            }
+            g = subgroupAdd(g);
+            e = subgroupAdd(e);
+            if (lane == 0u) {
+                sh_gt = g;
+                sh_eq = e;
+            }
+        }
+        barrier();
+        uint eq_excl = off_eq[warp] + eq_incl - (is_eq ? 1u : 0u);
+        bool take = is_gt || (is_eq && sh_eq + eq_excl < remain);
+        uint take_incl = subgroupInclusiveAdd(take ? 1u : 0u);
+        if (lane == 31u) w_take[warp] = take_incl;
+        barrier();
+        if (warp == 0u) {
+            uint v = w_take[lane];
+            off_take[lane] = subgroupExclusiveAdd(v);
+        }
+        barrier();
+        if (take) {
+            uint base_out = sh_gt + min(sh_eq, remain);
+            uint out_excl = off_take[warp] + take_incl - 1u;
+            p.sel.v[base_out + out_excl] = idx;
         }
     }
-    if (gl_WorkGroupID.x == 0u && lane == 0u) p.nsel.v[0] = p.k;
 }

@@ -1,0 +1,5 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Shared-expert up projection (Q5_K, K = 3072, 4096 rows) with the relu^2 epilogue fused on the store.
+#define ROWS_RELU2
+#include "rows_q5k_3072.glsl"

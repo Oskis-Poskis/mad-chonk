@@ -1265,6 +1265,82 @@ impl<'g> NanoDecoder<'g> {
         );
     }
 
+    fn moe_routed_down(&self, r: &mut Recorder<'_>, m: NanoMoeW, ms: MoeScratch, il: usize) {
+        let (_, dn_tab) = self.hot.as_ref().map_or((0, 0), |h| h.tabs[il]);
+        let dn_b = Batch {
+            slots: NU,
+            expert_cols: 1,
+            ids: ms.ids,
+            w_stride: m.down.stride,
+            x_stride: SHFF,
+            y_stride: LAT,
+            x_div: 1,
+            cols: 1,
+            x_col: 0,
+            y_col: 0,
+            addr_tab: dn_tab,
+        };
+        self.k.mv.record_batch(
+            r,
+            m.down.ty,
+            m.down.addr,
+            SHFF as u64,
+            LAT,
+            ms.h,
+            ms.ys,
+            &dn_b,
+        );
+    }
+
+    /// Shared-expert up projection with the relu^2 epilogue fused for Q5_K.
+    fn shared_up(&self, r: &mut Recorder<'_>, m: NanoMoeW, ms: MoeScratch, fuse_relu: bool) {
+        if fuse_relu && m.shexp_up.ty == GgmlType::Q5_K {
+            r.dispatch(
+                &self.k.q5k_relu2,
+                [SHFF.div_ceil(6), 1, 1],
+                &MvArgs {
+                    w: m.shexp_up.addr,
+                    x: self.cur2,
+                    y: ms.sh_h,
+                    row_bytes: m.shexp_up.ty.row_bytes(E as u64) as u32,
+                    units: 48,
+                    rows: SHFF,
+                    x_div: 1,
+                    ids: 0,
+                    w_stride: 0,
+                    x_stride: 0,
+                    y_stride: 0,
+                    x_col: 0,
+                    y_col: 0,
+                    lut: 0,
+                    addr_tab: 0,
+                },
+            );
+        } else {
+            self.k.mv.record(
+                r,
+                m.shexp_up.ty,
+                m.shexp_up.addr,
+                E as u64,
+                SHFF,
+                self.cur2,
+                ms.sh_up,
+            );
+        }
+    }
+
+    fn shared_down(&self, r: &mut Recorder<'_>, m: NanoMoeW, ms: MoeScratch) {
+        self.k.mv.record(
+            r,
+            m.shexp_down.ty,
+            m.shexp_down.addr,
+            SHFF as u64,
+            E,
+            ms.sh_h,
+            ms.sh,
+        );
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn q8_latent(
         &self,
@@ -1642,73 +1718,63 @@ impl<'g> NanoDecoder<'g> {
                 match ffn {
                     NanoFfnW::Moe(m) => {
                         let ms = ls.moe.unwrap();
-                        let (_, dn_tab) = self.hot.as_ref().map_or((0, 0), |h| h.tabs[il]);
-                        let dn_b = Batch {
-                            slots: NU,
-                            expert_cols: 1,
-                            ids: ms.ids,
-                            w_stride: m.down.stride,
-                            x_stride: SHFF,
-                            y_stride: LAT,
-                            x_div: 1,
-                            cols: 1,
-                            x_col: 0,
-                            y_col: 0,
-
-                            addr_tab: dn_tab,
-                        };
-                        self.k.mv.record_batch(
-                            r,
-                            m.down.ty,
-                            m.down.addr,
-                            SHFF as u64,
-                            LAT,
-                            ms.h,
-                            ms.ys,
-                            &dn_b,
-                        );
-                        self.k.mv.record(
-                            r,
-                            m.shexp_up.ty,
-                            m.shexp_up.addr,
-                            E as u64,
-                            SHFF,
-                            self.cur2,
-                            ms.sh_up,
-                        );
+                        self.moe_routed_down(r, m, ms, il);
+                        let fuse_relu = m.shexp_up.ty == GgmlType::Q5_K;
+                        self.shared_up(r, m, ms, fuse_relu);
                         r.barrier();
-                        r.dispatch(
-                            &self.k.moe_combine_rmsnorm,
-                            [1, 1, 1],
-                            &MoeCombineRmsnormArgs {
-                                ys: ms.ys,
-                                wts: ms.wts,
-                                gamma: m.routed_norm,
-                                y: ms.lat2,
-                                eps: self.eps,
-                            },
-                        );
-                        r.dispatch(
-                            &self.k.relu2,
-                            [SHFF / 256, 1, 1],
-                            &Relu2Args {
-                                u: ms.sh_up,
-                                h: ms.sh_h,
-                                n: SHFF,
-                                pad: 0,
-                            },
-                        );
-                        r.barrier();
-                        self.q8_latent(r, m.latent_up.ty, m.latent_up.addr, LAT, E, ms.lat2, ms.lu);
-                        self.k.mv.record(
-                            r,
-                            m.shexp_down.ty,
-                            m.shexp_down.addr,
-                            SHFF as u64,
-                            E,
-                            ms.sh_h,
-                            ms.sh,
-                        );
+                        if fuse_relu && m.latent_up.ty == GgmlType::Q8_0 {
+                            // Combine + RMSNorm fused into the latent-up prologue; shared down
+                            // runs after it without a barrier (it reads `sh_h` from the phase above).
+                            r.dispatch(
+                                &self.k.q8_768_combine,
+                                [E.div_ceil(16), 1, 1],
+                                &Q8LatentCombineArgs {
+                                    w: m.latent_up.addr,
+                                    y: ms.lu,
+                                    ys: ms.ys,
+                                    wts: ms.wts,
+                                    gamma: m.routed_norm,
+                                    eps: self.eps,
+                                    rows: E,
+                                    row_bytes: m.latent_up.ty.row_bytes(LAT as u64) as u32,
+                                },
+                            );
+                        } else {
+                            r.dispatch(
+                                &self.k.moe_combine_rmsnorm,
+                                [1, 1, 1],
+                                &MoeCombineRmsnormArgs {
+                                    ys: ms.ys,
+                                    wts: ms.wts,
+                                    gamma: m.routed_norm,
+                                    y: ms.lat2,
+                                    eps: self.eps,
+                                },
+                            );
+                            if !fuse_relu {
+                                r.dispatch(
+                                    &self.k.relu2,
+                                    [SHFF / 256, 1, 1],
+                                    &Relu2Args {
+                                        u: ms.sh_up,
+                                        h: ms.sh_h,
+                                        n: SHFF,
+                                        pad: 0,
+                                    },
+                                );
+                            }
+                            r.barrier();
+                            self.q8_latent(
+                                r,
+                                m.latent_up.ty,
+                                m.latent_up.addr,
+                                LAT,
+                                E,
+                                ms.lat2,
+                                ms.lu,
+                            );
+                        }
+                        self.shared_down(r, m, ms);
                         r.barrier();
                         let (r0, g0, o0, second) = next_read;
                         self.hc_update_read(r, hc, true, ms.sh, ms.lu, r0, g0, o0, second);

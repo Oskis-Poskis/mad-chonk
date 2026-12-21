@@ -1,8 +1,8 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
-// Nano indexer top-k, parallel radix histogram pass (decode): count matching score keys per bin over
-// a grid of workgroups. Pass 0 uses mask 0 / prefix 0; later passes read state[0] = prefix from the
-// find kernel. Histogram is zeroed by nano_attn_topk_find after each scan.
+// Nano indexer top-k, parallel radix histogram pass 0 (decode): count top-11-bit score keys per bin
+// over a grid of workgroups. The histogram is zeroed by nano_attn_topk_write after each layer; the
+// bucket select for this pass is fused into nano_attn_topk_hist1.
 #include "common.glsl"
 layout(local_size_x = 256) in;
 layout(push_constant, scalar) uniform P {

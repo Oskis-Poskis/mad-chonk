@@ -4,6 +4,8 @@
 use gguf::GgmlType;
 use gpu::kernels;
 
+mod dense;
+
 /// Shape knobs of the mat-vec kernels. [`Shapes::from_env`] is what the engine runs: the defaults below
 /// unless an environment variable says otherwise (A/B runs and sweeps; `--test matvec mv_shapes` walks
 /// them in one process). None of them changes a result bit except where noted.
@@ -79,6 +81,9 @@ pub struct Shapes {
     pub mvd_iq4_xs: (bool, bool),
     /// `AMD_ENGINE_MVD_Q5_K_4096=1` (default off): extend mvd_q5_k to K=4096 (ssm_out).
     pub mvd_q5_k_4096: bool,
+    /// `AMD_ENGINE_MVD_Q5_K_3072=0` (default on): rows-walking Q5_K for K=3072 (Nano GDN q/v,
+    /// attention q, shared-expert up).
+    pub mvd_q5_k_3072: bool,
     /// `AMD_ENGINE_MVD_Q8_512=1` (default off): half-wave rows-walking Q8_0 for K=512 (sh_down).
     pub mvd_q8_512: bool,
     /// `AMD_ENGINE_MVD_BF16=1` (default off): rows-walking BF16 for K=2048 (beta_alpha, attn_k/v, indexer).
@@ -220,6 +225,7 @@ impl Shapes {
         mvd_q4_k_3072: true,
         mvd_iq4_xs: (false, false),
         mvd_q5_k_4096: false,
+        mvd_q5_k_3072: true,
         mvd_q8_512: false,
         mvd_bf16: false,
         mvd_d_rpg: 16,
@@ -307,6 +313,7 @@ impl Shapes {
                     _ => (false, false),
                 },
                 mvd_q5_k_4096: std::env::var("AMD_ENGINE_MVD_Q5_K_4096").as_deref() == Ok("1"),
+                mvd_q5_k_3072: std::env::var("AMD_ENGINE_MVD_Q5_K_3072").as_deref() != Ok("0"),
                 mvd_q8_512: std::env::var("AMD_ENGINE_MVD_Q8_512").as_deref() == Ok("1"),
                 mvd_bf16: std::env::var("AMD_ENGINE_MVD_BF16").as_deref() == Ok("1"),
                 mvd_d_rpg: env_u32("MVDD_RPG").unwrap_or(d.mvd_d_rpg),
@@ -560,136 +567,6 @@ impl Shapes {
                 self.mvr_rpg[1],
                 1,
             )),
-            _ => None,
-        }
-    }
-
-    /// The rows-walking kernel for a dense shape with 1..=4 real columns (TODO K2): the GDN projection
-    /// `attn_qkv_gate`, the only Q5_K matrix with K = 2048 that is multiplied, and the Q8_0 matrices with
-    /// K = 4096, `ssm_out` and `attn_output`.
-    pub fn dense_rows_kernel(&self, ty: GgmlType, k: u64, rows: u32) -> Option<DenseRows> {
-        match (ty, k) {
-            (GgmlType::Q5_K, 2048) if rows >= 64 && self.mvd_q5_k => Some(DenseRows {
-                name: "mvd_q5_k",
-                spv: kernels::MVD_Q5_K,
-                rpg: self.mvd_rpg,
-                wg: 0,
-                wave: self.mvd_wave[0].unwrap_or(self.wave),
-            }),
-            (GgmlType::Q5_K, 4096) if rows >= 64 && self.mvd_q5_k_4096 => Some(DenseRows {
-                name: "mvd_q5_k",
-                spv: kernels::MVD_Q5_K,
-                rpg: self.mvd_d4096_rpg.min(64),
-                wg: 128,
-                wave: self.wave,
-            }),
-            (GgmlType::Q8_0, 4096) if rows >= 64 && self.mvd_q8_0 => Some(DenseRows {
-                name: "mvd_q8_0",
-                spv: kernels::MVD_Q8_0,
-                rpg: self.mvd8.0,
-                wg: self.mvd8.1,
-                wave: self.mvd_wave[1].unwrap_or(self.wave),
-            }),
-            (GgmlType::Q8_0, 512) if rows >= 64 && self.mvd_q8_512 => Some(DenseRows {
-                name: "mvd_q8_0_512",
-                spv: kernels::MVD_Q8_0_512,
-                rpg: 26, // 79 WGs + 4 moe_route WGs = 83 <= 84 CUs (1 wave!)
-                wg: 0,
-                wave: self.wave,
-            }),
-            (GgmlType::Q4_K, 3072) if rows >= 64 && self.mvd_q4_k_3072 => Some(DenseRows {
-                name: "mvd_q4_k_96",
-                spv: kernels::MVD_Q4_K_96,
-                rpg: 48,
-                wg: 0,
-                wave: self.wave,
-            }),
-            (GgmlType::Q6_K, 2048) if rows >= 64 && self.mvd_q6_k.0 => Some(DenseRows {
-                name: "mvd_q6_k",
-                spv: kernels::MVD_Q6_K,
-                rpg: self
-                    .mvd6_rpg
-                    .min(rows.div_ceil(84).next_multiple_of(4).max(4)),
-                wg: 64,
-                wave: self.wave,
-            }),
-            (GgmlType::Q6_K, 4096) if rows >= 64 && self.mvd_q6_k.1 => Some(DenseRows {
-                name: "mvd_q6_k",
-                spv: kernels::MVD_Q6_K,
-                rpg: self.mvd_d4096_rpg.min(64),
-                wg: 128,
-                wave: self.wave,
-            }),
-            (GgmlType::Q6_K, 6144) if rows >= 64 && self.mvd_q6_k.1 => Some(DenseRows {
-                name: "mvd_q6_k_wide",
-                spv: kernels::MVD_Q6_K_WIDE,
-                rpg: 16,
-                wg: 192,
-                wave: self.wave,
-            }),
-            (GgmlType::Q4_K, 2048) if rows >= 64 && self.mvd_q4_k.0 => Some(DenseRows {
-                name: "mvd_q4_k",
-                spv: kernels::MVD_Q4_K,
-                rpg: if rows == 6144 {
-                    // 6144 / 76 = 81 WGs <= 84 CUs: fits gate + up in 2.0 exact waves (zero tail wave).
-                    76
-                } else {
-                    (if rows <= 8192 {
-                        self.mvd_d2048_8k_rpg.unwrap_or(self.mvd_d2048_rpg)
-                    } else {
-                        self.mvd_d2048_rpg
-                    })
-                    .min(rows.div_ceil(84).next_multiple_of(4).max(4))
-                },
-                wg: 64,
-                wave: self.wave,
-            }),
-            (GgmlType::Q4_K, 4096) if rows >= 64 && self.mvd_q4_k.1 => Some(DenseRows {
-                name: "mvd_q4_k",
-                spv: kernels::MVD_Q4_K,
-                rpg: self.mvd_d4096_rpg.min(64),
-                wg: 128,
-                wave: self.wave,
-            }),
-            (GgmlType::Q4_K, 6144) if rows >= 64 && self.mvd_q4_k.1 => Some(DenseRows {
-                name: "mvd_q4_k_wide",
-                spv: kernels::MVD_Q4_K_WIDE,
-                rpg: 16,
-                wg: 192,
-                wave: self.wave,
-            }),
-            (GgmlType::Q4_K, 10240) if rows >= 64 && self.mvd_q4_k.1 => Some(DenseRows {
-                name: "mvd_q4_k_wide",
-                spv: kernels::MVD_Q4_K_WIDE,
-                rpg: 16,
-                wg: 320,
-                wave: self.wave,
-            }),
-            (GgmlType::IQ4_XS, 2048) if rows >= 64 && self.mvd_iq4_xs.0 => Some(DenseRows {
-                name: "mvd_iq4_xs",
-                spv: kernels::MVD_IQ4_XS,
-                rpg: if rows <= 8192 {
-                    self.mvd_d2048_8k_rpg.unwrap_or(self.mvd_d2048_rpg)
-                } else {
-                    self.mvd_d2048_rpg
-                },
-                wg: 64,
-                wave: self.wave,
-            }),
-            (GgmlType::IQ4_XS, 4096) if rows >= 64 && self.mvd_iq4_xs.1 => Some(DenseRows {
-                name: "mvd_iq4_xs",
-                spv: kernels::MVD_IQ4_XS,
-                rpg: self.mvd_d4096_rpg.min(64),
-                wg: 128,
-                wave: self.wave,
-            }),
-            (GgmlType::BF16, 2048) if rows >= 64 && self.mvd_bf16 => Some(DenseRows {
-                name: "mvd_bf16",
-                spv: kernels::MVD_BF16,
-                rpg: if rows <= 256 { 4 } else { 8 },
-                wg: 0,
-                wave: self.wave,
-            }),
             _ => None,
         }
     }

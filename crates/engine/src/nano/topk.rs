@@ -1,9 +1,11 @@
 //! Parallel long-context decode top-k for the Nano indexer (nkv > IDX_TOP).
 //!
 //! One recorded command runs per attention layer when the position is past the first 2048 tokens:
-//! three radix histogram/find passes over a grid of workgroups, then per-round selection counts,
-//! a 1-workgroup offset scan, and a warp-per-round emit. The small nkv <= IDX_TOP path stays on
-//! the original single-workgroup `nano_attn_topk` kernel.
+//! three radix histogram passes over a grid of workgroups (the bucket find for pass 0/1 is fused
+//! into the next pass, and the final find into the per-round selection counts), then a
+//! workgroup-per-round emit that computes its output offsets from the counts directly and clears
+//! the histograms. The small nkv <= IDX_TOP path stays on the original single-workgroup
+//! `nano_attn_topk` kernel.
 
 use super::*;
 
@@ -21,7 +23,9 @@ unsafe impl Args for AttnTopkArgs {}
 const HIST_ELEMS: u64 = 2048;
 const COUNTS_ELEMS: u64 = 2048;
 const HIST_OFF: u64 = 0;
-const COUNTS_OFF: u64 = HIST_ELEMS * 4;
+const HIST1_OFF: u64 = HIST_OFF + HIST_ELEMS * 4;
+const HIST2_OFF: u64 = HIST1_OFF + HIST_ELEMS * 4;
+const COUNTS_OFF: u64 = HIST2_OFF + HIST_ELEMS * 4;
 const STATE_OFF: u64 = COUNTS_OFF + COUNTS_ELEMS * 4;
 const AUX_BYTES: u64 = STATE_OFF + 16;
 const HIST_GRID: u32 = 192;
@@ -43,15 +47,15 @@ unsafe impl Args for HistArgs {}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct FindArgs {
-    hist: u64,
+struct HistFusedArgs {
+    step: u64,
+    score: u64,
+    hist_in: u64,
+    hist_out: u64,
     state: u64,
-    shift: u32,
-    nb: u32,
-    first: u32,
     k: u32,
 }
-unsafe impl Args for FindArgs {}
+unsafe impl Args for HistFusedArgs {}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -60,17 +64,9 @@ struct CountArgs {
     score: u64,
     counts: u64,
     state: u64,
+    hist: u64,
 }
 unsafe impl Args for CountArgs {}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct ScanArgs {
-    step: u64,
-    counts: u64,
-    state: u64,
-}
-unsafe impl Args for ScanArgs {}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -81,18 +77,21 @@ struct WriteArgs {
     nsel: u64,
     counts: u64,
     state: u64,
+    hist: u64,
     k: u32,
 }
 unsafe impl Args for WriteArgs {}
 
 pub(super) struct TopkState {
     hist: Kernel,
-    find: Kernel,
+    hist1: Kernel,
+    hist2: Kernel,
     count: Kernel,
-    scan: Kernel,
     write: Kernel,
     aux: Buffer,
     hist_addr: u64,
+    hist1_addr: u64,
+    hist2_addr: u64,
     counts_addr: u64,
     state_addr: u64,
 }
@@ -100,14 +99,24 @@ pub(super) struct TopkState {
 impl TopkState {
     pub(super) fn new(gpu: &Gpu) -> Result<Self> {
         let hist = gpu.kernel("nano_attn_topk_hist", kernels::NANO_ATTN_TOPK_HIST, 32, &[])?;
-        let find = gpu.kernel("nano_attn_topk_find", kernels::NANO_ATTN_TOPK_FIND, 32, &[])?;
+        let hist1 = gpu.kernel(
+            "nano_attn_topk_hist1",
+            kernels::NANO_ATTN_TOPK_HIST1,
+            32,
+            &[],
+        )?;
+        let hist2 = gpu.kernel(
+            "nano_attn_topk_hist2",
+            kernels::NANO_ATTN_TOPK_HIST2,
+            32,
+            &[],
+        )?;
         let count = gpu.kernel(
             "nano_attn_topk_count",
             kernels::NANO_ATTN_TOPK_COUNT,
             32,
             &[],
         )?;
-        let scan = gpu.kernel("nano_attn_topk_scan", kernels::NANO_ATTN_TOPK_SCAN, 32, &[])?;
         let write = gpu.kernel(
             "nano_attn_topk_write",
             kernels::NANO_ATTN_TOPK_WRITE,
@@ -117,23 +126,27 @@ impl TopkState {
         let aux = gpu.buffer(Heap::Device, AUX_BYTES)?;
         gpu.once(|r| r.fill(&aux, 0, AUX_BYTES, 0))?;
         let hist_addr = aux.addr + HIST_OFF;
+        let hist1_addr = aux.addr + HIST1_OFF;
+        let hist2_addr = aux.addr + HIST2_OFF;
         let counts_addr = aux.addr + COUNTS_OFF;
         let state_addr = aux.addr + STATE_OFF;
         Ok(TopkState {
             hist,
-            find,
+            hist1,
+            hist2,
             count,
-            scan,
             write,
             aux,
             hist_addr,
+            hist1_addr,
+            hist2_addr,
             counts_addr,
             state_addr,
         })
     }
 
     pub(super) fn destroy(self, gpu: &Gpu) {
-        for k in [self.hist, self.find, self.count, self.scan, self.write] {
+        for k in [self.hist, self.hist1, self.hist2, self.count, self.write] {
             gpu.destroy_kernel(k);
         }
         gpu.free(self.aux);
@@ -178,34 +191,33 @@ impl TopkState {
         nsel: u64,
         k: u32,
     ) {
-        for (pass, shift, mask, nb) in [
-            (0u32, 21u32, 0u32, 2048u32),
-            (1, 10, 0x7ffu32 << 21, 2048),
-            (2, 0, 0xffff_fc00u32, 1024),
+        r.dispatch(
+            &self.hist,
+            [HIST_GRID, 1, 1],
+            &HistArgs {
+                step,
+                score,
+                hist: self.hist_addr,
+                state: self.state_addr,
+                shift: 21,
+                mask: 0,
+                nb: 2048,
+            },
+        );
+        r.barrier();
+        for (kern, hist_in, hist_out) in [
+            (&self.hist1, self.hist_addr, self.hist1_addr),
+            (&self.hist2, self.hist1_addr, self.hist2_addr),
         ] {
             r.dispatch(
-                &self.hist,
+                kern,
                 [HIST_GRID, 1, 1],
-                &HistArgs {
+                &HistFusedArgs {
                     step,
                     score,
-                    hist: self.hist_addr,
+                    hist_in,
+                    hist_out,
                     state: self.state_addr,
-                    shift,
-                    mask,
-                    nb,
-                },
-            );
-            r.barrier();
-            r.dispatch(
-                &self.find,
-                [1, 1, 1],
-                &FindArgs {
-                    hist: self.hist_addr,
-                    state: self.state_addr,
-                    shift,
-                    nb,
-                    first: u32::from(pass == 0),
                     k,
                 },
             );
@@ -219,16 +231,7 @@ impl TopkState {
                 score,
                 counts: self.counts_addr,
                 state: self.state_addr,
-            },
-        );
-        r.barrier();
-        r.dispatch(
-            &self.scan,
-            [1, 1, 1],
-            &ScanArgs {
-                step,
-                counts: self.counts_addr,
-                state: self.state_addr,
+                hist: self.hist2_addr,
             },
         );
         r.barrier();
@@ -242,6 +245,7 @@ impl TopkState {
                 nsel,
                 counts: self.counts_addr,
                 state: self.state_addr,
+                hist: self.hist_addr,
                 k,
             },
         );
@@ -257,7 +261,7 @@ mod tests {
     fn parallel_long_topk_matches_cpu() {
         let g = Gpu::new().unwrap();
         let topk = TopkState::new(&g).unwrap();
-        let nkv_max = 131072usize;
+        let nkv_max = 200000usize;
         let mut ar = g.arena(Heap::Device, 4 << 20).unwrap();
         let step = ar.alloc(256).unwrap().addr;
         let score = ar.alloc(nkv_max as u64 * 4).unwrap().addr;
@@ -272,7 +276,9 @@ mod tests {
             (seed >> 8) as f32 / (1u32 << 24) as f32
         };
         let mut cases: Vec<(String, Vec<f32>)> = vec![];
-        for &n in &[2049usize, 2050, 2051, 4096, 8192, 32768, 65536, 131072] {
+        for &n in &[
+            2049usize, 2050, 2051, 4096, 8192, 32768, 65536, 131072, 200000,
+        ] {
             cases.push((
                 format!("random-{n}"),
                 (0..n).map(|_| (rnd() - 0.5) * 2.0).collect(),
@@ -287,6 +293,10 @@ mod tests {
             (0..120000)
                 .map(|i| if i % 7 == 0 { -0.5 } else { rnd() - 0.5 })
                 .collect(),
+        ));
+        cases.push((
+            "random-200000".into(),
+            (0..200000).map(|_| (rnd() - 0.5) * 2.0).collect(),
         ));
         cases.push((
             "bimodal-131072".into(),

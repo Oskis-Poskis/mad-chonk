@@ -195,7 +195,37 @@ specialization) plus the IQ1_S compact shared LUT in `5242599`.
     -0.05 ms vs baseline; timed kernel 56.0 → 53.7 µs/call), hash unchanged. FP reduction order
     changes (8-dim lane dot then 16-lane tree); selected tokens unchanged over 100 steps. The stage
     is near the ~960 GB/s HBM floor for 8 × 33.5 MB f16 indexer keys, hence the small gain.
-  - Combined: ~6.07 → ~6.00 ms/step (~166.7 tok/s) at 128K.
+  - Dispatch ordering (`31343b5`): moved `nano_moe_route` after the `gdn_conv_prep` /
+    `attn_prep` barrier and hoisted the shared-expert `moe_up` projection next to the mixer
+    out-projection (before the mixer-end barrier), removing one barrier per MoE layer (28
+    barriers/step). 5.933/5.933/5.932 → 5.841/5.823/5.821 ms/step; final clean build
+    5.829/5.844 ms/step (~171.5 tok/s), hash unchanged `93c47d9202dec871`. Calibrates the
+    barrier cost at ~4.1 µs (0.115 ms for 28 barriers), matching the ~4–5 µs fixed per-dispatch
+    overhead.
+  - Rows-walking Q5_K K=3072 (`kernels/inc/rows_q5k_3072.glsl`, `mvd_q5_k_96.comp`): 96 lanes
+    per row (three waves of 32), two row streams per 192-thread workgroup, activations and their
+    sum kept in registers across the rows of each stream; enabled by default for Nano via
+    `Shapes::mvd_q5_k_3072` (`AMD_ENGINE_MVD_Q5_K_3072=0` disables). Covers GDN `attn_q`/`attn_v`,
+    sparse `attn_q`, shared-expert `ffn_up_shexp` and the LM head. Retuned `mvd_q4_k_96` rpg
+    48 → 8 and `mvd_q5_k_96` rpg 4 (interleaved: 5.578 vs 5.606+ ms for 3/5/6). Hash unchanged.
+  - MoE FFN fusion: shared-expert up with fused relu² epilogue (`nano_mv_q5k_3072_relu2.comp`,
+    `ROWS_RELU2` in the shared Q5_K rows header) and routed combine + RMSNorm fused into the
+    latent-up Q8_0 prologue (`nano_mv_q8_768_combine.comp`: vec4 combine with the activation
+    vector staged in a bank-conflict-free transposed shared layout, `xs4[g*25 + block]`, rpg 16).
+    Removes one MoE FFN barrier and the `moe_combine_rmsnorm` / `relu2` / `q8_768` dispatches
+    (28 barriers + 56 dispatches per step); net 5.657 → 5.623 ms/step over 4 interleaved reps
+    (the prologue swizzle cut the fused kernel's timed cost 0.427 → 0.338 ms/step). Hash
+    unchanged.
+  - Top-k long-context passes: removed `nano_attn_topk_find.comp` and
+    `nano_attn_topk_scan.comp`; the radix bucket select (`inc/topk_bucket.glsl`) is fused into
+    `hist1`/`hist2`/`count` (state hand-off through the existing barriers) and `write` computes
+    its per-round output offsets from `counts` directly. `write` rewritten from one 32-thread warp
+    per round to one 1024-thread workgroup per round with subgroup/shared prefix scans and
+    grid-stride rounds (supports > 128K keys); timed 0.072 → 0.030 ms/step; total top-k
+    ~0.167 → ~0.135 ms/step. Selection parity through 200K keys incl. ties/all-equal/bimodal.
+  - Combined: ~6.07 → ~5.83 ms/step (~171.5 tok/s) at 128K (`31343b5`), then a further
+    ~5.826 → ~5.590 ms/step (~179 tok/s, −0.24 ms, +4.2%) with the Q5_K rows kernel/rpg retune,
+    MoE fusion and top-k rewrite; hash unchanged `93c47d9202dec871`.
 - Rejected (reverted; hash unchanged where tested):
   - `mvr_iq_4096_fast.glsl` 128-thread single-stream rewrite (`rpg` 24/28): 6.05–6.06 vs
     6.04–6.09 ms, neutral.
@@ -212,9 +242,55 @@ specialization) plus the IQ1_S compact shared LUT in `5242599`.
   - GDN delta+norm fusion: not implemented; the gate `mv_q6_k` is issued barrier-less right after
     `gdn_delta` and overlaps it, so fusing delta+norm would serialize them for a ~3 µs dispatch
     saving (norm ~3 µs, delta ~6 µs per layer).
-- Q8 indexer keys (`ikc`, 256 → 136 B/row, ~126 MB/step saved across 8 layers ≈ 0.13–0.15 ms) stay
+  - GDN norm + `attn_output` Q6_K fusion (`nano_gdn_norm_out.comp`, prologue into LDS with rpw=4
+    to amortize): 120 VGPRs / 12 waves / 6 KB LDS; neutral in interleaved A/B (5.657 vs 5.653
+    off/on, later 5.627 vs 5.630 ms/step); removed.
+  - `mvd_q5_k_64.comp`: 48-lane two-sub-block Q5_K rows kernel (halved header/high-bit loads per
+    row); 120 VGPRs / 12 waves / 554 instr; neutral to slower than the 96-lane kernel; deleted.
+  - `nano_mv_q8_768_combine` with 512 threads and rpg 32/64: neutral vs the 256-thread rpg-16
+    swizzled version; kept 256/rpg 16.
+  - Reordered MoE FFN phases: (a) routed-down alone, then combine + fused shared-up, then
+    latent-up + shared-down: +0.17 ms (lost the overlap of routed-down with shared-up across the
+    barrier-less boundary); (b) routed-down hoisted before the FFN pre-norm read with combine
+    overlapping fused shared-up: +0.12 ms. Independent barrier-less dispatches really do overlap
+    on this GPU, so pairing large kernels in one phase beats removing the fused-combine prologue.
+  - `mvd_q5_k_96` rpg sweep: 4 best (5.578; 3/5/6 = 5.62/5.61/5.60 ms); `mvd_q4_k_96` rpg 8
+    (4 was +0.01 ms).
+  - Hot-cache telemetry (temporary debug logging, removed): hits 94.0% at 50 observe steps, 98.5%
+    at 200, 80 hot-copy jobs / 55.3 MiB total; steady-state misses are negligible. Peak VRAM
+    during decode is 24,317 of 24,560 MiB, so the 187-slot/layer pool cannot grow.
+- Q8 indexer keys (`ikc`, 256 → 136 B/row, ~133 MB/step saved across 8 layers ≈ 0.13–0.15 ms) stay
   deferred per the Q8 KV assessment: the prefill WMMA score needs f16 inputs (would require
   dequant-to-LDS) and it can change top-k selections.
+- Remaining gap to the memory floor at 128K: active weights 3.53 GB/step (3.01 GB dense/shared +
+  0.52 GB routed) plus 0.27 GB indexer-key reads = 3.80 GB/step, i.e. ~4.2–4.5 ms at 850–900 GB/s
+  versus ~5.59 ms measured. The ~1.1–1.4 ms above the floor is barriers/dispatch overlap, small
+  kernels (GDN prep/route, top-k, hc reads), and the routed IQ kernels (~730 GB/s device-only vs
+  ~840–890 GB/s for dense Q4_K/Q5_K). Next leads, largest first: Q8 indexer keys (above); routed
+  IQ fast-kernel bandwidth; merging GDN q/k/v projections into one rows dispatch and dense-FFN
+  relu² epilogue fusion (smaller dispatch/barrier savings).
+
+## MTP assessment (2026-12-21, deferred)
+
+- M0 dataset on the Q8_0 MTP head (`mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf`): draft step
+  at 128K is 0.90 ms median (0.47 ms short; ~0.43 ms is old attention-kernel overhead at 128K).
+  Chained acceptance p1=0.770, p2=0.557, p3=0.432; P(d1d2)=0.543, P(d1d2d3)=0.398;
+  E(2)=1.770, E(3)=2.313, E(4)=2.711.
+- Best-case verify estimates: V(2) ≈ 7.8–8.5 ms, V(3) ≈ 10.4–11.3 ms. Even at the optimistic gate
+  with D=0.90 ms: c=2 (8.5+0.9)/1.770 = 5.31 ms/tok (+9.8%, ~188 tok/s), c=3
+  (11+1.8)/2.313 = 5.53 ms/tok (+5.4%); with a ported MTP attention (D≈0.65) ~5.17 (+12.8%) and
+  ~5.32 (+9.6%). c=4 ruled out (~21.6 ms best-case verify → ~9 ms/tok).
+- Break-even: V(2) ≤ 9.42 ms, V(3) ≤ 11.68 ms; +20% needs V(2) ≤ 7.70 or V(3) ≤ 9.44 ms
+  (D=0.9). Host-cache misses push V(2) to ~12.6 ms (7.63 ms/tok, slower) and V(3) to ~17+ ms:
+  production hot cache hosts 5 layers / 8 tensors / 187 slots/layer (1034.3 MiB), 81% hit over
+  96 steps (3886/4800), and c=2/3 triples unique selections.
+- Verdict: **defer**. Required work if revisited: multi-column dense matvecs (currently
+  3.83/4.39/5.51/6.26 ms c=1..4), multi-column routed fast IQ kernels (gated `cols==1`;
+  device-only 0.72/1.48/2.02/2.34 ms, host-only 1.81/4.31/6.66/8.43 ms), 10c slot/cache plan
+  (copy budget 2 experts/layer/step & 16 MiB/step), multi-column custom kernels (c=1 ~1.49 ms →
+  est. c=2 2.2–2.6, c=3 3.1–3.8), MTP attention port (D 0.90 → ~0.55–0.65), verify/rollback
+  path (GDN state ~25 MB across 32 layers, per-column snapshots ~0.05–0.1 ms feasible), and
+  higher acceptance or a cheaper draft.
 
 ## Shipped baseline
 

@@ -139,6 +139,20 @@ unsafe impl Args for Relu2Args {}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub(super) struct Q8LatentCombineArgs {
+    pub(super) w: u64,
+    pub(super) y: u64,
+    pub(super) ys: u64,
+    pub(super) wts: u64,
+    pub(super) gamma: u64,
+    pub(super) eps: f32,
+    pub(super) rows: u32,
+    pub(super) row_bytes: u32,
+}
+unsafe impl Args for Q8LatentCombineArgs {}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub(super) struct MoeCombineRmsnormArgs {
     pub(super) ys: u64,
     pub(super) wts: u64,

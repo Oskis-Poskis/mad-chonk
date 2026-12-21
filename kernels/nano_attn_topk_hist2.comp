@@ -1,0 +1,48 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+// Nano indexer top-k, third radix pass with the pass-1 bucket selection fused: each workgroup
+// reads the pass-0 prefix/remain from state, finds the pass-1 bucket from hist_in, filters keys
+// by the top 22 bits and histograms the final 10 bits into hist_out (assumed zero). Workgroup 0
+// stores the pass-1 prefix/remain in state for count.
+#include "common.glsl"
+#include "topk_bucket.glsl"
+layout(local_size_x = 256) in;
+layout(push_constant, scalar) uniform P {
+    U32Buf step;    // u32[0] = position
+    F32Buf score;   // f32[nkv]
+    U32Buf hist_in; // u32[2048] pass-1 histogram
+    U32Buf hist_out; // u32[1024] pass-2 histogram (zero on entry)
+    U32Buf state;   // u32[0] = prefix, u32[1] = remain
+} p;
+uint fkey(float f) {
+    uint u = floatBitsToUint(f);
+    return u ^ ((u >> 31) == 0u ? 0x80000000u : 0xFFFFFFFFu);
+}
+shared uint sh_hist[1024];
+void main() {
+    uint nkv = p.step.v[0] + 1u;
+    uint lid = gl_LocalInvocationIndex;
+    uint prefix0 = p.state.v[0];
+    uint remain0 = p.state.v[1];
+    uint bucket, remain;
+    topk_bucket(uint64_t(p.hist_in), 2048u, remain0, bucket, remain);
+    uint prefix = prefix0 | (bucket << 10u);
+    if (gl_WorkGroupID.x == 0u && lid == 0u) {
+        p.state.v[0] = prefix;
+        p.state.v[1] = remain;
+    }
+    for (uint b = lid; b < 1024u; b += 256u) sh_hist[b] = 0u;
+    barrier();
+    uint stride = gl_NumWorkGroups.x * 256u;
+    for (uint idx = gl_GlobalInvocationID.x; idx < nkv; idx += stride) {
+        uint key = fkey(p.score.v[idx]);
+        if ((key & 0xFFFFFC00u) == prefix)
+            atomicAdd(sh_hist[key & 1023u], 1u);
+    }
+    barrier();
+    for (uint b = lid; b < 1024u; b += 256u) {
+        uint c = sh_hist[b];
+        if (c != 0u) atomicAdd(p.hist_out.v[b], c);
+    }
+}
