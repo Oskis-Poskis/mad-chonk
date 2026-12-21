@@ -1245,6 +1245,26 @@ impl<'g> NanoDecoder<'g> {
         );
     }
 
+    fn moe_up(&self, r: &mut Recorder<'_>, m: NanoMoeW, ms: MoeScratch, il: usize) {
+        let (up_tab, _) = self.hot.as_ref().map_or((0, 0), |h| h.tabs[il]);
+        let up_b = Batch {
+            slots: NU,
+            expert_cols: 1,
+            ids: ms.ids,
+            w_stride: m.up.stride,
+            x_stride: 0,
+            y_stride: SHFF,
+            x_div: NU,
+            cols: 1,
+            x_col: 0,
+            y_col: 0,
+            addr_tab: up_tab,
+        };
+        self.k.mv.record_batch(
+            r, m.up.ty, m.up.addr, LAT as u64, SHFF, ms.latent, ms.h, &up_b,
+        );
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn q8_latent(
         &self,
@@ -1382,10 +1402,10 @@ impl<'g> NanoDecoder<'g> {
                             vn: gs.vn,
                         },
                     );
+                    r.barrier();
                     if let (Some(NanoFfnW::Moe(m)), Some(ms)) = (lw.ffn, ls.moe) {
                         self.moe_route(r, m, ms, il);
                     }
-                    r.barrier();
                     r.dispatch(
                         &self.k.gdn_delta,
                         [16, GDN_H, 1],
@@ -1432,6 +1452,9 @@ impl<'g> NanoDecoder<'g> {
                         gs.y,
                         self.mo,
                     );
+                    if let (Some(NanoFfnW::Moe(m)), Some(ms)) = (lw.ffn, ls.moe) {
+                        self.moe_up(r, m, ms, il);
+                    }
                 }
                 NanoMixerW::Attn(a) => {
                     let as_ = ls.attn.unwrap();
@@ -1497,9 +1520,6 @@ impl<'g> NanoDecoder<'g> {
                         self.moe_pre_route(r, m, ms);
                     }
                     r.barrier();
-                    if let (Some(NanoFfnW::Moe(m)), Some(ms)) = (lw.ffn, ls.moe) {
-                        self.moe_route(r, m, ms, il);
-                    }
                     r.dispatch(
                         &self.k.attn_prep[cache.kv.idx()],
                         [7, 1, 1],
@@ -1520,6 +1540,9 @@ impl<'g> NanoDecoder<'g> {
                         },
                     );
                     r.barrier();
+                    if let (Some(NanoFfnW::Moe(m)), Some(ms)) = (lw.ffn, ls.moe) {
+                        self.moe_route(r, m, ms, il);
+                    }
                     let scale = 1.0 / (IH as f32 * IHD as f32).sqrt();
                     r.dispatch(
                         &self.k.attn_score_w,
@@ -1586,6 +1609,9 @@ impl<'g> NanoDecoder<'g> {
                     self.k
                         .mv
                         .record(r, a.out.ty, a.out.addr, (NH * HD) as u64, E, as_.o, self.mo);
+                    if let (Some(NanoFfnW::Moe(m)), Some(ms)) = (lw.ffn, ls.moe) {
+                        self.moe_up(r, m, ms, il);
+                    }
                 }
             }
             r.barrier();
@@ -1616,25 +1642,7 @@ impl<'g> NanoDecoder<'g> {
                 match ffn {
                     NanoFfnW::Moe(m) => {
                         let ms = ls.moe.unwrap();
-                        let (up_tab, dn_tab) = self.hot.as_ref().map_or((0, 0), |h| h.tabs[il]);
-                        let up_b = Batch {
-                            slots: NU,
-                            expert_cols: 1,
-                            ids: ms.ids,
-                            w_stride: m.up.stride,
-                            x_stride: 0,
-                            y_stride: SHFF,
-                            x_div: NU,
-                            cols: 1,
-                            x_col: 0,
-                            y_col: 0,
-
-                            addr_tab: up_tab,
-                        };
-                        self.k.mv.record_batch(
-                            r, m.up.ty, m.up.addr, LAT as u64, SHFF, ms.latent, ms.h, &up_b,
-                        );
-                        r.barrier();
+                        let (_, dn_tab) = self.hot.as_ref().map_or((0, 0), |h| h.tabs[il]);
                         let dn_b = Batch {
                             slots: NU,
                             expert_cols: 1,
