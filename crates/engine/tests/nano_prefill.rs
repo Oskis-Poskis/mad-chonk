@@ -17,7 +17,7 @@ use reference::nano::{NanoLogits, NanoOpts, NanoReference, NanoState};
 use reference::ops::Act;
 
 const V: usize = 262144;
-const CTX: u32 = 4096;
+const CTX: u32 = 8192;
 const TOL_KL: f64 = 0.05;
 
 fn softmax(l: &[f32]) -> Vec<f64> {
@@ -157,7 +157,7 @@ fn prefill_two_chunks_vs_reference() {
     };
     let mut c = open(&mp);
     let tok = tokenizer::Tokenizer::from_gguf(&c.w.model).expect("tokenizer");
-    let prompt = "The quick brown fox jumps over the lazy dog. ".repeat(103);
+    let prompt = "The quick brown fox jumps over the lazy dog. ".repeat(412);
     let ids = tok.encode(&prompt, true);
     let n = ids.len();
     println!(

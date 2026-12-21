@@ -19,8 +19,8 @@
 
 | Engine | Context | Metric | llama.cpp | mad-chonk |
 | --- | ---: | --- | ---: | ---: |
-| **mad-chonk-nano** | 131072 | Prefill | 717–756 | **2,730.4** |
-| | | Decode | 62.7–66.4 | **162.5** |
+| **mad-chonk-nano** | 131072 | Prefill | 717–756 | **3,593.6** |
+| | | Decode | 62.7–66.4 | **168.3** |
 | **mad-chonk-qwen4** | 262144 | Prefill | 3,600–3,900 | **5,200–5,300** |
 | | | Decode | 160–200 | **330–370** |
 
@@ -44,14 +44,14 @@ benchmarks below. Absolute rates vary a few percent with desktop load and clocks
 
 | Workload | Context | Input | Prefill | TTFT | Decode |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Reasoning | 128K | 385 | 1,659 | 232 ms | 169.9 |
-| Copy | 128K | 1,221 | 2,411 | 507 ms | 169.4 |
-| Code guide | 128K | 18,397 | 2,730 | 6.74 s | 162.5 |
-| Source code | 128K | 119,810 | 2,589 | 46.29 s | 155.5 |
-| Reasoning | 256K | 385 | 1,494 | 258 ms | 165.1 |
-| Copy | 256K | 1,221 | 2,136 | 572 ms | 167.5 |
-| Code guide | 256K | 18,397 | 2,411 | 7.63 s | 159.3 |
-| Source code | 256K | 235,355 | 2,242 | 104.97 s | 145.7 |
+| Reasoning | 128K | 385 | 1,559 | 247 ms | 172.7 |
+| Copy | 128K | 1,221 | 2,870 | 425 ms | 176.4 |
+| Code guide | 128K | 18,397 | 3,594 | 5.12 s | 168.3 |
+| Source code | 128K | 119,810 | 3,360 | 35.65 s | 160.4 |
+| Reasoning | 256K | 385 | 1,462 | 264 ms | 169.8 |
+| Copy | 256K | 1,221 | 2,706 | 452 ms | 171.7 |
+| Code guide | 256K | 18,397 | 3,510 | 5.24 s | 163.2 |
+| Source code | 256K | 235,355 | 3,087 | 76.24 s | 148.1 |
 
 **mad-chonk-qwen4**
 

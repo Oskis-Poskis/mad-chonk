@@ -14,12 +14,12 @@ use super::*;
 use crate::gemm::Gemm;
 
 /// Tokens per prefill chunk (multiple of 64, the GEMM tile).
-pub const PF_CHUNK: u32 = 1024;
+pub const PF_CHUNK: u32 = 4096;
 
 /// Tokens per attention sub-batch inside a chunk: the indexer score buffer holds at most this many
 /// token rows, and score / top-k / sparse attention run one sub-batch at a time so the scratch is
-/// `PF_ATTN_BATCH * ctx` floats instead of `PF_CHUNK * ctx` (192 MiB vs 512 MiB at 128K).
-pub const PF_ATTN_BATCH: u32 = 384;
+/// `PF_ATTN_BATCH * ctx` floats instead of `PF_CHUNK * ctx` (96 MiB vs 2 GiB at 128K).
+pub const PF_ATTN_BATCH: u32 = 192;
 
 mod args;
 use args::*;

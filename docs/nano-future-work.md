@@ -20,9 +20,9 @@ specialization) plus the IQ1_S compact shared LUT in `5242599`.
   ~500 us to ~55 us/step total across the 8 sparse layers. Total long-context top-k is ~190 us
   per decode step (hist 56, write 68, find 29, count 24, scan 14); `nkv <= IDX_TOP` stays on the
   original single-workgroup path.
-- Prefill attention runs in 384-token sub-batches (`PF_ATTN_BATCH`) for score / top-k / sparse
-  WMMA; the score buffer is `PF_ATTN_BATCH * ctx * 4` bytes instead of `PF_CHUNK * ctx * 4`
-  (192 MiB vs 512 MiB at 128K). `nano_attn_score_wmma.comp` early-returns workgroups past the
+- Prefill attention originally ran in 384-token sub-batches (`PF_ATTN_BATCH`), now 192 (see the
+  prefill chunking section below) for score / top-k / sparse WMMA; the score buffer is
+  `PF_ATTN_BATCH * ctx * 4` bytes instead of `PF_CHUNK * ctx * 4` (96 MiB vs 2 GiB at 128K). `nano_attn_score_wmma.comp` early-returns workgroups past the
   sub-batch's max position, and `nano_attn_topk_b.comp` uses coalesced vec4 histogram/count passes.
   At 128K the smaller arena lets the loader keep more expert bytes on device: 21.9 GiB device +
   2.6 GiB host (6 hot-cache layers, 400.6 MiB) vs baseline 21.6 GiB device + 2.9 GiB host
@@ -93,6 +93,88 @@ specialization) plus the IQ1_S compact shared LUT in `5242599`.
   loader/layout budget updates, snapshot/MTP strides, and validation
   (quantizer-cell parity, KL/top-1 gates, greedy identity, exact/Jaccard top-k match, interleaved
   A/B).
+
+## Prefill chunking and page-fault investigation (2026-12-21)
+
+- Prefill tuning on RX 7900 XTX, `UD-IQ2_XXS`, `--host-expert-layers 10 --kv q8`,
+  `--ctx 131072|262144`, `bench-endpoint --n 256`, single seed:
+  - 128K `1024/384`: `long` 2750.4 prefill tok/s, TTFT 6.69 s, hash `e2f58ee4d9fad3e4`;
+    `long128k` 2599.1 tok/s, 46.10 s, hash `cba7a2c9824c4fc1`.
+  - 128K `2048/384`: `long` 3037.2, `long128k` 2889.4 (earlier pair run, decode 151.5 / 142.9).
+  - 128K `2048/192`: `long` 3280.1, 5.61 s; `long128k` 3063.4, 39.11 s; hot cache 5 layers,
+    6 tensors, 121 slots/layer, 550.2 MiB; placement 22.2 GiB device, 2.3 GiB host.
+  - 128K `4096/192`: `long` 3526.7, 5.22 s; `long128k` 3313.8, 36.16 s; hot cache 5 layers,
+    8 tensors, 187 slots/layer, 1034.3 MiB; placement 21.7 GiB device, 2.8 GiB host.
+  - 128K `4096/128`: `long` 3409.2, 5.40 s; `long128k` 3197.8, 37.47 s; same placement/hot cache.
+  - 256K `1024/384` fit chunk 960: 5-seed baseline medians `long` 2411.4, `long250k` 2242.1 tok/s,
+    TTFT 104.97 s; earlier single-seed 2048/384 `long` 2965.0, `long250k` 2635.4.
+  - 256K `2048/192`: `long` 3158.4, 5.83 s; `long250k` 2787.1, 84.45 s, hash
+    `ffe2edf5bf6f580a`; hot cache 6 layers, 9 tensors, 90 slots/layer, 550.5 MiB.
+  - 256K `4096/192`: `long` 3444.8, 5.34 s; `long250k` 3035.9, 77.52 s, same hash; hot cache
+    9 layers, 11 tensors, 145 slots/layer, 1029.7 MiB; placement 20.9 GiB device, 3.6 GiB host.
+  - Decode stayed within noise in these single-seed runs. `PF_ATTN_BATCH=192` beats 384/128 at
+    both contexts; `PF_CHUNK=4096` beats 2048/1024.
+- Two GPU page faults occurred during the tuning experiments, both with the experimental
+  `max_items_for(t) = NE + (t*NU + NE*15).div_ceil(128)` bound (FFN offsets shifted `+0x400`,
+  60 extra no-op expert-GEMM items per MoE layer; no shader changes):
+  - 128K 1024-binary, 02:49:53, early in `long` (first chunk): `READ_INVALID` from TCP at
+    `0xffff8008a7aba000`/`...abb000`, `0xffff8007ba5fc000`/`...5fd000`,
+    `0xffff80094ed4b000`, `0xffff8007a7df5000`; `comp_1.1.0` timeout, ring reset failed (MES
+    SUSPEND/RESET failed), MODE1 reset at 02:50:01, VRAM lost; server returned HTTP 500 device lost.
+  - 256K 1024-binary (fit chunk 960), 02:55:38, early in `long`: addresses
+    `0xffff8008f8b67000`/`...68000`; `comp_1.2.0` timeout, ring reset succeeded, device wedged
+    with no recovery needed.
+  - Both faults: `GCVM_L2_PROTECTION_FAULT_STATUS=0x00601031`, TCP client id 8, MORE_FAULTS=1,
+    WALKER_ERROR=0, PERMISSION_FAULTS=3, MAPPING_ERROR=0, RW=0; fault pages come in consecutive
+    4 KiB pairs. Page alignment is consistent with a 512 B `coopMatLoad` B-tile crossing in the
+    expert GEMM for layout offsets `0x900` (experimental) / `0x500` (committed) — requiring
+    `pq % 64 = 48` at 128K, `32` at 256K — consistent with a bogus `items.first` but not proof.
+  - Frequency: exact 1024 experimental binary 2 faults / 6 full launches (clean launches:
+    `ab-pf-128k-1024a`, `ab-pf-128k-1024b2`, `pf-128k-1024-ref`, `exact-128k-1`); 2048/4096
+    experimental binaries 0/6; committed Q8 5-seed baseline clean over ~2100 chunks;
+    debug-instrumented build 0/16 shorter runs; host-validation build 0/5; poison test 0/2.
+  - `NANO_PF_CHECK` (sync after gather + download/validate ids, counts, pair maps, items, wts
+    invariants) passed on 5 fresh 128K `long` runs (stable hash `e2f58ee4d9fad3e4`); the exact
+    1024 binary rerun clean; poison runs stable hash `f7cda5f17899a36d`.
+  - Worst-case active items at t=1024 is 588 (512 experts + at most 76 extra), so committed
+    `NE + (t*NU).div_ceil(128)` = 592 is safe; the experimental 652 is unnecessary. Audits found
+    no buffer overlap, missing barrier, or OOB write in the prefill MoE/attention kernels.
+    The `nano_attn_topk_b` radix path transition at position >= 2048 was audited without finding
+    an OOB, but remains an unproven timing correlation.
+  - Hardware note: the test card is an XFX Speedster MERC 310 RX 7900 XTX with a hardware BIOS
+    switch whose position was not recorded. Current state: VBIOS `113-31XFSHAS1-H03`
+    (2023-07-17), SCLK max 2526 MHz, MCLK 1249 MHz, no `pp_od_clk_voltage`, DPM `auto`; the
+    journal only covers the current boot. If a page fault recurs, record the switch position,
+    `vbios_version`, clocks, kernel journal/coredump and fault addresses, and try the other switch
+    position before deep investigation. Do not spend more time on this unless it recurs.
+  - Decision: revert the experimental `max_items_for` and all debug code; keep the saved patches
+    `/tmp/opencode/nano-pf-check-work.patch` and `/tmp/opencode/nano-debug-work.patch`; proceed
+    with `PF_CHUNK=4096`, `PF_ATTN_BATCH=192` and validate with normal builds.
+- `PF_CHUNK=4096`, `PF_ATTN_BATCH=192` validation (normal build, reverted experimental bound,
+  `--kv q8`, `NANO_HOST_LAYERS=10`):
+  - `nano_prefill`: `prefill_vs_reference` argmax equal, KL 7.9e-3; continuation 4/4 argmax
+    equal; `prefill_snapshot_restore` max logit diff 0; `prefill_two_chunks_vs_reference`
+    (4122 tokens, 4096 + 26, test `CTX` raised to 8192) argmax equal, KL 2.2e-2.
+  - `nano_e2e`: 16 generated tokens, 15/16 argmax equal, 1 near-tie (margin 0.0107), wrong 0,
+    worst KL 3.3e-2.
+  - `./check.sh --quick` (lint-lines, fmt, clippy, workspace tests) passes.
+  - 5-seed server benchmarks (`--n 512`, temp 1.0, host layers 10, KV q8), medians vs Q8
+    1024/384 baseline:
+    - 128K: Reasoning prefill 1558.9 / 247 ms / decode 172.7 (baseline 1658.5 / 232 ms /
+      169.9); Copy 2870.3 / 425 ms / 176.4 (2410.9 / 507 ms / 169.4); Code guide 3593.6 /
+      5.12 s / 168.3 (2730.4 / 6.74 s / 162.5); Source code 3360.4 / 35.65 s / 160.4
+      (2588.5 / 46.29 s / 155.5). Placement 21.7 GiB device + 2.8 GiB host, hot cache 5 layers,
+      8 tensors, 187 slots/layer, 1034.3 MiB (baseline 22.4 + 2.1 GiB, 403.0 MiB).
+    - 256K: Reasoning 1461.7 / 264 ms / 169.8 (1493.5 / 258 ms / 165.1); Copy 2705.6 /
+      452 ms / 171.7 (2136.1 / 572 ms / 167.5); Code guide 3510.0 / 5.24 s / 163.2
+      (2411.4 / 7.63 s / 159.3); Source code 3087.0 / 76.24 s / 148.1 (2242.1 / 104.97 s /
+      145.7). Placement 20.9 GiB device + 3.6 GiB host, hot cache 9 layers, 11 tensors,
+      145 slots/layer, 1029.7 MiB (baseline 21.4 + 3.1 GiB, 585.6 MiB).
+    - Long-context prefill gains: +31.6% / +29.8% at 128K Code guide/Source code and
+      +45.6% / +37.7% at 256K; short Reasoning prefill is -6.0% / -2.1% (larger arena reserves
+      more host expert bytes for the single-chunk case). All 256K sampled hashes match the baseline; 128K Source code seeds 2
+      and 3 diverge at temp 1.0 (other 38/40 rows match), with reference KL/argmax gates passing.
+    - Clean across the full benchmark run (no GPU faults). README tables and speed card updated.
 
 ## Shipped baseline
 
