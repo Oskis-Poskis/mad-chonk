@@ -40,8 +40,8 @@ impl NanoDecoder<'_> {
             "snapshot length {len} beyond ctx {}",
             self.ctx
         );
-        let kplane = self.ctx as u64 * HD as u64 * 2;
-        let kl = len as u64 * HD as u64 * 2;
+        let kplane = self.ctx as u64 * self.kv.row_bytes();
+        let kl = len as u64 * self.kv.row_bytes();
         let il = len as u64 * IHD as u64 * 2;
         let mut ranges = Vec::with_capacity(1 + 3 * self.caches.len());
         ranges.push((&self.states.buffer, 0, self.states.buffer.size));

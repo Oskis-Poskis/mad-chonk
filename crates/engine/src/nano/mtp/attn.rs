@@ -41,7 +41,7 @@ impl NanoMtpDecoder<'_> {
         );
         r.barrier();
         r.dispatch(
-            &self.k.attn_prep,
+            &self.k.attn_prep[cache.kv.idx()],
             [7, 1, 1],
             &AttnPrepArgs {
                 step,
@@ -89,7 +89,7 @@ impl NanoMtpDecoder<'_> {
         r.barrier();
         let kq = 1.0 / (HD as f32).sqrt();
         r.dispatch(
-            &self.k.attn_sparse,
+            &self.k.attn_sparse[cache.kv.idx()],
             [N_ATTN_CHUNKS, NH, 1],
             &AttnSparseArgs {
                 sel: s.sel,

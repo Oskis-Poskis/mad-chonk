@@ -364,15 +364,18 @@ impl super::NanoPrefill<'_> {
             self.gdn_prep_b,
             self.gdn_delta_b,
             self.gdn_norm_b,
-            self.attn_prep_b,
             self.attn_score_wmma,
             self.attn_topk_b,
-            self.attn_wmma,
             self.moe_hist,
             self.moe_prefix,
             self.moe_scatter,
         ] {
             gpu.destroy_kernel(k);
+        }
+        for ks in [self.attn_prep_b, self.attn_wmma] {
+            for k in ks {
+                gpu.destroy_kernel(k);
+            }
         }
         for (_, k) in self.exp_up.into_iter().chain(self.exp_down) {
             gpu.destroy_kernel(k);

@@ -48,6 +48,34 @@ specialization) plus the IQ1_S compact shared LUT in `5242599`.
   Clippy, and interleaved A/B. Artifacts are under
   `/home/samsepi0l/amd-engine/ab-20261220/nano-ctx/`.
 
+## Q8 K/V cache (2026-12-21)
+
+- Default attention K/V cache is Q8_0 (272 B per 256-wide row: 8 f16 block scales + 256 i8
+  quants); the indexer key cache stays f16 (256 B). Per sparse layer a token takes 800 B vs
+  1280 B in f16, saving 460.8 MiB at 128K and 921.6 MiB at 256K. `--kv q8|f16` selects the
+  format (default `q8`).
+- Implemented in `crates/engine/src/nano/kv.rs` (`NanoKv` layouts, `load_weights_kv`,
+  `NanoDecoder::new_kv`, snapshot/MTP strides) and the Nano attention kernels: `put_q8` in
+  prep / prep_b, Q8 reads in sparse / sparse_h4, and dequant-to-f16 staging in the prefill
+  WMMA kernel. The loader budget, snapshot sizes and prefill arena all follow the selected
+  cache format.
+- Measured on RX 7900 XTX with `UD-IQ2_XXS`, default `--host-expert-layers 10`, 512 generated
+  tokens:
+  - 128K: Q8 decode 161.2 tok/s, prefill 2659.8 tok/s, TTFT 45.04 s (long128k); f16 baseline
+    157.7 / 2604.9 / 45.99 s (+2.2% decode, +2.1% prefill).
+  - 256K: Q8 decode 149.7 tok/s, prefill 2289.6 tok/s, TTFT 102.79 s (long250k); f16 baseline
+    143.1 / 2219.9 / 106.02 s (+4.6% decode, +3.1% prefill). Placement at 256K: 21.4 GiB
+    device + 3.1 GiB host experts (7 hot layers) vs f16 20.5 GiB + 4.0 GiB.
+  - Interleaved 300-step ABBA at 128K: Q8 decode 162.9 / 177.3 / 168.2 vs baseline
+    162.1 / 173.9 / 164.5 tok/s (reason/copy/long); prefill 1561 / 2502 / 2823 vs
+    1534 / 2431 / 2763 tok/s. Token hashes are stable within each format and differ between
+    Q8 and f16 as expected.
+- Validation: `nano::tests::topk_select` (GPU vs CPU sort through 40k keys, ties/bimodal),
+  `nano::topk::tests::parallel_long_topk_matches_cpu` (through 131k keys), greedy-vs-reference
+  e2e on Q8 (15/16 argmax, 1 near-tie at 0.0107 logit margin, worst KL 2.4e-3) and the 2100-token
+  selection path (exact last token, KL 7.5e-4), `./check.sh --quick`, `tools/lint-lines.sh`,
+  `cargo fmt --all --check`, and Clippy.
+
 ## Q8 KV cache assessment (2026-12-21)
 
 - Nano's f16 sparse-attention caches cost 1280 B per token per sparse layer (K 512 + V 512 +

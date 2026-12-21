@@ -77,7 +77,8 @@ Options for both engines:
 | `--temp N`, `--top-p N`, `--top-k N`, `--presence-penalty N` | Defaults for requests that omit the field. |
 
 `mad-chonk-nano` also supports `--mtp FILE` (accepted; MTP drafting is not wired into the
-server yet), `--host-expert-layers N` (0 to 28, default 10), and `--chat-template-file FILE`.
+server yet), `--host-expert-layers N` (0 to 28, default 10), `--kv q8\|f16` (attention K/V cache
+format, default `q8`; the f16 indexer key cache is unaffected), and `--chat-template-file FILE`.
 
 `mad-chonk-qwen4` also supports:
 

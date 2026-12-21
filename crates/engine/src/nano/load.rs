@@ -24,6 +24,27 @@ pub fn load_weights(
     host_layers: usize,
     ctx: u32,
 ) -> Result<(DeviceWeights, LoadReport)> {
+    load_weights_kv(
+        gpu,
+        model,
+        cfg,
+        reserve,
+        host_layers,
+        ctx,
+        NanoKv::default(),
+    )
+}
+
+/// [`load_weights`] with an explicit attention KV-cache format for the device-budget calculation.
+pub fn load_weights_kv(
+    gpu: &Gpu,
+    model: &Model,
+    cfg: &NanoConfig,
+    reserve: u64,
+    host_layers: usize,
+    ctx: u32,
+    kv: NanoKv,
+) -> Result<(DeviceWeights, LoadReport)> {
     let ts = model.tensors();
     let skip: HashSet<usize> = ts
         .iter()
@@ -32,8 +53,8 @@ pub fn load_weights(
         .map(|(i, _)| i)
         .collect();
     let bar_shared = gpu.heap_index(Heap::Bar)? == gpu.heap_index(Heap::Device)?;
-    let fixed =
-        decoder_fixed_bytes(cfg, ctx, bar_shared) + prefill::fixed_bytes(ctx, PF_CHUNK, bar_shared);
+    let fixed = decoder_fixed_bytes(cfg, ctx, kv, bar_shared)
+        + prefill::fixed_bytes(ctx, PF_CHUNK, bar_shared);
     let free = gpu.budget(Heap::Device)?.free();
     let budget = free.saturating_sub(reserve).saturating_sub(fixed);
     let empty = HashSet::new();

@@ -25,6 +25,7 @@ mad-chonk-nano: OpenAI-compatible HTTP server for Mistral 5 Nano (NemoChonk)
   --model FILE            the Nano trunk GGUF (default: $NANO_MODEL)
   --mtp FILE              MTP-head GGUF (accepted; MTP drafting is not wired into the server yet)
   --ctx N                 context tokens (default 131072; multiple of 4096 up to 1048576)
+  --kv FMT                attention K/V cache format: q8 (default, Q8_0) or f16
   --host-expert-layers N  cap on trunk blocks whose routed experts may stay in host memory; the
                           loader keeps only the tensors needed to fit VRAM (default 10, 0 = all GPU)
   --host ADDR             listen address (default 127.0.0.1)
@@ -56,6 +57,7 @@ fn main() {
         "--model",
         "--mtp",
         "--ctx",
+        "--kv",
         "--host",
         "--port",
         "--alias",
@@ -100,6 +102,9 @@ fn main() {
         Ok(c) if (4096..=1_048_576).contains(&c) && c.is_multiple_of(4096) => c,
         _ => die("--ctx: multiple of 4096 in 4096..=1048576"),
     };
+    let kv = get("--kv")
+        .map(|s| engine::nano::NanoKv::parse(&s).unwrap_or_else(|| die("--kv: q8 or f16")))
+        .unwrap_or_default();
     let number = |k: &str| -> Option<f32> {
         get(k).map(|v| {
             v.parse::<f32>()
@@ -163,6 +168,7 @@ fn main() {
     let preload = vals.contains_key("--preload");
     let opt = worker::Options {
         ctx,
+        kv,
         host_layers,
         reserve: 256 << 20,
         preload,
@@ -186,6 +192,7 @@ fn main() {
         "nano": true,
         "ctx": ctx,
         "host_expert_layers": host_layers,
+        "kv": kv.name(),
         "prefill_chunk_tokens": engine::nano::PF_CHUNK,
         "mtp": false,
         "idle_unload_s": idle.map(|d| d.as_secs()),

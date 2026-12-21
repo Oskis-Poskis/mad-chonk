@@ -28,7 +28,7 @@ impl NanoPrefill<'_> {
         let kq = 1.0 / (HD as f32).sqrt();
         // prep: LN indexer q (in place into aiqb), write k / v / indexer k to the cache
         r.dispatch(
-            &self.attn_prep_b,
+            &self.attn_prep_b[cache.kv.idx()],
             [7, n, 1],
             &AttnPrepBArgs {
                 step: self.pos.addr,
@@ -91,7 +91,7 @@ impl NanoPrefill<'_> {
                 let bm = batch.min(m - s0);
                 let off = t64 + s0 as u64;
                 r.dispatch(
-                    &self.attn_wmma,
+                    &self.attn_wmma[cache.kv.idx()],
                     [bm, 1, 1],
                     &AttnSparseBArgs {
                         sel: b.sel + off * IDX_TOP as u64 * 4,

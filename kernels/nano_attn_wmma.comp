@@ -4,7 +4,8 @@
 // token, all 16 q heads of the single shared KV head (NoPE, kq_scale = 1/16).
 //   pass 1: scores S[16 heads][nsel] = Q[16][256] * K[sel][256]^T in 16x16x16 tiles, f16 operands,
 //           f32 accumulation, written to the per-token scratch (16 * 2048 floats). The 16 k-steps
-//           are split 4 per wave and the four 16x16 partials reduced in shared memory.
+//           are split 4 per wave and the four 16x16 partials reduced in shared memory. K rows are
+//           either f16 cache rows or dequantized Q8_0 rows (f16 scale * i8 quants) while staging.
 //   pass 2: softmax per head (4 heads per wave): max, then exp(s - max) written back f32 with 1/sum.
 //   pass 3: selected tokens in blocks of 16: all waves write the P tile and copy their 4 dim tiles
 //           of the 16 V rows; each wave holds 4 output accumulators (16 dims each).
@@ -19,8 +20,8 @@ layout(push_constant, scalar) uniform P {
     uint64_t sel;   // u32[m][2048] selected token indices, ascending, token-major
     uint64_t nsel;  // u32[m] number selected
     uint64_t q;     // f32[m][4096] queries (NoPE), token-major
-    uint64_t kc;    // f16 [ctx][256] k cache
-    uint64_t vc;    // f16 [ctx][256] v cache
+    uint64_t kc;    // f16 [ctx][256] or Q8_0 [ctx][272] k cache
+    uint64_t vc;    // f16 [ctx][256] or Q8_0 [ctx][272] v cache
     uint64_t o;     // out f32[m][4096], token-major
     float scale;    // kq_scale
     uint nch;       // unused (kept for the shared argument block)
@@ -32,6 +33,8 @@ layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer A1
 layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer FV4 {
     vec4 v[];
 };
+layout(buffer_reference, scalar, buffer_reference_align = 4) readonly buffer Q8W { uint v[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 8) readonly buffer Q8V2 { uvec2 v[]; };
 #define ACC coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
 #define MA coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA>
 #define MB coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB>
@@ -43,6 +46,41 @@ const uint PSH = 16u * TP;
 shared uint sh[2u * 16u * TP];
 shared float psum[4u * 256u];
 shared float invl[16];
+// 0: K/V cache in f16 [ctx][256]; 1: Q8_0 [ctx]{f16 d[8]; i8 q[256]} (272 B = 68 uint words per row)
+layout(constant_id = 0) const uint KVQ8 = 0;
+// Stages 8 consecutive dims of a cache row as 4 packed f16-pair words at sh[u .. u + 3].
+void copy8(uint64_t plane, uint tok, uint w, uint sub, uint u, bool ok) {
+    if (KVQ8 == 0u) {
+        uvec4 v = ok ? A128(plane).v[tok * 32u + w * 8u + sub] : uvec4(0u);
+        sh[u] = v.x;
+        sh[u + 1u] = v.y;
+        sh[u + 2u] = v.z;
+        sh[u + 3u] = v.w;
+    } else {
+        if (!ok) {
+            sh[u] = 0u;
+            sh[u + 1u] = 0u;
+            sh[u + 2u] = 0u;
+            sh[u + 3u] = 0u;
+            return;
+        }
+        uint word = tok * 68u;
+        uint b = 2u * w + (sub >> 2u);
+        vec2 dd = unpackHalf2x16(Q8W(plane).v[word + (b >> 1u)]);
+        float d = (b & 1u) == 0u ? dd.x : dd.y;
+        uint qoff = word + 4u + 16u * w + 2u * sub;
+        uvec2 q2 = Q8V2(plane).v[qoff >> 1u];
+        int ax = int(q2.x), ay = int(q2.y);
+        sh[u] = packHalf2x16(vec2(d * float(bitfieldExtract(ax, 0, 8)),
+                                  d * float(bitfieldExtract(ax, 8, 8))));
+        sh[u + 1u] = packHalf2x16(vec2(d * float(bitfieldExtract(ax, 16, 8)),
+                                       d * float(bitfieldExtract(ax, 24, 8))));
+        sh[u + 2u] = packHalf2x16(vec2(d * float(bitfieldExtract(ay, 0, 8)),
+                                       d * float(bitfieldExtract(ay, 8, 8))));
+        sh[u + 3u] = packHalf2x16(vec2(d * float(bitfieldExtract(ay, 16, 8)),
+                                       d * float(bitfieldExtract(ay, 24, 8))));
+    }
+}
 
 void main() {
     uint g = gl_LocalInvocationIndex;
@@ -64,7 +102,6 @@ void main() {
     uint qb = t * 4096u;
     uint sc = t * 32768u;
     FV4 QV = FV4(p.q);
-    A128 KC = A128(p.kc), VC = A128(p.vc);
     // ---- pass 1: Q -> shared tiles: each thread converts 8 vec4 chunks of the token's 4096 floats
     for (uint i = 0u; i < 8u; i++) {
         vec4 v = QV.v[t * 1024u + i * 128u + g];
@@ -82,12 +119,8 @@ void main() {
             uint sub = l & 7u;
             uint idx = blk * 16u + token;
             uint tok = idx < n ? SEL.v[sb + idx] : 0u;
-            uvec4 v = idx < n ? KC.v[tok * 32u + w * 8u + sub] : uvec4(0u);
             uint u = KSH + (w * 4u + (sub >> 1u)) * TP + token * 8u + (sub & 1u) * 4u;
-            sh[u] = v.x;
-            sh[u + 1u] = v.y;
-            sh[u + 2u] = v.z;
-            sh[u + 3u] = v.w;
+            copy8(p.kc, tok, w, sub, u, idx < n);
         }
         barrier();
         ACC sacc = ACC(0.0);
@@ -148,12 +181,8 @@ void main() {
             uint sub = l & 7u;
             uint idx = blk * 16u + token;
             uint tok = idx < n ? SEL.v[sb + idx] : 0u;
-            uvec4 v = idx < n ? VC.v[tok * 32u + w * 8u + sub] : uvec4(0u);
             uint u = VSH + (w * 4u + (sub >> 1u)) * TP + token * 8u + (sub & 1u) * 4u;
-            sh[u] = v.x;
-            sh[u + 1u] = v.y;
-            sh[u + 2u] = v.z;
-            sh[u + 3u] = v.w;
+            copy8(p.vc, tok, w, sub, u, idx < n);
         }
         barrier();
         MA am;

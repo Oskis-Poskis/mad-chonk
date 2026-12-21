@@ -186,14 +186,25 @@ pub struct NanoMtpDecoder<'g> {
 
 impl<'g> NanoMtpDecoder<'g> {
     pub fn new(gpu: &'g Gpu, dw: &DeviceWeights, ctx: u32, eps: f32) -> Result<NanoMtpDecoder<'g>> {
+        Self::new_kv(gpu, dw, ctx, eps, NanoKv::default())
+    }
+
+    pub fn new_kv(
+        gpu: &'g Gpu,
+        dw: &DeviceWeights,
+        ctx: u32,
+        eps: f32,
+        kv: NanoKv,
+    ) -> Result<NanoMtpDecoder<'g>> {
         let w = NanoMtpW::from_weights(dw);
         let k = NanoKernels::new(gpu)?;
-        let cache_buf = gpu.buffer(Heap::Device, ctx as u64 * (HD + HD + IHD) as u64 * 2)?;
-        let kplane = ctx as u64 * HD as u64 * 2;
+        let cache_buf = gpu.buffer(Heap::Device, kv.cache_bytes(ctx))?;
+        let kplane = ctx as u64 * kv.row_bytes();
         let cache = AttnCacheBuf {
             kc: cache_buf.addr,
             vc: cache_buf.addr + kplane,
             ikc: cache_buf.addr + 2 * kplane,
+            kv,
         };
         const ALIGN: u64 = 256;
         let sizes: [u64; 33] = [

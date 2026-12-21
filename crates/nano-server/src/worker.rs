@@ -2,7 +2,7 @@
 //! at a time on one `NanoDecoder` (reset, chunked prefill, decode steps), unloads after `idle` or
 //! when the job channel closes.
 
-use engine::nano::{NanoDecoder, NanoSnapshot, load_weights};
+use engine::nano::{NanoDecoder, NanoKv, NanoSnapshot, load_weights_kv};
 use engine::sample::{MAX_HIST, Mt19937, SampleParams};
 use gpu::Gpu;
 use model::nano::NanoWeights;
@@ -21,6 +21,7 @@ pub static LIVE_PREFILL_START: AtomicU64 = AtomicU64::new(0);
 
 pub struct Options {
     pub ctx: u32,
+    pub kv: NanoKv,
     pub host_layers: usize,
     /// Device bytes kept free while loading the weights.
     pub reserve: u64,
@@ -109,15 +110,23 @@ fn serve(
 ) -> Result<(), Failure> {
     let t_load = Instant::now();
     let g = Gpu::new().map_err(failure)?;
-    let (dw, report) = load_weights(&g, &w.model, &w.cfg, opt.reserve, opt.host_layers, opt.ctx)
-        .map_err(failure)?;
+    let (dw, report) = load_weights_kv(
+        &g,
+        &w.model,
+        &w.cfg,
+        opt.reserve,
+        opt.host_layers,
+        opt.ctx,
+        opt.kv,
+    )
+    .map_err(failure)?;
     eprintln!(
         "nano engine: loaded {:.1} GiB device, {:.1} GiB host experts, {:.1} s",
         gpu::gib(report.device_bytes),
         gpu::gib(report.host_bytes),
         report.upload_s
     );
-    let mut dec = NanoDecoder::new(&g, &dw, &w.cfg, opt.ctx, false).map_err(failure)?;
+    let mut dec = NanoDecoder::new_kv(&g, &dw, &w.cfg, opt.ctx, false, opt.kv).map_err(failure)?;
     loaded.store(true, Ordering::Relaxed);
     let mut load_s = t_load.elapsed().as_secs_f64();
     let mut result = Ok(());

@@ -7,17 +7,27 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer XV4 { vec4 v[]; };
 layout(buffer_reference, scalar, buffer_reference_align = 8) readonly buffer KV4 { uvec2 v[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer Q8V4 { uvec4 v[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 4) readonly buffer Q8W { uint v[]; };
 layout(local_size_x = 256) in;
 layout(push_constant, scalar) uniform P {
     U32Buf sel;    // u32[nsel] selected token indices, ascending
     U32Buf nsel;   // u32[0]
     F32Buf q;      // f32[16 * 256] queries (NoPE)
-    F16Buf kc;     // f16 [ctx][256] k cache
-    F16Buf vc;     // f16 [ctx][256] v cache
+    F16Buf kc;     // f16 [ctx][256] or Q8_0 [ctx][272] k cache
+    F16Buf vc;     // f16 [ctx][256] or Q8_0 [ctx][272] v cache
     F32Buf part;   // out f32[16][n_chunks][258]
     float scale;   // kq_scale
     uint nch;
 } p;
+// 0: K/V cache in f16 [ctx][256]; 1: Q8_0 [ctx]{f16 d[8]; i8 q[256]} (272 B per row)
+layout(constant_id = 0) const uint KVQ8 = 0;
+float q8_v(uint64_t row, uint dim) {
+    vec2 dd = unpackHalf2x16(Q8W(row + uint64_t(4u * (dim >> 6u))).v[0]);
+    float sc = ((dim >> 5u) & 1u) == 0u ? dd.x : dd.y;
+    int q = bitfieldExtract(int(U8Buf(row + 16ul + uint64_t(dim)).v[0]), 0, 8);
+    return sc * float(q);
+}
 shared float sl[64];
 shared float el[64];
 shared float red[8];
@@ -39,16 +49,37 @@ void main() {
     if (t < 64u && base + t < n) {
         tok = p.sel.v[base + t];
         uint64_t qa = uint64_t(p.q) + uint64_t(h) * 1024u;
-        uint64_t ka = uint64_t(p.kc) + uint64_t(tok) * 512u;
         float d = 0.0;
-        for (uint i = 0u; i < 64u; i++) {
-            uvec2 kk = KV4(ka).v[i];
-            f16vec2 lo = unpackFloat2x16(kk.x), hi = unpackFloat2x16(kk.y);
-            vec4 qv = XV4(qa).v[i];
-            d += qv.x * float(lo.x);
-            d += qv.y * float(lo.y);
-            d += qv.z * float(hi.x);
-            d += qv.w * float(hi.y);
+        if (KVQ8 == 0u) {
+            uint64_t ka = uint64_t(p.kc) + uint64_t(tok) * 512u;
+            for (uint i = 0u; i < 64u; i++) {
+                uvec2 kk = KV4(ka).v[i];
+                f16vec2 lo = unpackFloat2x16(kk.x), hi = unpackFloat2x16(kk.y);
+                vec4 qv = XV4(qa).v[i];
+                d += qv.x * float(lo.x);
+                d += qv.y * float(lo.y);
+                d += qv.z * float(hi.x);
+                d += qv.w * float(hi.y);
+            }
+        } else {
+            uint64_t row = uint64_t(p.kc) + uint64_t(tok) * 272ul;
+            uvec4 dd4 = Q8V4(row).v[0];
+            uint ddw[4] = uint[4](dd4.x, dd4.y, dd4.z, dd4.w);
+            [[unroll]] for (uint b = 0u; b < 8u; b++) {
+                vec2 dd = unpackHalf2x16(ddw[b >> 1u]);
+                float sc = (b & 1u) == 0u ? dd.x : dd.y;
+                uvec4 q0 = Q8V4(row + 16ul + 32ul * b).v[0];
+                uvec4 q1 = Q8V4(row + 32ul + 32ul * b).v[0];
+                uint qw[8] = uint[8](q0.x, q0.y, q0.z, q0.w, q1.x, q1.y, q1.z, q1.w);
+                float acc = 0.0;
+                [[unroll]] for (uint g = 0u; g < 8u; g++) {
+                    int a = int(qw[g]);
+                    vec4 x = vec4(bitfieldExtract(a, 0, 8), bitfieldExtract(a, 8, 8),
+                                  bitfieldExtract(a, 16, 8), bitfieldExtract(a, 24, 8));
+                    acc += dot(x, XV4(qa).v[8u * b + g]);
+                }
+                d += sc * acc;
+            }
         }
         s = d * p.scale;
     }
@@ -94,10 +125,19 @@ void main() {
         for (; i + 4u <= cnt; i += 4u) {
             uint t0 = p.sel.v[base + i], t1 = p.sel.v[base + i + 1u];
             uint t2 = p.sel.v[base + i + 2u], t3 = p.sel.v[base + i + 3u];
-            float v0 = float(p.vc.v[t0 * 256u + t]);
-            float v1 = float(p.vc.v[t1 * 256u + t]);
-            float v2 = float(p.vc.v[t2 * 256u + t]);
-            float v3 = float(p.vc.v[t3 * 256u + t]);
+            float v0, v1, v2, v3;
+            if (KVQ8 == 0u) {
+                v0 = float(p.vc.v[t0 * 256u + t]);
+                v1 = float(p.vc.v[t1 * 256u + t]);
+                v2 = float(p.vc.v[t2 * 256u + t]);
+                v3 = float(p.vc.v[t3 * 256u + t]);
+            } else {
+                uint64_t vb = uint64_t(p.vc);
+                v0 = q8_v(vb + uint64_t(t0) * 272ul, t);
+                v1 = q8_v(vb + uint64_t(t1) * 272ul, t);
+                v2 = q8_v(vb + uint64_t(t2) * 272ul, t);
+                v3 = q8_v(vb + uint64_t(t3) * 272ul, t);
+            }
             acc += el[i] * v0;
             acc += el[i + 1u] * v1;
             acc += el[i + 2u] * v2;
@@ -105,7 +145,10 @@ void main() {
         }
         for (; i < cnt; i++) {
             uint tk = p.sel.v[base + i];
-            acc += el[i] * float(p.vc.v[tk * 256u + t]);
+            float vv;
+            if (KVQ8 == 0u) vv = float(p.vc.v[tk * 256u + t]);
+            else vv = q8_v(uint64_t(p.vc) + uint64_t(tk) * 272ul, t);
+            acc += el[i] * vv;
         }
         p.part.v[pb + 2u + t] = acc;
     }
