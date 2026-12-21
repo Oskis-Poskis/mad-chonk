@@ -11,7 +11,9 @@ layout(push_constant, scalar) uniform P {
 } p;
 shared float sh_m[32];
 shared float sh_l[32];
+shared float sh_w[32];
 shared float red[8];
+#define CB 11u
 void main() {
     uint h = gl_WorkGroupID.x, i = gl_LocalInvocationIndex;
     uint base = h * p.nch * 258u;
@@ -26,13 +28,21 @@ void main() {
     barrier();
     float mx = red[0];
     for (uint w = 1u; w < gl_NumSubgroups; w++) mx = max(mx, red[w]);
+    if (i < p.nch) sh_w[i] = exp(m - mx);
     barrier();
     float sl = 0.0, sa = 0.0;
-    for (uint c = 0u; c < p.nch; c++) {
-        if (sh_l[c] == 0.0) continue;
-        float ec = exp(sh_m[c] - mx);
-        sl += ec * sh_l[c];
-        sa += ec * p.part.v[base + c * 258u + 2u + i];
+    for (uint c0 = 0u; c0 < p.nch; c0 += CB) {
+        float a[CB];
+        [[unroll]] for (uint u = 0u; u < CB; u++)
+            a[u] = p.part.v[base + min(c0 + u, p.nch - 1u) * 258u + 2u + i];
+        [[unroll]] for (uint u = 0u; u < CB; u++) {
+            uint c = c0 + u;
+            if (c >= p.nch) break;
+            if (sh_l[c] == 0.0) continue;
+            float ec = sh_w[c];
+            sl += ec * sh_l[c];
+            sa += ec * a[u];
+        }
     }
     p.o.v[h * 256u + i] = sa / sl;
 }

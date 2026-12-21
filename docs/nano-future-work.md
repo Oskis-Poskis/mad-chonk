@@ -176,6 +176,46 @@ specialization) plus the IQ1_S compact shared LUT in `5242599`.
       and 3 diverge at temp 1.0 (other 38/40 rows match), with reference KL/argmax gates passing.
     - Clean across the full benchmark run (no GPU faults). README tables and speed card updated.
 
+## Decode micro-optimizations (2026-12-21, 128K Q8 KV)
+
+- Baseline for these A/Bs: `0c6e620` at 128K ctx, host layers 10, Q8 KV, 100 steps after 130
+  warmup (hash `93c47d9202dec871`); interleaved A/B wall timing, ±0.03 ms noise. Model loaded via
+  `LOAD_MMAP=1` from a btrfs reflink copy (`/home/samsepi0l/amd-engine/tmp-nano-model-reflink.gguf`):
+  the original path started hanging in `folio_wait_bit_common` on the
+  `blk.22.ffn_up_exps.weight` folio (`0x3d30c0`); `fadvise(DONTNEED)` did not clear it.
+- Accepted:
+  - `nano_attn_combine.comp`: constant-block (`CB=11`) prefetch of the 258-float partial rows plus
+    shared exp weights (`sh_w`); 96 VGPRs / 1146 instr. 6.066/6.084/6.074 → 6.040/6.032/6.047
+    ms/step, hash unchanged.
+  - `nano_attn_score_w.comp`: 16 lanes per key (2 keys per warp, two key pairs per warp row), 8
+    contiguous dims × 4 heads of q per lane in registers, 4-step xor partial reduction instead of
+    four 32-lane `subgroupAdd`s, no early return (masked load/store); 72 VGPRs / 202 instr, no
+    spills, full 16-byte lane loads (an 8-lane/key variant gave 96 VGPRs and half-used 32-byte
+    sectors). 6.051/6.023/6.039 → 6.012 vs 6.003 ms/step over 7 interleaved reps (-0.04 to
+    -0.05 ms vs baseline; timed kernel 56.0 → 53.7 µs/call), hash unchanged. FP reduction order
+    changes (8-dim lane dot then 16-lane tree); selected tokens unchanged over 100 steps. The stage
+    is near the ~960 GB/s HBM floor for 8 × 33.5 MB f16 indexer keys, hence the small gain.
+  - Combined: ~6.07 → ~6.00 ms/step (~166.7 tok/s) at 128K.
+- Rejected (reverted; hash unchanged where tested):
+  - `mvr_iq_4096_fast.glsl` 128-thread single-stream rewrite (`rpg` 24/28): 6.05–6.06 vs
+    6.04–6.09 ms, neutral.
+  - Top-k mask-based `count`/`write` removing the `scan` dispatch: 6.035/6.008/6.059 vs
+    6.038/6.014/6.050 ms, neutral.
+  - Top-k `HIST_GRID` 96/64/48 vs 192: within noise; keep 192.
+  - `nano_hc_update_read` gamma loads hoisted before the reduction barrier: neutral (6.044 vs
+    6.044 ms mean).
+  - `nano_moe_route` single-warp 10-pass max-extraction (16 keys/lane, no barriers or sort): hash
+    identical but +0.18 ms (6.213–6.238 vs 6.023–6.065 ms); the serial shuffle chain is much slower
+    than the 1024-thread radix select. Calibrates fixed per-dispatch cost at ~4–5 µs.
+  - Global `Recorder::barrier` mask narrowing (dropping TRANSFER stage/access): not run; the L2
+    write-back from `SHADER_STORAGE_WRITE` is unchanged and shader→transfer visibility would break.
+  - GDN delta+norm fusion: not implemented; the gate `mv_q6_k` is issued barrier-less right after
+    `gdn_delta` and overlaps it, so fusing delta+norm would serialize them for a ~3 µs dispatch
+    saving (norm ~3 µs, delta ~6 µs per layer).
+- Q8 indexer keys (`ikc`, 256 → 136 B/row, ~126 MB/step saved across 8 layers ≈ 0.13–0.15 ms) stay
+  deferred per the Q8 KV assessment: the prefill WMMA score needs f16 inputs (would require
+  dequant-to-LDS) and it can change top-k selections.
+
 ## Shipped baseline
 
 - Nano model: `NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS`.

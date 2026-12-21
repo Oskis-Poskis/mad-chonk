@@ -1,12 +1,13 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
+#extension GL_KHR_shader_subgroup_shuffle : require
 // Nano indexer scores, one token: score[ik] = scale * sum_h max(iq[h] . ikc[ik], 0), ik <= pos.
-// Warp-per-key layout: grid [new_groups, 1, 1] with 256 threads = 8 warps; warp id handles 4 keys
-// sequentially, keeping the 4 query-head vectors in registers across them. Lane l reads 4 f16 dims
-// of ikc[ik] and the matching 4 f32 dims of each of the 4 indexer heads, then a subgroup sum gives
-// the 128-dim dots. ikc is f16[ctx][128], iq is f32[512] (4 LN'd heads), scale = 1 / sqrt(4 * 128).
+// 16 lanes per key, 2 keys per warp: lane `sub` owns 8 contiguous dims of the key and the matching
+// 8 dims of all 4 indexer query heads (kept in registers); each 128-dim dot reduces over the 16
+// lanes in four xor steps. Warps handle two key pairs (4 keys) per workgroup row.
+// ikc is f16[ctx][128], iq is f32[512] (4 LN'd heads), scale = 1 / sqrt(4 * 128).
 #include "common.glsl"
-layout(buffer_reference, scalar, buffer_reference_align = 8) readonly buffer KV4 { uvec2 v[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer KV16 { uvec4 v[]; };
 layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer QV4 { vec4 v[]; };
 layout(local_size_x = 256) in;
 layout(push_constant, scalar) uniform P {
@@ -18,35 +19,44 @@ layout(push_constant, scalar) uniform P {
     float scale;
     uint nkv;
 } p;
-const uint KPW = 4u;
 void main() {
     uint pos = p.step.v[0];
     uint lane = gl_LocalInvocationIndex & 31u;
     uint warp = gl_LocalInvocationIndex >> 5u;
-    uint kbase = (gl_WorkGroupID.x * 8u + warp) * KPW;
-    if (kbase > pos) return;
-    uint64_t qa = uint64_t(p.iq);
-    vec4 q0 = QV4(qa).v[lane];
-    vec4 q1 = QV4(qa).v[32u + lane];
-    vec4 q2 = QV4(qa).v[64u + lane];
-    vec4 q3 = QV4(qa).v[96u + lane];
+    uint sub = lane & 15u;
+    uint g = lane >> 4u;
+    uint kbase = (gl_WorkGroupID.x * 8u + warp) * 4u;
+    uint64_t qa = uint64_t(p.iq) + uint64_t(sub) * 32ul;
+    vec4 q0a = QV4(qa).v[0], q0b = QV4(qa + 16ul).v[0];
+    vec4 q1a = QV4(qa + 512ul).v[0], q1b = QV4(qa + 528ul).v[0];
+    vec4 q2a = QV4(qa + 1024ul).v[0], q2b = QV4(qa + 1040ul).v[0];
+    vec4 q3a = QV4(qa + 1536ul).v[0], q3b = QV4(qa + 1552ul).v[0];
     float w0 = p.wproj.v[0], w1 = p.wproj.v[1], w2 = p.wproj.v[2], w3 = p.wproj.v[3];
-    uint64_t kb = uint64_t(p.ikc);
-    for (uint j = 0u; j < KPW; j++) {
-        uint ik = kbase + j;
-        if (ik > pos || ik >= p.nkv) break;
-        uvec2 kk = KV4(kb + uint64_t(ik) * 256ul).v[lane];
-        f16vec2 lo = unpackFloat2x16(kk.x), hi = unpackFloat2x16(kk.y);
-        float k0 = float(lo.x), k1 = float(lo.y), k2 = float(hi.x), k3 = float(hi.y);
-        float d0 = q0.x * k0 + q0.y * k1 + q0.z * k2 + q0.w * k3;
-        float d1 = q1.x * k0 + q1.y * k1 + q1.z * k2 + q1.w * k3;
-        float d2 = q2.x * k0 + q2.y * k1 + q2.z * k2 + q2.w * k3;
-        float d3 = q3.x * k0 + q3.y * k1 + q3.z * k2 + q3.w * k3;
-        d0 = subgroupAdd(d0);
-        d1 = subgroupAdd(d1);
-        d2 = subgroupAdd(d2);
-        d3 = subgroupAdd(d3);
-        if (lane == 0u) {
+    [[unroll]] for (uint j = 0u; j < 2u; j++) {
+        uint ik = kbase + 2u * j + g;
+        bool valid = ik <= pos && ik < p.nkv;
+        uint64_t kb = uint64_t(p.ikc) + uint64_t(valid ? ik : 0u) * 256ul + uint64_t(sub) * 16ul;
+        uvec4 kk = KV16(kb).v[0];
+        f16vec2 a = unpackFloat2x16(kk.x), b = unpackFloat2x16(kk.y);
+        vec4 ka = vec4(float(a.x), float(a.y), float(b.x), float(b.y));
+        a = unpackFloat2x16(kk.z);
+        b = unpackFloat2x16(kk.w);
+        vec4 kbv = vec4(float(a.x), float(a.y), float(b.x), float(b.y));
+        float d0 = q0a.x * ka.x + q0a.y * ka.y + q0a.z * ka.z + q0a.w * ka.w
+                 + q0b.x * kbv.x + q0b.y * kbv.y + q0b.z * kbv.z + q0b.w * kbv.w;
+        float d1 = q1a.x * ka.x + q1a.y * ka.y + q1a.z * ka.z + q1a.w * ka.w
+                 + q1b.x * kbv.x + q1b.y * kbv.y + q1b.z * kbv.z + q1b.w * kbv.w;
+        float d2 = q2a.x * ka.x + q2a.y * ka.y + q2a.z * ka.z + q2a.w * ka.w
+                 + q2b.x * kbv.x + q2b.y * kbv.y + q2b.z * kbv.z + q2b.w * kbv.w;
+        float d3 = q3a.x * ka.x + q3a.y * ka.y + q3a.z * ka.z + q3a.w * ka.w
+                 + q3b.x * kbv.x + q3b.y * kbv.y + q3b.z * kbv.z + q3b.w * kbv.w;
+        [[unroll]] for (uint o = 8u; o >= 1u; o >>= 1u) {
+            d0 += subgroupShuffleXor(d0, o);
+            d1 += subgroupShuffleXor(d1, o);
+            d2 += subgroupShuffleXor(d2, o);
+            d3 += subgroupShuffleXor(d3, o);
+        }
+        if (valid && sub == 0u) {
             float s = max(d0, 0.0) * w0 + max(d1, 0.0) * w1
                     + max(d2, 0.0) * w2 + max(d3, 0.0) * w3;
             p.score.v[ik] = s * p.scale;
