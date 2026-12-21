@@ -183,6 +183,17 @@ fn serve(
     result
 }
 
+fn save_prompt_boundary(
+    dec: &NanoDecoder<'_>,
+    prefix: &mut PrefixCaches,
+    ctx: &[u32],
+    pos: u32,
+) -> Result<(), Failure> {
+    let snap = dec.snapshot(pos).map_err(failure)?;
+    prefix.insert(ctx[..pos as usize].to_vec(), snap);
+    Ok(())
+}
+
 fn with_hist(mut p: SampleParams, rnd: f64, seq: &[u32]) -> SampleParams {
     p.rnd = rnd;
     let want = if p.penalties_on() {
@@ -311,27 +322,25 @@ fn generate(
         if generated == 1 {
             first_s = t_req.elapsed().as_secs_f64();
         }
-        if eog.contains(&next_tok) {
+        let hit_eog = eog.contains(&next_tok);
+        if !hit_eog && !sink.tokens(&[next_tok]) {
+            if generated == 1 && !cancel.load(Ordering::Relaxed) {
+                save_prompt_boundary(dec, prefix, &ctx, pos)?;
+            }
+            break;
+        }
+        if generated == 1 && !cancel.load(Ordering::Relaxed) {
+            // Keep the state at the prompt boundary: the next request re-renders the assistant
+            // answer (without replayed reasoning), so the conversation up to this prompt is the
+            // reusable prefix. The end-of-generation state is not kept: it grows with the output
+            // and is almost never an exact prefix of the next rendered prompt.
+            save_prompt_boundary(dec, prefix, &ctx, pos)?;
+        }
+        if hit_eog {
             eog_hit = true;
             break;
         }
-        if !sink.tokens(&[next_tok]) {
-            break;
-        }
-        if generated == 1 && generated < req.max_tokens && !cancel.load(Ordering::Relaxed) {
-            // Keep the state at the prompt boundary too: if the next request re-renders this
-            // answer differently, reuse still covers the conversation up to this prompt instead
-            // of re-prefilling all of it.
-            let snap = dec.snapshot(pos).map_err(failure)?;
-            prefix.insert(ctx[..pos as usize].to_vec(), snap);
-        }
         tok_cur = next_tok;
-    }
-    // Save the sequence state (tokens processed into the decoder are ctx[..pos]) for the next
-    // request's prefix reuse.
-    if pos > 0 {
-        let snap = dec.snapshot(pos).map_err(failure)?;
-        prefix.insert(ctx[..pos as usize].to_vec(), snap);
     }
     let total_s = t_req.elapsed().as_secs_f64();
     Ok(GenStats {

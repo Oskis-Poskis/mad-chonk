@@ -2,8 +2,8 @@
 //!
 //! Each entry holds the token ids and the decoder state (GDN state + attention caches) after
 //! those tokens. A later request reuses the longest entry that is an exact token prefix of its
-//! prompt. Entries are least-recently-used and the budget is large enough to keep several 256K
-//! snapshots plus auxiliary requests (title generation, compaction).
+//! prompt. Entries are least-recently-used and the budget is capped so the snapshot cache cannot
+//! grow to tens of GiB on long conversations: one 256K Q8 snapshot is ~1.6 GiB.
 
 use engine::nano::NanoSnapshot;
 
@@ -15,9 +15,11 @@ struct PrefixCache {
     used: u64,
 }
 
-const PREFIX_CACHE_MAX_ENTRIES: usize = 32;
-/// 32 GiB: room for about twenty 256K Q8 snapshots (~1.6 GiB each) plus small auxiliary requests.
-const PREFIX_CACHE_MAX_BYTES: usize = 32 << 30;
+const PREFIX_CACHE_MAX_ENTRIES: usize = 16;
+/// 4 GiB: enough for the active conversation's prompt-boundary snapshot, a couple of recent
+/// entries, and small auxiliary requests (title generation, compaction) without ballooning host
+/// RAM. One 256K Q8 snapshot is ~1.6 GiB.
+const PREFIX_CACHE_MAX_BYTES: usize = 4 << 30;
 
 #[derive(Default)]
 pub struct PrefixCaches {
@@ -63,15 +65,10 @@ impl PrefixCaches {
             return;
         }
         self.entries.retain(|e| e.tokens != tokens);
-        self.clock += 1;
-        self.entries.push(PrefixCache {
-            tokens,
-            snap,
-            used: self.clock,
-        });
-        while self.entries.len() > 1
-            && (self.entries.len() > PREFIX_CACHE_MAX_ENTRIES
-                || self.bytes() > PREFIX_CACHE_MAX_BYTES)
+        let new_bytes = snap.data_len();
+        while !self.entries.is_empty()
+            && (self.entries.len() >= PREFIX_CACHE_MAX_ENTRIES
+                || self.bytes() + new_bytes > PREFIX_CACHE_MAX_BYTES)
         {
             let i = self
                 .entries
@@ -82,5 +79,11 @@ impl PrefixCaches {
                 .unwrap();
             self.entries.remove(i);
         }
+        self.clock += 1;
+        self.entries.push(PrefixCache {
+            tokens,
+            snap,
+            used: self.clock,
+        });
     }
 }
