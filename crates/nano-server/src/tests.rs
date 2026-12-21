@@ -258,6 +258,17 @@ mod prepare_tests {
         assert_eq!(a.prefix_len, b.prefix_len);
         assert_eq!(a.ids[..a.prefix_len], b.ids[..b.prefix_len]);
         assert!(a.prefix_len < a.ids.len());
+        // Chat history does not replay prior assistant reasoning; template rendering still can.
+        let chat = json!({"messages": [
+            {"role": "user", "content": "Question"},
+            {"role": "assistant", "content": "Answer", "reasoning_content": "SECRET_REASONING"},
+            {"role": "user", "content": "Next"}
+        ]});
+        let p = prepare(&app, &chat).unwrap();
+        assert!(!p.prompt.contains("SECRET_REASONING"));
+        assert!(!p.prompt.contains("[THINK]"));
+        let rendered = render_prompt(&app, &chat).unwrap();
+        assert!(rendered.contains("[THINK]SECRET_REASONING[/THINK]"));
         // validation
         assert!(render(&app, json!({"messages": []})).is_err());
         assert!(render(&app, json!({"messages": [{"role": "assistant"}]})).is_err());
@@ -290,10 +301,13 @@ mod prepare_tests {
             }),
         ];
         for (i, req) in cases.iter().enumerate() {
-            let p = prepare(&app, req).unwrap();
+            // Template parity is checked through render_prompt; prepare() strips replayed
+            // assistant reasoning from chat history on purpose.
+            let prompt = render_prompt(&app, req).unwrap();
+            let ids = app.tok.encode_ex(&prompt, true, false);
             let out = std::process::Command::new(&bin)
                 .arg(&mp)
-                .arg(&p.prompt)
+                .arg(&prompt)
                 .output()
                 .unwrap();
             let s = String::from_utf8_lossy(&out.stdout);
@@ -302,9 +316,9 @@ mod prepare_tests {
             // nano-tok tokenizes with add_special=true, which prepends one BOS on top of the template's
             // `<s>`; the server tokenizes the rendered prompt with add_special=false (llama-server's way)
             assert_eq!(want.first(), Some(&1), "case {i}");
-            assert_eq!(p.ids, want[1..], "case {i}: prompt {:?}", p.prompt);
-            assert_eq!(p.ids[0], 1, "case {i}: template BOS");
-            assert_ne!(p.ids.get(1), Some(&1), "case {i}: double BOS");
+            assert_eq!(ids, want[1..], "case {i}: prompt {prompt:?}");
+            assert_eq!(ids[0], 1, "case {i}: template BOS");
+            assert_ne!(ids.get(1), Some(&1), "case {i}: double BOS");
         }
     }
 }

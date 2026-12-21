@@ -73,6 +73,30 @@ pub fn effort_from_request(req: &Value) -> Result<Option<Effort>, ApiError> {
     }
 }
 
+/// Drop previous assistant reasoning from history before rendering the prompt. OpenCode (and
+/// similar clients) replay `reasoning_content` on every assistant turn; the NemoChonk template
+/// would put all of it back as `[THINK]...[/THINK]` blocks. That bloats the context and can make
+/// the model copy its previous reasoning verbatim in a loop. Current generation still thinks;
+/// only already-finished reasoning is dropped.
+fn strip_history_reasoning(msgs: &[Value]) -> Value {
+    let out: Vec<Value> = msgs
+        .iter()
+        .map(|m| {
+            let mut m = m.clone();
+            if m.get("role").and_then(Value::as_str) == Some("assistant")
+                && let Some(o) = m.as_object_mut()
+            {
+                o.remove("reasoning_content");
+                if let Some(Value::Array(parts)) = o.get_mut("content") {
+                    parts.retain(|p| p.get("type").and_then(Value::as_str) != Some("thinking"));
+                }
+            }
+            m
+        })
+        .collect();
+    Value::Array(out)
+}
+
 fn prepare_with(app: &App, req: &Value, tokenize: bool) -> Result<Prepared, ApiError> {
     let msgs = req
         .get("messages")
@@ -125,7 +149,12 @@ fn prepare_with(app: &App, req: &Value, tokenize: bool) -> Result<Prepared, ApiE
             Some(v) if v.is_object() => Some(v.clone()),
             _ => None,
         });
-    let normalized = template::normalize_messages(&Value::Array(msgs.to_vec()));
+    let history = if tokenize {
+        strip_history_reasoning(msgs)
+    } else {
+        Value::Array(msgs.to_vec())
+    };
+    let normalized = template::normalize_messages(&history);
     let prompt = app
         .tpl
         .render_with(
