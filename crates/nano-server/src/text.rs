@@ -6,6 +6,7 @@
 //! not a JSON object stays content). Stop strings apply to the content only; text that could still
 //! become a marker or a stop string is held back until it is decided.
 
+use crate::call::Call;
 use server::text::{Delta, ToolCall};
 use tokenizer::Tokenizer;
 
@@ -31,6 +32,11 @@ pub struct NanoTextStream {
     stops: Vec<String>,
     /// Parse `[TOOL_CALLS]` markers (the request has tools); otherwise they are content.
     tools: bool,
+    /// Give tool calls out in pieces as they arrive (streaming answers).
+    incremental: bool,
+    /// The open call (`incremental`) and, until its name is out, its text so far.
+    call: Option<Call>,
+    call_raw: String,
     stopped: bool,
     n_calls: usize,
 }
@@ -43,9 +49,20 @@ impl NanoTextStream {
             mode: Mode::Start,
             stops: stops.into_iter().filter(|s| !s.is_empty()).collect(),
             tools,
+            incremental: false,
+            call: None,
+            call_raw: String::new(),
             stopped: false,
             n_calls: 0,
         }
+    }
+
+    /// Tool calls come out as [`Delta::call_parts`] while they are written: the name as soon as
+    /// `[ARGS]` arrives, then the text of the arguments. A call that the generation cuts short
+    /// after its name stays unfinished.
+    pub fn incremental(mut self, on: bool) -> NanoTextStream {
+        self.incremental = on;
+        self
     }
 
     /// A stop string was found: nothing more comes out.
@@ -221,12 +238,29 @@ impl NanoTextStream {
                     if let Some((i, len, _)) = self.find_marker() {
                         let text: String = self.hold.drain(..i).collect();
                         self.hold.drain(..len);
-                        self.finish_call(&text, out);
+                        if self.incremental {
+                            self.feed_call(&text, true, out);
+                        } else {
+                            self.finish_call(&text, out);
+                        }
                         continue;
                     }
                     if end {
                         let text = std::mem::take(&mut self.hold);
-                        self.finish_call(&text, out);
+                        if self.incremental {
+                            self.feed_call(&text, true, out);
+                        } else {
+                            self.finish_call(&text, out);
+                        }
+                        return;
+                    }
+                    if self.incremental {
+                        let keep = self.marker_prefix_len();
+                        let n = self.hold.len() - keep;
+                        let head: String = self.hold.drain(..n).collect();
+                        if !head.is_empty() {
+                            self.feed_call(&head, false, out);
+                        }
                     }
                     return;
                 }
@@ -277,6 +311,35 @@ impl NanoTextStream {
             }
         }
         keep
+    }
+
+    /// More of the open call's body (`last`: all of it). `false`: it is no call so far, its text is
+    /// in `call_raw`.
+    fn feed_call(&mut self, text: &str, last: bool, out: &mut Delta) {
+        let mut call = self.call.take().unwrap_or_else(|| {
+            self.call_raw.clear();
+            Call::new()
+        });
+        let was = call.committed();
+        if !was {
+            self.call_raw.push_str(text);
+        }
+        call.feed(text, last, &mut out.call_parts);
+        let now = call.committed();
+        if now && !was {
+            self.n_calls += 1;
+            self.call_raw.clear();
+        }
+        if last {
+            if !now {
+                let raw = std::mem::take(&mut self.call_raw);
+                out.content.push_str(TOOL_START);
+                out.content.push_str(&raw);
+            }
+            self.call = None;
+        } else {
+            self.call = Some(call);
+        }
     }
 
     fn finish_call(&mut self, text: &str, out: &mut Delta) {

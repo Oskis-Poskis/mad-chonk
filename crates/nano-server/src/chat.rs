@@ -128,7 +128,7 @@ async fn chat_inner(app: Arc<App>, body: Bytes) -> Result<Response, ApiError> {
     let prep = prep?;
     let par = chat_params(&app, &req, &prep)?;
     let prompt_len = prep.ids.len();
-    let text = NanoTextStream::new(par.stops, prep.tools);
+    let text = NanoTextStream::new(par.stops, prep.tools).incremental(par.stream);
     let (tx, mut rx) = unbounded_channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let guard = CancelOnDrop(cancel.clone());
@@ -246,16 +246,30 @@ async fn chat_inner(app: Arc<App>, body: Bytes) -> Result<Response, ApiError> {
         fn delta(&self, delta: Value) -> Value {
             self.chunk(json!([{"index": 0, "delta": delta, "finish_reason": null}]))
         }
-        fn call_parts(&mut self, calls: Vec<server::text::ToolCall>) -> Value {
-            let mut frags = Vec::new();
-            for c in calls {
-                frags.push(json!({
-                    "index": self.n_calls,
-                    "id": call_id(&self.id, self.n_calls),
-                    "type": "function",
-                    "function": {"name": c.name, "arguments": c.arguments},
-                }));
-                self.n_calls += 1;
+        fn call_parts(&mut self, parts: Vec<server::text::CallPart>) -> Value {
+            let mut frags: Vec<Value> = Vec::new();
+            for p in parts {
+                match p {
+                    server::text::CallPart::Start(name) => {
+                        frags.push(json!({
+                            "index": self.n_calls,
+                            "id": call_id(&self.id, self.n_calls),
+                            "type": "function",
+                            "function": {"name": name, "arguments": ""},
+                        }));
+                        self.n_calls += 1;
+                    }
+                    server::text::CallPart::Args(a) => match frags.last_mut() {
+                        Some(f) => {
+                            let s = f["function"]["arguments"].as_str().unwrap_or("");
+                            f["function"]["arguments"] = Value::String(format!("{s}{a}"));
+                        }
+                        None => frags.push(json!({
+                            "index": self.n_calls.saturating_sub(1),
+                            "function": {"arguments": a},
+                        })),
+                    },
+                }
             }
             Value::Array(frags)
         }
@@ -299,8 +313,8 @@ async fn chat_inner(app: Arc<App>, body: Bytes) -> Result<Response, ApiError> {
                 if !d.content.is_empty() {
                     out.push(st.delta(json!({"content": d.content})).to_string());
                 }
-                if !d.tool_calls.is_empty() {
-                    let calls = st.call_parts(d.tool_calls);
+                if !d.call_parts.is_empty() {
+                    let calls = st.call_parts(d.call_parts);
                     out.push(st.delta(json!({"tool_calls": calls})).to_string());
                 }
             }

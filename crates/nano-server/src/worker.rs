@@ -2,7 +2,8 @@
 //! at a time on one `NanoDecoder` (reset, chunked prefill, decode steps), unloads after `idle` or
 //! when the job channel closes.
 
-use engine::nano::{NanoDecoder, NanoKv, NanoSnapshot, load_weights_kv};
+use crate::prefix::PrefixCaches;
+use engine::nano::{NanoDecoder, NanoKv, load_weights_kv};
 use engine::sample::{MAX_HIST, Mt19937, SampleParams};
 use gpu::Gpu;
 use model::nano::NanoWeights;
@@ -182,73 +183,6 @@ fn serve(
     result
 }
 
-struct PrefixCache {
-    /// Tokens whose processing produced the state in `snap` (positions `0..tokens.len()`).
-    tokens: Vec<u32>,
-    snap: NanoSnapshot,
-    /// Last use tick (least recently used entries are evicted first).
-    used: u64,
-}
-
-const PREFIX_CACHE_MAX_ENTRIES: usize = 8;
-const PREFIX_CACHE_MAX_BYTES: usize = 1 << 30;
-
-#[derive(Default)]
-struct PrefixCaches {
-    entries: Vec<PrefixCache>,
-    clock: u64,
-}
-
-impl PrefixCaches {
-    fn new() -> PrefixCaches {
-        PrefixCaches::default()
-    }
-
-    /// Longest cached token sequence that is a prefix of `prompt` and fits before its last token.
-    fn best(&mut self, prompt: &[u32], pre: usize) -> Option<usize> {
-        let i = self
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| e.tokens.len() <= pre && prompt.starts_with(&e.tokens))
-            .max_by_key(|(_, e)| e.tokens.len())
-            .map(|(i, _)| i)?;
-        self.clock += 1;
-        self.entries[i].used = self.clock;
-        Some(i)
-    }
-
-    fn bytes(&self) -> usize {
-        self.entries.iter().map(|e| e.snap.data_len()).sum()
-    }
-
-    fn insert(&mut self, tokens: Vec<u32>, snap: NanoSnapshot) {
-        if tokens.is_empty() {
-            return;
-        }
-        self.entries.retain(|e| e.tokens != tokens);
-        self.clock += 1;
-        self.entries.push(PrefixCache {
-            tokens,
-            snap,
-            used: self.clock,
-        });
-        while self.entries.len() > 1
-            && (self.entries.len() > PREFIX_CACHE_MAX_ENTRIES
-                || self.bytes() > PREFIX_CACHE_MAX_BYTES)
-        {
-            let i = self
-                .entries
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, e)| e.used)
-                .map(|(i, _)| i)
-                .unwrap();
-            self.entries.remove(i);
-        }
-    }
-}
-
 fn with_hist(mut p: SampleParams, rnd: f64, seq: &[u32]) -> SampleParams {
     p.rnd = rnd;
     let want = if p.penalties_on() {
@@ -307,9 +241,9 @@ fn generate(
     let mut cache_n = 0usize;
     let mut restored = false;
     if let Some(i) = prefix.best(prompt, pre) {
-        let pc = &prefix.entries[i];
-        dec.restore(&pc.snap).map_err(failure)?;
-        cache_n = pc.tokens.len();
+        let (tokens, snap) = prefix.entry(i);
+        cache_n = tokens.len();
+        dec.restore(snap).map_err(failure)?;
         restored = true;
     }
     if !restored {
@@ -372,6 +306,13 @@ fn generate(
         }
         if !sink.tokens(&[next_tok]) {
             break;
+        }
+        if generated == 1 && generated < req.max_tokens && !cancel.load(Ordering::Relaxed) {
+            // Keep the state at the prompt boundary too: if the next request re-renders this
+            // answer differently, reuse still covers the conversation up to this prompt instead
+            // of re-prefilling all of it.
+            let snap = dec.snapshot(pos).map_err(failure)?;
+            prefix.insert(ctx[..pos as usize].to_vec(), snap);
         }
         tok_cur = next_tok;
     }

@@ -2,7 +2,7 @@
 
 mod text_tests {
     use crate::text::NanoTextStream;
-    use server::text::ToolCall;
+    use server::text::{CallPart, Delta, ToolCall};
 
     /// Feed `text` in pieces of `step` bytes.
     fn run(
@@ -24,6 +24,71 @@ mod text_tests {
         c += &d.content;
         calls.extend(d.tool_calls);
         (r, c, calls, p.stopped())
+    }
+
+    fn collect(d: Delta, r: &mut String, c: &mut String, calls: &mut Vec<ToolCall>) {
+        r.push_str(&d.reasoning);
+        c.push_str(&d.content);
+        assert!(d.tool_calls.is_empty());
+        for p in d.call_parts {
+            match p {
+                CallPart::Start(name) => calls.push(ToolCall {
+                    name,
+                    arguments: String::new(),
+                }),
+                CallPart::Args(a) => calls.last_mut().unwrap().arguments.push_str(&a),
+            }
+        }
+    }
+
+    #[test]
+    fn incremental_tool_calls_add_up() {
+        let text = "[THINK]t[/THINK][TOOL_CALLS]read[ARGS]{\"path\": \"a.rs\"}[TOOL_CALLS]run[ARGS]  {\"n\": 3}  ";
+        for step in [1, 2, 5, 64] {
+            let mut p = NanoTextStream::new(vec![], true).incremental(true);
+            let (mut r, mut c) = (String::new(), String::new());
+            let mut calls: Vec<ToolCall> = Vec::new();
+            for ch in text.as_bytes().chunks(step) {
+                collect(p.push_bytes(ch), &mut r, &mut c, &mut calls);
+            }
+            collect(p.finish(), &mut r, &mut c, &mut calls);
+            assert_eq!(r, "t");
+            assert_eq!(c, "");
+            assert_eq!(calls.len(), 2, "step {step}");
+            assert_eq!(calls[0].name, "read");
+            assert_eq!(calls[0].arguments, "{\"path\": \"a.rs\"}");
+            assert_eq!(calls[1].name, "run");
+            assert_eq!(calls[1].arguments, "{\"n\": 3}");
+            assert_eq!(p.tool_calls(), 2);
+        }
+    }
+
+    #[test]
+    fn incremental_call_streams_early() {
+        let mut p = NanoTextStream::new(vec![], true).incremental(true);
+        let d = p.push_bytes(b"[TOOL_CALLS]write[ARGS]{\"a\":");
+        assert_eq!(p.tool_calls(), 1);
+        assert_eq!(
+            d.call_parts,
+            [
+                CallPart::Start("write".into()),
+                CallPart::Args("{\"a\":".into())
+            ]
+        );
+        let d = p.push_bytes(b" 1}");
+        assert_eq!(d.call_parts, [CallPart::Args(" 1}".into())]);
+        assert!(p.finish().is_empty());
+    }
+
+    #[test]
+    fn incremental_call_without_args_stays_content() {
+        let mut p = NanoTextStream::new(vec![], true).incremental(true);
+        let d = p.push_bytes(b"hi[TOOL_CALLS]read");
+        assert_eq!(d.content, "hi");
+        let d = p.finish();
+        assert_eq!(d.content, "[TOOL_CALLS]read");
+        assert!(d.call_parts.is_empty());
+        assert_eq!(p.tool_calls(), 0);
     }
 
     #[test]

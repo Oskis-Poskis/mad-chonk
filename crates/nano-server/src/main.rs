@@ -5,7 +5,9 @@
 //! without a request.
 
 mod app;
+mod call;
 mod chat;
+mod prefix;
 mod prepare;
 #[cfg(test)]
 mod tests;
