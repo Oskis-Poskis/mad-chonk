@@ -22,6 +22,19 @@ use tokenizer::Tokenizer;
 
 pub const MODEL_ID: &str = "nano";
 
+/// Mistral 5 Nano model card sampling: temp 1.0, top_p 1.0, top_k off, min_p 0.005.
+/// Lower top_p (such as 0.95) increases the chance of endless generations.
+pub const NANO_DEFAULTS: Sampling = Sampling {
+    temp: 1.0,
+    top_k: 0,
+    top_p: 1.0,
+    min_p: 0.005,
+    repeat: 1.0,
+    freq: 0.0,
+    present: 0.0,
+    last_n: 64,
+};
+
 #[derive(Default)]
 pub struct Metrics {
     pub requests: AtomicU64,
@@ -77,7 +90,7 @@ impl App {
             ctx,
             eog,
             model_id: MODEL_ID.into(),
-            defaults: Sampling::THINKING,
+            defaults: NANO_DEFAULTS,
             jobs,
             loaded,
             metrics: Metrics::default(),

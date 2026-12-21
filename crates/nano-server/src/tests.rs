@@ -171,6 +171,19 @@ mod text_tests {
     }
 }
 
+mod defaults_tests {
+    use crate::app::NANO_DEFAULTS;
+
+    #[test]
+    fn nano_uses_model_card_sampling() {
+        assert_eq!(NANO_DEFAULTS.temp, 1.0);
+        assert_eq!(NANO_DEFAULTS.top_p, 1.0);
+        assert_eq!(NANO_DEFAULTS.top_k, 0);
+        assert_eq!(NANO_DEFAULTS.min_p, 0.005);
+        assert_eq!(NANO_DEFAULTS.present, 0.0);
+    }
+}
+
 mod prepare_tests {
     use crate::app::{ApiError, App};
     use crate::prepare::{prepare, render_prompt};

@@ -78,7 +78,10 @@ Options for both engines:
 
 `mad-chonk-nano` also supports `--mtp FILE` (accepted; MTP drafting is not wired into the
 server yet), `--host-expert-layers N` (0 to 28, default 10), `--kv q8\|f16` (attention K/V cache
-format, default `q8`; the f16 indexer key cache is unaffected), and `--chat-template-file FILE`.
+format, default `q8`; the f16 indexer key cache is unaffected), `--min-p N`, and
+`--chat-template-file FILE`. Its sampling defaults follow the Mistral 5 Nano model card:
+`temperature` 1.0, `top_p` 1.0, `top_k` off, `min_p` 0.005, and no penalties. Lower `top_p`
+(such as 0.95) increases the chance of endless generations.
 
 `mad-chonk-qwen4` also supports:
 

@@ -122,7 +122,8 @@ NemoChonk via `mad-chonk-nano`.
 
 - Tested model: [Unsloth NemoChonk GGUF](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF),
   `UD-IQ2_XXS`.
-- Defaults: `--ctx 131072`, `--kv q8`, `--host-expert-layers 10`, model alias `nano`.
+- Defaults: `--ctx 131072`, `--kv q8`, `--host-expert-layers 10`, model alias `nano`, and
+  Mistral 5 Nano model-card sampling (`temperature` 1.0, `top_p` 1.0, `top_k` off, `min_p` 0.005).
 - `--mtp` is accepted, but MTP drafting is not wired into the server yet.
 - Endpoints: `/v1/chat/completions`, `/v1/models`, `/tokenize`, `/detokenize`,
   `/apply-template`, `/slots`, `/metrics`, `/health`.

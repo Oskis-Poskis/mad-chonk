@@ -35,8 +35,8 @@ mad-chonk-nano: OpenAI-compatible HTTP server for Mistral 5 Nano (NemoChonk)
   --alias NAME            the model name in responses (default nano)
   --preload               load the model at startup instead of on the first request
   --idle-unload S         unload the model after S seconds without a request
-  --temp N | --top-p N | --top-k N | --presence-penalty N
-                          sampling defaults (thinking-level defaults otherwise)
+  --temp N | --top-p N | --top-k N | --min-p N | --presence-penalty N
+                          sampling defaults (model card: 1.0 / 1.0 / 0 / 0.005 / 0)
   --chat-template-file F  use this Jinja template instead of the embedded NemoChonk one
   --device ID             GPU to use (see gpu::devices)
   --help | --version
@@ -68,6 +68,7 @@ fn main() {
         "--temp",
         "--top-p",
         "--top-k",
+        "--min-p",
         "--presence-penalty",
         "--chat-template-file",
         "--device",
@@ -115,13 +116,14 @@ fn main() {
                 .unwrap_or_else(|| die(format!("{k} {v}: a number")))
         })
     };
-    let (temp, top_p, top_k, present) = (
+    let (temp, top_p, top_k, min_p, present) = (
         number("--temp"),
         number("--top-p"),
         get("--top-k").map(|v| {
             v.parse::<i32>()
                 .unwrap_or_else(|_| die(format!("--top-k {v}: a whole number")))
         }),
+        number("--min-p"),
         number("--presence-penalty"),
     );
     let path = match get("--model")
@@ -183,11 +185,12 @@ fn main() {
         app.model_id = a;
     }
     app.defaults = Sampling {
-        temp: temp.unwrap_or(Sampling::THINKING.temp),
-        top_p: top_p.unwrap_or(Sampling::THINKING.top_p),
-        top_k: top_k.unwrap_or(Sampling::THINKING.top_k),
-        present: present.unwrap_or(Sampling::THINKING.present),
-        ..Sampling::THINKING
+        temp: temp.unwrap_or(app::NANO_DEFAULTS.temp),
+        top_p: top_p.unwrap_or(app::NANO_DEFAULTS.top_p),
+        top_k: top_k.unwrap_or(app::NANO_DEFAULTS.top_k),
+        min_p: min_p.unwrap_or(app::NANO_DEFAULTS.min_p),
+        present: present.unwrap_or(app::NANO_DEFAULTS.present),
+        ..app::NANO_DEFAULTS
     };
     let exe = std::env::current_exe().ok();
     app.config = serde_json::json!({
