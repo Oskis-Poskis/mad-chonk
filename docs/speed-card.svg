@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1107" viewBox="0 0 1000 1107" role="img" aria-labelledby="speed-title speed-desc">
   <title id="speed-title">mad-chonk speed vs llama.cpp on RX 7900 XTX</title>
-  <desc id="speed-desc">A hyper-optimized Vulkan inference engine for Qwen4 MoE and Mistral 5 on the Radeon RX 7900 XTX. Generation speed in tokens per second. mad-chonk-nano (NemoChonk UD-IQ2_XXS, 131072 context): prefill 717–756 with llama.cpp vs 3,593.6 with mad-chonk; decode 62.7–66.4 vs 168.3. mad-chonk-qwen4 (Qwen4-35B-A3B Swift Heretic IQ3_XXS, 262144 context): prefill 3,600–3,900 vs 5,200–5,300; decode 160–200 vs 330–370. A workload matrix below lists window, input, output, first-token and decode medians over 5 seeds for 15 workload runs.</desc>
+  <desc id="speed-desc">A hyper-optimized Vulkan inference engine for Qwen4 MoE and Mistral 5 on the Radeon RX 7900 XTX. Generation speed in tokens per second. mad-chonk-nano (NemoChonk UD-IQ2_XXS, 131072 context): prefill 717–756 with llama.cpp vs 3,560.7 with mad-chonk; decode 62.7–66.4 vs 185.2. mad-chonk-qwen4 (Qwen4-35B-A3B Swift Heretic IQ3_XXS, 262144 context): prefill 3,600–3,900 vs 5,300–5,400; decode 160–200 vs 330–380. A workload matrix below lists window, input, output, first-token and decode medians over 5 seeds for 15 workload runs.</desc>
   <style>
     .sans { font-family: "Helvetica", "Nimbus Sans", "Liberation Sans", Arial, sans-serif; }
     .mono { font-family: "IBM Plex Mono", "SFMono-Regular", Menlo, Consolas, "DejaVu Sans Mono", monospace; }
@@ -66,7 +66,7 @@
       <text x="380" y="275" class="mono val">717–756<tspan dx="5" class="mono unit">tok/s</tspan></text>
       <rect x="380" y="285" width="240" height="3" fill="#1F1F1F"/>
       <rect x="380" y="285" width="66.5" height="3" fill="#454545"/>
-      <text x="696" y="275" class="mono val-hot">3,593.6<tspan dx="5" class="mono unit">tok/s</tspan></text>
+      <text x="696" y="275" class="mono val-hot">3,560.7<tspan dx="5" class="mono unit">tok/s</tspan></text>
       <rect x="696" y="285" width="240" height="3" fill="#1F1F1F"/>
       <rect x="696" y="285" width="240" height="3" fill="#93D6B2"/>
 
@@ -75,7 +75,7 @@
       <text x="380" y="325" class="mono val">62.7–66.4<tspan dx="5" class="mono unit">tok/s</tspan></text>
       <rect x="380" y="335" width="240" height="3" fill="#1F1F1F"/>
       <rect x="380" y="335" width="98.1" height="3" fill="#454545"/>
-      <text x="696" y="325" class="mono val-hot">168.3<tspan dx="5" class="mono unit">tok/s</tspan></text>
+      <text x="696" y="325" class="mono val-hot">185.2<tspan dx="5" class="mono unit">tok/s</tspan></text>
       <rect x="696" y="335" width="240" height="3" fill="#1F1F1F"/>
       <rect x="696" y="335" width="240" height="3" fill="#93D6B2"/>
     </g>
@@ -103,7 +103,7 @@
       <text x="380" y="513" class="mono val">3,600–3,900<tspan dx="5" class="mono unit">tok/s</tspan></text>
       <rect x="380" y="523" width="240" height="3" fill="#1F1F1F"/>
       <rect x="380" y="523" width="170.2" height="3" fill="#454545"/>
-      <text x="696" y="513" class="mono val-hot">5,200–5,300<tspan dx="5" class="mono unit">tok/s</tspan></text>
+      <text x="696" y="513" class="mono val-hot">5,300–5,400<tspan dx="5" class="mono unit">tok/s</tspan></text>
       <rect x="696" y="523" width="240" height="3" fill="#1F1F1F"/>
       <rect x="696" y="523" width="240" height="3" fill="#93D6B2"/>
 
@@ -112,7 +112,7 @@
       <text x="380" y="563" class="mono val">160–200<tspan dx="5" class="mono unit">tok/s</tspan></text>
       <rect x="380" y="573" width="240" height="3" fill="#1F1F1F"/>
       <rect x="380" y="573" width="129.7" height="3" fill="#454545"/>
-      <text x="696" y="563" class="mono val-hot">330–370<tspan dx="5" class="mono unit">tok/s</tspan></text>
+      <text x="696" y="563" class="mono val-hot">330–380<tspan dx="5" class="mono unit">tok/s</tspan></text>
       <rect x="696" y="573" width="240" height="3" fill="#1F1F1F"/>
       <rect x="696" y="573" width="240" height="3" fill="#93D6B2"/>
     </g>
@@ -141,9 +141,9 @@
       <text x="282" y="701" class="mono cell">128K</text>
       <text x="391" y="701" class="mono cell">385</text>
       <text x="500" y="701" class="mono cell">512</text>
-      <text x="609" y="701" class="mono cell">1,559 tok/s</text>
-      <text x="718" y="701" class="mono cell">247 ms</text>
-      <text x="827" y="701" class="mono cell">172.7 tok/s</text>
+      <text x="609" y="701" class="mono cell">1,497 tok/s</text>
+      <text x="718" y="701" class="mono cell">257 ms</text>
+      <text x="827" y="701" class="mono cell">189.4 tok/s</text>
       <line x1="64" y1="711" x2="936" y2="711" stroke="#181818" stroke-width="1"/>
 
       <text x="64" y="724" class="mono cell-eng">NANO</text>
@@ -151,19 +151,19 @@
       <text x="282" y="724" class="mono cell">128K</text>
       <text x="391" y="724" class="mono cell">1,221</text>
       <text x="500" y="724" class="mono cell">512</text>
-      <text x="609" y="724" class="mono cell">2,870 tok/s</text>
-      <text x="718" y="724" class="mono cell">425 ms</text>
-      <text x="827" y="724" class="mono cell">176.4 tok/s</text>
+      <text x="609" y="724" class="mono cell">2,790 tok/s</text>
+      <text x="718" y="724" class="mono cell">438 ms</text>
+      <text x="827" y="724" class="mono cell">190.0 tok/s</text>
       <line x1="64" y1="734" x2="936" y2="734" stroke="#181818" stroke-width="1"/>
 
       <text x="64" y="747" class="mono cell-eng">NANO</text>
-      <text x="173" y="747" class="mono cell">Code guide</text>
+      <text x="173" y="747" class="mono cell">Explain code</text>
       <text x="282" y="747" class="mono cell">128K</text>
       <text x="391" y="747" class="mono cell">18,397</text>
       <text x="500" y="747" class="mono cell">512</text>
-      <text x="609" y="747" class="mono cell">3,594 tok/s</text>
-      <text x="718" y="747" class="mono cell">5.12 s</text>
-      <text x="827" y="747" class="mono cell">168.3 tok/s</text>
+      <text x="609" y="747" class="mono cell">3,561 tok/s</text>
+      <text x="718" y="747" class="mono cell">5.17 s</text>
+      <text x="827" y="747" class="mono cell">185.2 tok/s</text>
       <line x1="64" y1="757" x2="936" y2="757" stroke="#181818" stroke-width="1"/>
 
       <text x="64" y="770" class="mono cell-eng">NANO</text>
@@ -171,9 +171,9 @@
       <text x="282" y="770" class="mono cell">128K</text>
       <text x="391" y="770" class="mono cell">119,810</text>
       <text x="500" y="770" class="mono cell">512</text>
-      <text x="609" y="770" class="mono cell">3,360 tok/s</text>
-      <text x="718" y="770" class="mono cell">35.65 s</text>
-      <text x="827" y="770" class="mono cell">160.4 tok/s</text>
+      <text x="609" y="770" class="mono cell">3,354 tok/s</text>
+      <text x="718" y="770" class="mono cell">35.73 s</text>
+      <text x="827" y="770" class="mono cell">178.6 tok/s</text>
       <line x1="64" y1="780" x2="936" y2="780" stroke="#181818" stroke-width="1"/>
 
       <text x="64" y="793" class="mono cell-eng">NANO</text>
@@ -181,9 +181,9 @@
       <text x="282" y="793" class="mono cell">256K</text>
       <text x="391" y="793" class="mono cell">385</text>
       <text x="500" y="793" class="mono cell">512</text>
-      <text x="609" y="793" class="mono cell">1,462 tok/s</text>
-      <text x="718" y="793" class="mono cell">264 ms</text>
-      <text x="827" y="793" class="mono cell">169.8 tok/s</text>
+      <text x="609" y="793" class="mono cell">1,430 tok/s</text>
+      <text x="718" y="793" class="mono cell">269 ms</text>
+      <text x="827" y="793" class="mono cell">181.7 tok/s</text>
       <line x1="64" y1="803" x2="936" y2="803" stroke="#181818" stroke-width="1"/>
 
       <text x="64" y="816" class="mono cell-eng">NANO</text>
@@ -191,19 +191,19 @@
       <text x="282" y="816" class="mono cell">256K</text>
       <text x="391" y="816" class="mono cell">1,221</text>
       <text x="500" y="816" class="mono cell">512</text>
-      <text x="609" y="816" class="mono cell">2,706 tok/s</text>
-      <text x="718" y="816" class="mono cell">452 ms</text>
-      <text x="827" y="816" class="mono cell">171.7 tok/s</text>
+      <text x="609" y="816" class="mono cell">2,681 tok/s</text>
+      <text x="718" y="816" class="mono cell">456 ms</text>
+      <text x="827" y="816" class="mono cell">187.1 tok/s</text>
       <line x1="64" y1="826" x2="936" y2="826" stroke="#181818" stroke-width="1"/>
 
       <text x="64" y="839" class="mono cell-eng">NANO</text>
-      <text x="173" y="839" class="mono cell">Code guide</text>
+      <text x="173" y="839" class="mono cell">Explain code</text>
       <text x="282" y="839" class="mono cell">256K</text>
       <text x="391" y="839" class="mono cell">18,397</text>
       <text x="500" y="839" class="mono cell">512</text>
-      <text x="609" y="839" class="mono cell">3,510 tok/s</text>
-      <text x="718" y="839" class="mono cell">5.24 s</text>
-      <text x="827" y="839" class="mono cell">163.2 tok/s</text>
+      <text x="609" y="839" class="mono cell">3,500 tok/s</text>
+      <text x="718" y="839" class="mono cell">5.26 s</text>
+      <text x="827" y="839" class="mono cell">183.0 tok/s</text>
       <line x1="64" y1="849" x2="936" y2="849" stroke="#181818" stroke-width="1"/>
 
       <text x="64" y="862" class="mono cell-eng">NANO</text>
@@ -211,9 +211,9 @@
       <text x="282" y="862" class="mono cell">256K</text>
       <text x="391" y="862" class="mono cell">235,355</text>
       <text x="500" y="862" class="mono cell">512</text>
-      <text x="609" y="862" class="mono cell">3,087 tok/s</text>
-      <text x="718" y="862" class="mono cell">76.24 s</text>
-      <text x="827" y="862" class="mono cell">148.1 tok/s</text>
+      <text x="609" y="862" class="mono cell">3,118 tok/s</text>
+      <text x="718" y="862" class="mono cell">75.47 s</text>
+      <text x="827" y="862" class="mono cell">163.5 tok/s</text>
       <line x1="64" y1="872" x2="936" y2="872" stroke="#181818" stroke-width="1"/>
 
       <text x="64" y="885" class="mono cell-eng">QWEN4</text>
@@ -221,9 +221,9 @@
       <text x="282" y="885" class="mono cell">128K</text>
       <text x="391" y="885" class="mono cell">407</text>
       <text x="500" y="885" class="mono cell">512</text>
-      <text x="609" y="885" class="mono cell">3,929 tok/s</text>
-      <text x="718" y="885" class="mono cell">111 ms</text>
-      <text x="827" y="885" class="mono cell">339.3 tok/s</text>
+      <text x="609" y="885" class="mono cell">3,884 tok/s</text>
+      <text x="718" y="885" class="mono cell">113 ms</text>
+      <text x="827" y="885" class="mono cell">357.1 tok/s</text>
       <line x1="64" y1="895" x2="936" y2="895" stroke="#181818" stroke-width="1"/>
 
       <text x="64" y="908" class="mono cell-eng">QWEN4</text>
@@ -231,19 +231,19 @@
       <text x="282" y="908" class="mono cell">128K</text>
       <text x="391" y="908" class="mono cell">1,307</text>
       <text x="500" y="908" class="mono cell">512</text>
-      <text x="609" y="908" class="mono cell">5,230 tok/s</text>
+      <text x="609" y="908" class="mono cell">5,205 tok/s</text>
       <text x="718" y="908" class="mono cell">259 ms</text>
-      <text x="827" y="908" class="mono cell">313.5 tok/s</text>
+      <text x="827" y="908" class="mono cell">373.4 tok/s</text>
       <line x1="64" y1="918" x2="936" y2="918" stroke="#181818" stroke-width="1"/>
 
       <text x="64" y="931" class="mono cell-eng">QWEN4</text>
-      <text x="173" y="931" class="mono cell">Code guide</text>
+      <text x="173" y="931" class="mono cell">Explain code</text>
       <text x="282" y="931" class="mono cell">128K</text>
       <text x="391" y="931" class="mono cell">19,505</text>
       <text x="500" y="931" class="mono cell">512</text>
-      <text x="609" y="931" class="mono cell">5,384 tok/s</text>
-      <text x="718" y="931" class="mono cell">3.63 s</text>
-      <text x="827" y="931" class="mono cell">352.2 tok/s</text>
+      <text x="609" y="931" class="mono cell">5,365 tok/s</text>
+      <text x="718" y="931" class="mono cell">3.64 s</text>
+      <text x="827" y="931" class="mono cell">376.1 tok/s</text>
       <line x1="64" y1="941" x2="936" y2="941" stroke="#181818" stroke-width="1"/>
 
       <text x="64" y="954" class="mono cell-eng">QWEN4</text>
@@ -251,9 +251,9 @@
       <text x="282" y="954" class="mono cell">256K</text>
       <text x="391" y="954" class="mono cell">407</text>
       <text x="500" y="954" class="mono cell">512</text>
-      <text x="609" y="954" class="mono cell">3,911 tok/s</text>
-      <text x="718" y="954" class="mono cell">112 ms</text>
-      <text x="827" y="954" class="mono cell">339.6 tok/s</text>
+      <text x="609" y="954" class="mono cell">3,918 tok/s</text>
+      <text x="718" y="954" class="mono cell">111 ms</text>
+      <text x="827" y="954" class="mono cell">363.8 tok/s</text>
       <line x1="64" y1="964" x2="936" y2="964" stroke="#181818" stroke-width="1"/>
 
       <text x="64" y="977" class="mono cell-eng">QWEN4</text>
@@ -261,19 +261,19 @@
       <text x="282" y="977" class="mono cell">256K</text>
       <text x="391" y="977" class="mono cell">1,307</text>
       <text x="500" y="977" class="mono cell">512</text>
-      <text x="609" y="977" class="mono cell">5,197 tok/s</text>
-      <text x="718" y="977" class="mono cell">260 ms</text>
-      <text x="827" y="977" class="mono cell">312.9 tok/s</text>
+      <text x="609" y="977" class="mono cell">5,253 tok/s</text>
+      <text x="718" y="977" class="mono cell">257 ms</text>
+      <text x="827" y="977" class="mono cell">381.3 tok/s</text>
       <line x1="64" y1="987" x2="936" y2="987" stroke="#181818" stroke-width="1"/>
 
       <text x="64" y="1000" class="mono cell-eng">QWEN4</text>
-      <text x="173" y="1000" class="mono cell">Code guide</text>
+      <text x="173" y="1000" class="mono cell">Explain code</text>
       <text x="282" y="1000" class="mono cell">256K</text>
       <text x="391" y="1000" class="mono cell">19,505</text>
       <text x="500" y="1000" class="mono cell">512</text>
-      <text x="609" y="1000" class="mono cell">5,340 tok/s</text>
-      <text x="718" y="1000" class="mono cell">3.66 s</text>
-      <text x="827" y="1000" class="mono cell">347.7 tok/s</text>
+      <text x="609" y="1000" class="mono cell">5,447 tok/s</text>
+      <text x="718" y="1000" class="mono cell">3.59 s</text>
+      <text x="827" y="1000" class="mono cell">381.1 tok/s</text>
       <line x1="64" y1="1010" x2="936" y2="1010" stroke="#181818" stroke-width="1"/>
 
       <text x="64" y="1023" class="mono cell-eng">QWEN4</text>
@@ -281,9 +281,9 @@
       <text x="282" y="1023" class="mono cell">256K</text>
       <text x="391" y="1023" class="mono cell">249,978</text>
       <text x="500" y="1023" class="mono cell">512</text>
-      <text x="609" y="1023" class="mono cell">4,896 tok/s</text>
-      <text x="718" y="1023" class="mono cell">51.07 s</text>
-      <text x="827" y="1023" class="mono cell">322.2 tok/s</text>
+      <text x="609" y="1023" class="mono cell">4,989 tok/s</text>
+      <text x="718" y="1023" class="mono cell">50.11 s</text>
+      <text x="827" y="1023" class="mono cell">327.3 tok/s</text>
     </g>
 
 

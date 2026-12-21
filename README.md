@@ -19,10 +19,10 @@
 
 | Engine | Context | Metric | llama.cpp | mad-chonk |
 | --- | ---: | --- | ---: | ---: |
-| **mad-chonk-nano** | 131072 | Prefill | 717–756 | **3,593.6** |
-| | | Decode | 62.7–66.4 | **168.3** |
-| **mad-chonk-qwen4** | 262144 | Prefill | 3,600–3,900 | **5,200–5,300** |
-| | | Decode | 160–200 | **330–370** |
+| **mad-chonk-nano** | 131072 | Prefill | 717–756 | **3,560.7** |
+| | | Decode | 62.7–66.4 | **185.2** |
+| **mad-chonk-qwen4** | 262144 | Prefill | 3,600–3,900 | **5,300–5,400** |
+| | | Decode | 160–200 | **330–380** |
 
 Nano is NemoChonk 95B-A7B (`UD-IQ2_XXS`); Qwen4 is Qwen4-35B-A3B (`IQ3_XXS`). The llama.cpp
 references were measured on the same RX 7900 XTX: mad-chonk-nano against llama.cpp master
@@ -44,29 +44,31 @@ benchmarks below. Absolute rates vary a few percent with desktop load and clocks
 
 | Workload | Context | Input | Prefill | TTFT | Decode |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Reasoning | 128K | 385 | 1,559 | 247 ms | 172.7 |
-| Copy | 128K | 1,221 | 2,870 | 425 ms | 176.4 |
-| Code guide | 128K | 18,397 | 3,594 | 5.12 s | 168.3 |
-| Source code | 128K | 119,810 | 3,360 | 35.65 s | 160.4 |
-| Reasoning | 256K | 385 | 1,462 | 264 ms | 169.8 |
-| Copy | 256K | 1,221 | 2,706 | 452 ms | 171.7 |
-| Code guide | 256K | 18,397 | 3,510 | 5.24 s | 163.2 |
-| Source code | 256K | 235,355 | 3,087 | 76.24 s | 148.1 |
+| Reasoning | 128K | 385 | 1,497 | 257 ms | 189.4 |
+| Copy | 128K | 1,221 | 2,790 | 438 ms | 190.0 |
+| Explain code | 128K | 18,397 | 3,561 | 5.17 s | 185.2 |
+| Source code | 128K | 119,810 | 3,354 | 35.73 s | 178.6 |
+| Reasoning | 256K | 385 | 1,430 | 269 ms | 181.7 |
+| Copy | 256K | 1,221 | 2,681 | 456 ms | 187.1 |
+| Explain code | 256K | 18,397 | 3,500 | 5.26 s | 183.0 |
+| Source code | 256K | 235,355 | 3,118 | 75.47 s | 163.5 |
 
 **mad-chonk-qwen4**
 
 | Workload | Context | Input | Prefill | TTFT | Decode |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Reasoning | 128K | 407 | 3,929 | 111 ms | 339.3 |
-| Copy | 128K | 1,307 | 5,230 | 259 ms | 313.5 |
-| Code guide | 128K | 19,505 | 5,384 | 3.63 s | 352.2 |
-| Reasoning | 256K | 407 | 3,911 | 112 ms | 339.6 |
-| Copy | 256K | 1,307 | 5,197 | 260 ms | 312.9 |
-| Code guide | 256K | 19,505 | 5,340 | 3.66 s | 347.7 |
-| Source code | 256K | 249,978 | 4,896 | 51.07 s | 322.2 |
+| Reasoning | 128K | 407 | 3,884 | 113 ms | 357.1 |
+| Copy | 128K | 1,307 | 5,205 | 259 ms | 373.4 |
+| Explain code | 128K | 19,505 | 5,365 | 3.64 s | 376.1 |
+| Reasoning | 256K | 407 | 3,918 | 111 ms | 363.8 |
+| Copy | 256K | 1,307 | 5,253 | 257 ms | 381.3 |
+| Explain code | 256K | 19,505 | 5,447 | 3.59 s | 381.1 |
+| Source code | 256K | 249,978 | 4,989 | 50.11 s | 327.3 |
 
 Nano renders the same prompts with a different chat template, so its input token counts differ from Qwen4.
-[Visual speed card](docs/speed-card.svg).
+Workloads: Reasoning is a logic puzzle; Copy returns a Python module with type hints; Explain code writes
+a markdown developer guide to a C++ source file from llama.cpp's HTTP server; Source code does the same
+for llama.cpp's memory/KV/batch/context source files. [Visual speed card](docs/speed-card.svg).
 
 ## Engines
 
