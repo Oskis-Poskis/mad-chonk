@@ -20,6 +20,7 @@ Rendered prompt tokens, from `mad-chonk render` and the server's own count (`--t
 | --- | ---: | --- |
 | `reason` | 407 | a logic puzzle written for the benchmark |
 | `copy` | 1,307 | a Python module written for the benchmark, to be returned with type hints (the "1K" point) |
+| `script` | 100 | a Bash project-setup script written for the benchmark (short, command-heavy output) |
 | `long` | 19,505 | one source file of llama.cpp's HTTP server (the "16K" point; kept instead of a new 16K file because the llama.cpp baseline has it) |
 | `long80k` | 65,291 | several source files of llama.cpp's server (the "64K" point) |
 | `long128k` | 127,998 | `tools/build-long128k.py` (llama.cpp memory / KV cache / batch / context source at 7466702, cut at a line to 128,000 tokens): 3,074 tokens of room at 131072 |

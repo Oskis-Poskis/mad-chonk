@@ -1,0 +1,1 @@
+Write a Bash script that sets up a new Python project. It should create and enter a directory, initialize git and a virtual environment, install pytest and ruff, write a pyproject.toml and .gitignore, make the initial commit, and print the next steps. Use set -euo pipefail and quote all paths. Return only the script in a bash code block.
