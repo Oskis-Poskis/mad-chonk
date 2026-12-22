@@ -64,7 +64,12 @@
 | Explain code | 256K | 19,505 | 5,447 | 3.59 s | 381.1 |
 | Source code | 256K | 249,978 | 4,989 | 50.11 s | 327.3 |
 
-Workloads: Reasoning is a logic puzzle; Copy adds Python type hints; Script writes a Bash project-setup script; Explain code writes a developer guide for a C++ source file; Source code does the same for a larger set of engine source files. Nano renders the same prompts with a different chat template, so input counts differ.
+- **Reasoning** — logic puzzle with step-by-step verification.
+- **Copy** — Python module returned with added type hints.
+- **Script** — Bash project-setup script with short, command-heavy output.
+- **Explain code** — developer guide for a C++ source file.
+- **Source code** — same guide for a larger set of engine source files.
+- Nano renders the prompts with a different chat template, so input token counts differ.
 
 **Nano MTP:** not enabled. At 128K a draft step costs about 0.9 ms; with current verify costs, 2–3 drafts are at best ~0–10% faster and become slower when host-expert cache misses grow. Making it pay needs multi-column dense and routed-expert kernels, an MTP attention kernel, a verify/rollback path, and higher draft acceptance or a cheaper draft.
 
@@ -78,11 +83,11 @@ Both targets are single-model engines: a Rust host, hand-written GLSL Vulkan com
 | Defaults | `--ctx 131072 --kv q8 --host-expert-layers 10` | `--ctx 262144 --kv f16 --spec 3` |
 | Sampling | temp 1.0 · top_p 1.0 · top_k 0 · min_p 0.005 | temp 1.0 · top_p 0.95 · top_k 20 |
 | Experts | up to 10 trunk layers in system RAM: 2.8 GiB @128K, 3.6 GiB @256K | all 40 trunk layers on GPU |
-| VRAM used | 21.9 GiB @128K, 23.7 GiB @256K | 18.6 GiB @128K, 21.5 GiB @256K |
+| VRAM used | 23.7 GiB @128K, 23.7 GiB @256K | 18.6 GiB @128K, 21.5 GiB @256K |
 | Host RAM | 2.8/3.6 GiB experts `mmap`'d; ~0.2 GiB anonymous + ≤4 GiB prefix snapshots | weights `mmap`'d (page cache); ~0.1 GiB anonymous |
 | MTP | not enabled (`--mtp` accepted, not wired) | adaptive gated 3-draft MTP |
 
-VRAM used is the card's `mem_info_vram_used` after load (desktop included, ~0.15 GiB). Host experts and weights are read from the GGUF with `mmap`, so system RAM is page cache rather than anonymous heap; the process stays around 0.1–0.2 GiB anonymous (plus Nano's bounded prefix snapshots). `--ctx 262144` is supported by both engines; `mad-chonk-nano` at 256K keeps 3.6 GiB of experts in host RAM instead of 2.8 GiB to make room for the Q8 KV cache. On an RX 7900 XTX the tuned decode/prefill preset is enabled automatically (`AMD_ENGINE_XTX_PRESET=0` disables it for Qwen4). See [`docs/server.md`](docs/server.md) for the full CLI and API.
+VRAM used is the card's `mem_info_vram_used` after load (desktop included, ~0.15 GiB). The engine's `loaded … GiB device` log line counts weight arenas only; KV cache, scratch, and the prefill/hot-cache pool are on top of that. Host experts and weights are read from the GGUF with `mmap`, so system RAM is page cache rather than anonymous heap; the process stays around 0.1–0.2 GiB anonymous (plus Nano's bounded prefix snapshots). `--ctx 262144` is supported by both engines; `mad-chonk-nano` at 256K keeps 3.6 GiB of experts in host RAM instead of 2.8 GiB to make room for the Q8 KV cache. On an RX 7900 XTX the tuned decode/prefill preset is enabled automatically (`AMD_ENGINE_XTX_PRESET=0` disables it for Qwen4). See [`docs/server.md`](docs/server.md) for the full CLI and API.
 
 ## Run
 
