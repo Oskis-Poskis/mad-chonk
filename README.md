@@ -19,12 +19,12 @@
 
 *Explain code workload · 5-seed median · cold prompt · 512 output tokens · same model and KV precision for both engines*
 
-| Engine | Context | MTP | Metric | llama.cpp | mad-chonk | Speedup |
-| --- | ---: | --- | --- | ---: | ---: | ---: |
-| **mad-chonk-nano** | 131072 | off | Prefill | 1,170 | **3,561** | 3.04× |
-| | | | Decode | 55.7 | **185.2** | 3.32× |
-| **mad-chonk-qwen4** | 262144 | adaptive MTP3 | Prefill | 2,862 | **5,447** | 1.90× |
-| | | | Decode | 153.2 | **381.1** | 2.49× |
+| Engine | Context | Metric | llama.cpp | mad-chonk | Speedup |
+| --- | ---: | --- | ---: | ---: | ---: |
+| **mad-chonk-nano** | 131072 | Prefill | 1,170 | **3,561** | 3.04× |
+| | | Decode | 55.7 | **185.2** | 3.32× |
+| **mad-chonk-qwen4** | 262144 | Prefill | 2,862 | **5,447** | 1.90× |
+| | | Decode | 153.2 | **381.1** | 2.49× |
 
 - **llama.cpp:** stock master `a1798ca`, HIP, same GGUF and KV precision as mad-chonk.
 - **Nano flags:** `-ngl 999 -fa on -ctk q8_0 -ctv q8_0 -ncmoe 10` (no MTP).
