@@ -2,6 +2,26 @@
 
 use super::*;
 
+args!(ConvGateArgs {
+    qkv: u64,
+    w: u64,
+    win: u64,
+    outv: u64,
+    eps: f32,
+    stride: u32,
+    ba: u64,
+    dt_bias: u64,
+    a: u64
+});
+args!(NormPackArgs {
+    o: u64,
+    z: u64,
+    gamma: u64,
+    y16: u64,
+    eps: f32,
+    nr: u32
+});
+
 impl<'g> Decoder<'g> {
     /// GDN layer of a chunk: `mixed` → `out`; the state and the conv window advance by the `nr` real
     /// tokens (the first of the chunk's `n`).
@@ -63,19 +83,39 @@ impl<'g> Decoder<'g> {
         self.pf_mul2(r, pf, &qkvz, n);
         self.pf_mul(r, pf, &ba, n);
         r.barrier();
+        let xtx = pf.xtx.as_ref();
         let win = GdnState::win(state);
-        r.dispatch(
-            &pf.conv,
-            [64, n, 1],
-            &ConvArgs {
-                qkv: s.qkvz,
-                w: w.conv,
-                win,
-                outv: s.qkv,
-                eps: self.eps,
-                stride: 12288,
-            },
-        );
+        if let Some(xtx) = xtx {
+            assert!(n.is_multiple_of(4));
+            r.dispatch(
+                &xtx.conv_gate,
+                [64, n / 4, 1],
+                &ConvGateArgs {
+                    qkv: s.qkvz,
+                    w: w.conv,
+                    win,
+                    outv: s.qkv,
+                    eps: self.eps,
+                    stride: 12288,
+                    ba: s.ba,
+                    dt_bias: w.dt_bias,
+                    a: w.a,
+                },
+            );
+        } else {
+            r.dispatch(
+                &pf.conv,
+                [64, n, 1],
+                &ConvArgs {
+                    qkv: s.qkvz,
+                    w: w.conv,
+                    win,
+                    outv: s.qkv,
+                    eps: self.eps,
+                    stride: 12288,
+                },
+            );
+        }
         self.pf_dec(r, pf, &out);
         r.barrier();
         // the conv window becomes the raw projections of the last three tokens of [window | chunk]
@@ -99,27 +139,46 @@ impl<'g> Decoder<'g> {
                 }
             }
         }
-        #[cfg(test)]
-        let groups = pf.delta_groups;
-        #[cfg(not(test))]
-        let groups = 4;
-        r.dispatch(
-            &pf.delta,
-            [groups, 32, 1],
-            &DeltaArgs {
-                s: state,
-                qkv: s.qkv,
-                ba: s.ba,
-                dt_bias: w.dt_bias,
-                a: w.a,
-                o: s.o,
-                n: nr,
-                ba_stride: 64,
-                n_all: n,
-                pad: 0,
-            },
-        );
+        let args = DeltaArgs {
+            s: state,
+            qkv: s.qkv,
+            ba: s.ba,
+            dt_bias: w.dt_bias,
+            a: w.a,
+            o: s.o,
+            n: nr,
+            ba_stride: 64,
+            n_all: n,
+            pad: 0,
+        };
+        if let Some(xtx) = xtx {
+            r.dispatch(&xtx.pair, [4, 32, 1], &args);
+        } else {
+            #[cfg(test)]
+            let groups = pf.delta_groups;
+            #[cfg(not(test))]
+            let groups = 4;
+            r.dispatch(&pf.delta, [groups, 32, 1], &args);
+        }
         r.barrier();
+        if let Some(xtx) = xtx {
+            assert!(!pf.exact && !pf.gemm.split && n == gemm::pad(nr));
+            r.dispatch(
+                &xtx.norm_pack,
+                [32, n, 1],
+                &NormPackArgs {
+                    o: s.o,
+                    z: s.qkvz + 8192 * 4,
+                    gamma: w.norm,
+                    y16: s.y16,
+                    eps: self.eps,
+                    nr,
+                },
+            );
+            r.barrier();
+            self.pf_mul(r, pf, &out, n);
+            return;
+        }
         r.dispatch(
             &self.k.gdn.norm,
             [32, n, 1],

@@ -4,8 +4,7 @@
 //! so the result is close to, not equal to, token-by-token decoding (gate: `--test prefill`). Everything
 //! else keeps the step's formulas in f32: the per-token kernels of the verify window run with grid y =
 //! token, and the sequential parts (GDN delta rule, conv windows, PLE history) run over the chunk in order
-//! and advance the state directly (a chunk is always part of the sequence; there is nothing to reject).
-//!
+//! and advance the state directly (a chunk is always part of the sequence; nothing to reject).
 //! Per-token buffers are token-major f32, as in the verify window; inputs of a GEMM also exist as f16 tiles.
 //! Routed expert GEMMs group the tokens by expert and dequantize weights in shared memory.
 //!
@@ -48,6 +47,7 @@ mod moe_dense;
 mod mtp;
 mod pair;
 mod ple;
+mod xtx;
 
 /// Attention columns scored / attended per round (bounds the per-column scratch: scores, partial sums).
 const ATT_ROUND: u32 = 64;
@@ -284,9 +284,8 @@ pub(super) struct Prefill {
     pre: Kernel,
     mid: Kernel,
     post: Kernel,
-    /// The mixer's up product and `post` in one kernel (`pf_hc_upmix.comp`, TODO F14) with its shape —
-    /// waves per workgroup, token tiles and element tiles per wave, grid x along the elements:
-    /// `PF_HC_FUSE=WG.TN.TI.XI` (`WG.TN` = TI 1, XI 0), single f16 only; `None` = the two kernels.
+    /// The mixer's up product and `post` in one kernel (`pf_hc_upmix.comp`, TODO F14) with its shape
+    /// `[waves, tn, ti, xi]` (`PF_HC_FUSE=WG.TN.TI.XI`, single f16 only); `None` = the two kernels.
     upmix: Option<(Kernel, [u32; 4])>,
     /// Gate + up + SwiGLU of the routed experts in one kernel (`gemm_expgu_*.comp`, TODO F13):
     /// the default with single f16 where gate and up share a supported type (`IQ4_XS`, `IQ3_XXS`,
@@ -296,6 +295,8 @@ pub(super) struct Prefill {
     comb: Kernel,
     conv: Kernel,
     delta: Kernel,
+    /// Fused GDN kernels of the RX 7900 XTX F16 path (`xtx.rs`); `None` = `conv` and `delta` above.
+    xtx: Option<xtx::Fused>,
     #[cfg(test)]
     delta_groups: u32,
     ple_mix: Kernel,
@@ -329,8 +330,7 @@ pub(super) struct Prefill {
     dense2: bool,
     /// `PF_MOE_MV=1` or exact mode: routed experts through the f32 mat-vec.
     moe_mv: bool,
-    /// The routed experts' inputs have lo tiles, and the scratch is laid out for split operands. Differs
-    /// from `gemm.split` only with `PF_F16=dense`.
+    /// The routed experts' inputs have lo tiles, and the scratch is laid out for split operands.
     exp_split: bool,
     pub(super) buf: Buffer,
     /// Debug (`PF_EXACT=1`): every GEMM runs as exact f32 mat-vecs (4 tokens per dispatch) instead, so

@@ -5,10 +5,11 @@
 //! variable always keeps its value, and `AMD_ENGINE_XTX_PRESET=0` disables the whole preset.
 
 /// Unset tuning variables the RX 7900 XTX preset sets.
-const PRESET: [(&str, &str); 34] = [
+const PRESET: [(&str, &str); 35] = [
     // Prefill prefetching; chunk and expert batch size are selected automatically at load.
     ("PF_EXP_AHEAD", "2"),
     ("PF_EXP_WAHEAD", "1"),
+    ("PF_GEMM_AHEAD", "2"),
     // Serving and speculative decoding.
     ("AMD_ENGINE_SSE_FIRST_FLUSH", "1"),
     ("AMD_ENGINE_ADAPT_MTP", "1"),

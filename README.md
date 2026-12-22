@@ -23,8 +23,8 @@
 | --- | ---: | --- | ---: | ---: | ---: |
 | **mad-chonk-nano** | 131072 | Prefill | 1,189 | **3,461** | 2.91× |
 | | | Decode | 54.6 | **179.2** | 3.28× |
-| **mad-chonk-qwen4** | 262144 | Prefill | 2,862 | **5,447** | 1.90× |
-| | | Decode | 153.2 | **381.1** | 2.49× |
+| **mad-chonk-qwen4** | 262144 | Prefill | 2,862 | **5,980** | 2.09× |
+| | | Decode | 153.2 | **364.3** | 2.38× |
 
 - **llama.cpp:** stock master `a1798ca`, HIP, same GGUF, context, KV precision and per-request sampling as each mad-chonk pair.
 - **Nano flags:** `-c 131072 -ngl 999 -fa on -ctk q8_0 -ctv q8_0 -ncmoe 10` (no MTP).
@@ -52,11 +52,11 @@ Measurement: 5-seed medians, 512 output tokens, cold prompt, on an overclocked R
 
 | Workload | 128K Input | 128K Prefill | 128K TTFT | 128K Decode | 256K Input | 256K Prefill | 256K TTFT | 256K Decode |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Reasoning | 407 | 3,884 | 0.11 s | 357.1 | 407 | 3,918 | 0.11 s | 363.8 |
-| Copy | 1,307 | 5,205 | 0.26 s | 373.4 | 1,307 | 5,253 | 0.26 s | 381.3 |
-| Script | 100 | 1,938 | 0.06 s | 368.4 | 100 | 1,968 | 0.06 s | 368.0 |
-| Explain code | 19,505 | 5,365 | 3.64 s | 376.1 | 19,505 | 5,447 | 3.59 s | 381.1 |
-| Source code | 127,998 | 5,096 | 25.13 s | 320.0 | 249,978 | 4,989 | 50.11 s | 327.3 |
+| Reasoning | 407 | 4,130 | 0.11 s | 344.4 | 407 | 4,224 | 0.10 s | 349.0 |
+| Copy | 1,307 | 5,658 | 0.24 s | 361.2 | 1,307 | 5,751 | 0.24 s | 360.6 |
+| Script | 100 | 2,056 | 0.06 s | 363.8 | 100 | 2,040 | 0.06 s | 373.6 |
+| Explain code | 19,505 | 5,906 | 3.31 s | 366.4 | 19,505 | 5,980 | 3.27 s | 364.3 |
+| Source code | 127,998 | 5,715 | 22.40 s | 316.7 | 249,978 | 5,447 | 45.91 s | 318.6 |
 
 - **Reasoning** — logic puzzle with step-by-step verification.
 - **Copy** — Python module returned with added type hints.

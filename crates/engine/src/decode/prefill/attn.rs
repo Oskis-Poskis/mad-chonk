@@ -83,7 +83,7 @@ impl<'g> Decoder<'g> {
         let rope_scale = self.rope_base.powf(-2.0 / 64.0);
         r.dispatch(
             self.k.attn.prep_k(cache.q8),
-            [23, nr, 1],
+            [if pf.xtx.is_some() { 24 } else { 23 }, nr, 1],
             &PrepArgs {
                 step,
                 qf: s.qf,

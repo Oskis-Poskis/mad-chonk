@@ -5,6 +5,11 @@ use super::*;
 impl Prefill {
     pub(in crate::decode) fn destroy(self, gpu: &Gpu) {
         self.gemm.destroy(gpu);
+        if let Some(xtx) = self.xtx {
+            for k in xtx.kernels() {
+                gpu.destroy_kernel(k);
+            }
+        }
         for k in [
             self.pre,
             self.mid,

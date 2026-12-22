@@ -4,8 +4,7 @@ use super::*;
 
 mod free;
 
-/// Operands of the routed experts in two f16 parts ([`prefill_format`] split or dense). The scratch is
-/// laid out for this form.
+/// Operands of the routed experts in two f16 parts ([`prefill_format`] split or dense).
 fn split() -> bool {
     prefill_format() != PrefillFormat::F16
 }
@@ -228,11 +227,10 @@ impl Prefill {
         let gemm = Gemm::new(gpu, dense_split())?;
         gemm.correction
             .set(gemm::Correction::from_env("PF_DENSE_CORRECTION"));
-        // the product kernel's block shape, grid order and loads ahead (TODO F15); unset = the form before
+        // the product kernel's block shape, grid order and loads ahead (TODO F15); unset = before
         gemm.form.set(gemm::Form::from_env());
         let expert = gemm::Correction::from_env("PF_EXPERT_CORRECTION").specialization(split);
-        // k-steps whose pair tiles are in flight in the single-f16 expert GEMMs (`inc/gemm_exp.glsl`, TODO F25:
-        // bit-identical, +8 % cold prefill at 2,048-token chunks); `PF_EXP_AHEAD=0` = a tile loaded at its product
+        // k-steps whose pair tiles are in flight in the single-f16 expert GEMMs (TODO F25)
         let exp_ahead: u32 = std::env::var("PF_EXP_AHEAD").map_or(1, |v| match v.as_str() {
             "0" => 0,
             "1" => 1,
@@ -240,17 +238,17 @@ impl Prefill {
             "4" => 4,
             _ => panic!("PF_EXP_AHEAD = {v}"),
         });
-        // with it: the next weight block's words loaded before the products (`PF_EXP_WAHEAD=1`, TODO F25)
         let exp_wahead =
             (exp_ahead != 0 && std::env::var("PF_EXP_WAHEAD").is_ok_and(|v| v == "1")) as u32;
-        // the mixer's up product and last part in one kernel (TODO F14: bit-identical, +2 … +3 % cold prefill
-        // at 2,048-token chunks); `PF_HC_FUSE=0` = the two kernels, `WG.TN.TI.XI` = another shape
+        let xtx = xtx::Fused::new(gpu, split)?;
+        // the mixer's up product and last part in one kernel (TODO F14: bit-identical, +2 … +3 % cold prefill)
         let upmix = match std::env::var("PF_HC_FUSE")
             .as_deref()
             .unwrap_or("256.1.1.1")
         {
             "0" => None,
             _ if gemm.split || std::env::var("PF_EXACT").is_ok_and(|v| v == "1") => None,
+            _ if xtx.is_some() => Some(xtx::upmix(gpu)?),
             v => {
                 let f: Vec<u32> = v
                     .split('.')
@@ -285,8 +283,7 @@ impl Prefill {
                 Some((kern, [wg / 32, tn, ti, xi]))
             }
         };
-        // gate + up + SwiGLU of the routed experts in one kernel (TODO F13: +6 % cold prefill at 2,048-token
-        // chunks; h one f16 step off in 6e-5 of its values), single f16; `PF_EXP_GU=0` = the three kernels
+        // gate + up + SwiGLU of the routed experts in one kernel (TODO F13, single f16)
         let exp_gu = if !std::env::var("PF_EXP_GU").is_ok_and(|v| v == "0")
             && !split
             && !std::env::var("PF_EXACT").is_ok_and(|v| v == "1")
@@ -360,6 +357,7 @@ impl Prefill {
             comb: k("pf_combine", kernels::PF_COMBINE)?,
             conv: k("pf_gdn_conv", kernels::PF_GDN_CONV)?,
             delta: k("pf_gdn_delta", kernels::PF_GDN_DELTA)?,
+            xtx,
             #[cfg(test)]
             delta_groups: 4,
             ple_mix: k("pf_ple_mix", kernels::PF_PLE_MIX)?,

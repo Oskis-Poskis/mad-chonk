@@ -30,6 +30,11 @@ shipping.
 - Our tree already has FoxesRCool1 PR #17 commits (`2d2d90e5`, `552e1667`) and
   `b71a3ec0` model-type expansion, but not the later batch/RF/sweep/XTX rework. Overlaps
   our existing batch code; not a clean cherry-pick. Prerequisite for `c3aa9d1b2`.
+- Ported the self-contained production pieces in 2026-12-22: `pf_xtx_gdn_conv_gate` /
+  `norm_pack` / `pair`, `pf_xtx_hc_register`, `attn_prep` parallel pooling (grid 24 prefill,
+  grid 3 MTP), and `PF_GEMM_AHEAD=2` in the XTX preset (`PF_XTX_PREFILL=0` disables).
+  Prefill logits are bit-identical to the old path; 5-seed README medians gained 6–12%
+  prefill, decode unchanged.
 
 ### Pre-upload VRAM check and RX 7900 XT sparse eligibility (`25f1136e`, 2026-12-19)
 

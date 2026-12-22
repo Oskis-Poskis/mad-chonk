@@ -165,7 +165,7 @@ impl<'g> Decoder<'g> {
         // finite scratch and writes scratch)
         r.dispatch(
             self.k.attn.prep_k(m.cache.q8),
-            [23, nr, 1],
+            [if pf.xtx.is_some() { 3 } else { 23 }, nr, 1],
             &PrepArgs {
                 step: a.rounds + 16 * u64::from(offset / ATT_ROUND),
                 qf: s.mres,
