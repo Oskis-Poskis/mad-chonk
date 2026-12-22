@@ -28,7 +28,7 @@
 
 - **llama.cpp:** stock master `a1798ca`, HIP, same GGUF and KV precision as mad-chonk.
 - **Nano flags:** `-ngl 999 -fa on -ctk q8_0 -ctv q8_0 -ncmoe 10` (no MTP).
-- **Qwen4 flags:** `-ngl 999 -fa on -ctk f16 -ctv f16 --spec-type draft-mtp --spec-draft-n-max 3 -ctkd f16 -ctvd f16` — MTP3 with F16 draft KV, no adaptive depth cap; mad-chonk uses its default adaptive gated MTP3.
+- **Qwen4 flags:** `-ngl 999 -fa on -ctk f16 -ctv f16 --spec-type draft-mtp --spec-draft-n-max 3 -ctkd f16 -ctvd f16` — MTP3 with F16 draft KV, no adaptive depth cap; mad-chonk uses adaptive gated MTP3 by default (adaptive on by default).
 
 ### Workload benchmarks
 
