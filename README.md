@@ -29,8 +29,8 @@
 - **llama.cpp:** stock master `a1798ca`, HIP, same GGUF, context, KV precision and per-request sampling as each mad-chonk pair.
 - **Nano flags:** `-c 131072 -ngl 999 -fa on -ctk q8_0 -ctv q8_0 -ncmoe 10` (no MTP).
 - **Qwen4 flags:** `-c 262144 -ngl 999 -fa on -ctk f16 -ctv f16 --spec-type draft-mtp --spec-draft-n-max 3 -ctkd f16 -ctvd f16` — MTP3 with F16 draft KV, no adaptive depth cap; mad-chonk uses adaptive gated MTP3 (on by default).
-- **Sampling:** requests send each engine's launch defaults — Nano temp 1.0 / top_p 1.0 / top_k 0 / min_p 0.005; Qwen4 temp 1.0 / top_p 0.95 / top_k 20 — and the same request sampling was sent to llama.cpp.
-- **Measurement:** 5-seed medians, 512 output tokens, cold prompt, on an overclocked RX 7900 XTX; absolute rates vary a few percent with desktop load and clocks.
+
+Measurement: 5-seed medians, 512 output tokens, cold prompt, on an overclocked RX 7900 XTX; absolute rates vary a few percent with desktop load and clocks.
 
 ### Workload benchmarks
 
