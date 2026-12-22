@@ -9,8 +9,9 @@ protocol are in this directory, so a clone can run the benchmark as it is:
 against a server on port 8090 (`--url` for another one). `novel.txt` is the warm-up request sent before the
 measured ones (`--no-warmup` skips it and does not need the file); `doc.txt` is the tool result of
 `examples/bench.rs --two-turn`. Every run records path, size and SHA-256 of each
-workload in its JSONL block (`run.workloads`). Sampling is always the protocol's (`bench/PROTOCOL.md`):
-512 tokens, temp 1.0, top_p 0.95, top_k 20, seed 1 … 5, `cache_prompt: false`.
+workload in its JSONL block (`run.workloads`). Sampling defaults to the protocol's (`bench/PROTOCOL.md`):
+512 tokens, temp 1.0, top_p 0.95, top_k 20, seed 1 … 5, `cache_prompt: false`; `--top-p`, `--top-k`
+and `--min-p` override it for launch-default runs (Nano: top_p 1.0, top_k 0, min_p 0.005).
 
 ## Populated depth (one user message, thinking at the template default `high`)
 

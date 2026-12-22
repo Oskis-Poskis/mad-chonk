@@ -4,7 +4,20 @@ Written 2026-12-04 from the baseline sweeps (`~/Tiel/bench-aggressive.sh`, `~/Ti
 `~/Tiel/sweeps/QWEN4-stage3-vk.rows`, results `~/Tiel/results-qwen4-20261204-134120.tsv`) so that engine numbers
 compare 1:1 with the baseline.
 
-## What the baseline measured
+## Current comparison (authoritative)
+
+The engine-vs-llama.cpp table in [README](../README.md#speed) compares against stock llama.cpp
+master `a1798ca` built with HIP: Nano at 131072 context, Q8_0 KV, no MTP; Qwen4 at 262144
+context, F16 KV, MTP3. Each pair uses the same GGUF, context, KV precision and per-request
+sampling (each engine's launch defaults), with 5-seed medians on the Explain code workload. Nano
+requests use temp 1.0 / top_p 1.0 / top_k 0 / min_p 0.005; Qwen4 requests use temp 1.0 / top_p
+0.95 / top_k 20. The numbers were measured on an overclocked RX 7900 XTX; absolute rates vary with
+clocks and desktop load.
+
+## Historical baseline (2026-12-04 sweep)
+
+This section records the original sweep that the earlier milestones were measured against
+(Vulkan `a4e5552db`, 131072 context, Q8_0 KV, MTP depth 2).
 
 | Item | Value |
 |---|---|
@@ -24,7 +37,7 @@ compare 1:1 with the baseline.
 2. Clocks pinned: `systemctl start amdgpu-perf-high.service` (the polkit rule `~/Tiel/50-amdgpu-perf.rules` allows it
    without a password) and record `power_dpm_force_performance_level` with every result. Spike finding: at `auto`, Vulkan
    small-kernel decode is up to 40 % slower.
-3. Same context (131072), same KV precision class (q8_0 or a format that passes the KL gate), MTP depth as tuned.
+3. Same context and KV precision class as the paired llama.cpp run (current README: Nano 131072 Q8_0, no MTP; Qwen4 262144 F16, MTP3; the historical baseline used 131072 Q8_0). MTP depth as tuned.
 4. Same request shape as above, sent through the engine's OpenAI endpoint with `bench-endpoint` (since 2026-12-07,
    TODO B1: `cargo run -p benchrun --release --bin bench-endpoint -- --url URL --model amd-engine`; warm-up, prompts copy / long /
    reason, seeds 1–5, JSONL with the environment block; `--model qwen4-35b` for the baseline route; more workloads
@@ -284,7 +297,7 @@ the image cache check and a checksum manifest. It uses its own build directory u
 Transfer only the archive via SSH. Use a fresh directory per build, with a compatible
 CPU, glibc, Vulkan loader and Mesa RADV on the test machine.
 
-Keep the [verified model files](../README.md#setup-in-detail) in one directory across
+Keep the model files from [Run](../README.md#run) in one directory across
 runs. Extract the bundle and run the following from the extraction directory on an
 idle XTX. Replace the model path. Confirm the selected GPU and check its VRAM use
 before the GPU tests. Stop on failure or a GPU reset.

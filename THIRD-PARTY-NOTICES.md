@@ -1,9 +1,35 @@
 # Third-party notices
 
 mad-chonk is licensed under the MIT License (`LICENSE`). It is built from Crimson's codebase
-(<https://github.com/Maggus407/Crimson>, MIT License, Copyright (c) 2026 Maggus407); the
-original MIT license text is preserved in `LICENSE`. Parts of the codebase are derived from
-other projects.
+(<https://github.com/Maggus407/Crimson>, MIT License, Copyright (c) 2026 Maggus407). Crimson's
+copyright and permission notice is reproduced under [Crimson](#crimson); the MIT terms remain in
+`LICENSE`. Parts of the codebase are derived from other projects.
+
+## Crimson
+
+```
+MIT License
+
+Copyright (c) 2026 Maggus407
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ## llama.cpp / ggml
 
@@ -61,16 +87,21 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## Strata
+## Strata, Talus and hipfire
 
 <https://github.com/Niko1221/Strata>, MIT License, Copyright (c) 2026 Niko1221 and the Strata
 contributors. The `q4_loop.{hpp,cu}` math is also in the `AlligatorDan/Strata-7900XTX` fork.
 
 The looped adapter implementation (`crates/model/src/looped.rs`, `crates/reference/` looped
-paths, `crates/engine/src/decode/looped.rs`, and `kernels/loop_*.comp`) follows Strata's
-`q4lite/q4_loop.{hpp,cu}` (including its `qwen4-titus-loop` branch). The looped adapter checkpoint
-comes from Titus's `sliderforthewin/Looped-Qwen4-35B-A3B` export. hipfire (Apache-2.0) is a design
-reference only; no code from hipfire is included.
+paths, `crates/engine/src/decode/looped.rs`, and `kernels/loop_*.comp`) follows
+`q4lite/q4_loop.{hpp,cu}` in the `qwen4-titus-loop` branch of
+[aiordanescu/Strata](https://github.com/aiordanescu/Strata), a fork of Strata by Niko1221. That
+branch carries aiordanescu's Talus work (the Talus fork is
+[aiordanescu/talus-public](https://github.com/aiordanescu/talus-public), a fork of
+[nsbradley88/talus-public](https://github.com/nsbradley88/talus-public)). The looped adapter
+checkpoint comes from Titus's `sliderforthewin/Looped-Qwen4-35B-A3B` export. hipfire
+(<https://github.com/warpfront/hipfire>, Apache-2.0) is a design reference only; no code from
+hipfire is included.
 
 ```
 MIT License
@@ -103,18 +134,29 @@ Expert batches in the prefill (`crates/engine/src/decode/prefill/batch.rs`) foll
 scoria (<https://github.com/thiefyzheng/scoria>, MIT, Copyright (c) 2026 WeiZheng Huang),
 `docs/EXP-PREFILL-UB.md`: an idea and measurements. No code of scoria is part of this repository.
 
+## PolyStrata and Citron
+
+The adaptive speculative-depth idea in `crates/engine/src/spec/adaptive.rs` follows the
+speculative controllers of [PolyStrata](https://github.com/simplexai-labs/PolyStrata) (MIT, VecSzn
+and the PolyStrata contributors) and [Citron](https://github.com/kazuho/citron); no code from
+either project is included.
+
 ## MAD-Engine
 
-MAD-Engine (<https://github.com/sxiii/MAD-Engine>) is a fork of Crimson under the same MIT licence.
-Taken from it: the `tail` position and `--triple` in `tools/needle.py`, `bench/workloads/multilingual.txt`,
-and the function `chunked_prep` in `crates/reference/tests/gdn_chunked.rs`.
+MAD-Engine (<https://github.com/sxiii/MAD-Engine>), maintained by Den Ivanov (sxiii), is a fork of
+Crimson under the same MIT licence. Taken from it: the `tail` position and `--triple` in
+`tools/needle.py`, `bench/workloads/multilingual.txt`, the function `chunked_prep` in
+`crates/reference/tests/gdn_chunked.rs`, and the 2026-12-19 mvd_q8_0 `(8,128)` wave64 shape retune
+(`134a7184` + `33104a56`).
 
 ## AMD-RX7900XT-Qwen4-Engine fork
 
 From [zubenelakrab/AMD-RX7900XT-Qwen4-Engine](https://github.com/zubenelakrab/AMD-RX7900XT-Qwen4-Engine)
-(Pablo Aguilar, MIT): ported decode and prefill optimization suites, W12 verification and
-DraftBridge/adaptive speculation, the DFlash2 drafter and wide-K kernels, WMMA prefill/restore,
-coupled EV stopping, the hybrid DFlash2/MTP4 router, and `scripts/long_ctx_gate.py`.
+(Pablo Andrés Aguilar Sepúlveda, MIT): ported decode and prefill optimization suites, W12
+verification and DraftBridge/adaptive speculation, the DFlash2 drafter and wide-K kernels, WMMA
+prefill/restore, coupled EV stopping, the hybrid DFlash2/MTP4 router, and
+`scripts/long_ctx_gate.py`. The DFlash2 drafter is RadixArk's Qwen4-35B-A3B-Dflash2 model and
+architecture (Apache-2.0), used here in Unsloth's GGUF conversion.
 
 ## Other contributors in the branch history
 
@@ -122,7 +164,9 @@ The history before this branch's final commit also contains work by:
 
 - `jarojarojaro-jaro` — SC117 quant support, IQ kernels, draft shortlist, prefix cache, and
   related kernel work.
-- `FoxesRCool1` — routed experts of up to 8,192 prompt tokens in F16 prefill (PR #17).
+- `FoxesRCool1` — server/API/CLI features (PRs #4–#7) and routed experts of up to 8,192 prompt
+  tokens in F16 prefill (PR #17).
+- `arjeousski` — the prompt-cache reset fix in PR #3.
 - `Caleb Ellis` — clippy fixes and file splits.
 - `Kernel` — MTP3/hybrid-router tweaks, n-gram table mapping, and `/metrics` gauges.
 
