@@ -36,6 +36,20 @@ shipping.
   Prefill logits are bit-identical to the old path; 5-seed README medians gained 6–12%
   prefill, decode unchanged.
 
+### Solo decode and CopyPolicy (`92fec1e`, 2026-12-19)
+
+- Adds adaptive solo decode, a 12-column wide verify mode and `CopyPolicy`: on an
+  Answer-region suffix proposal with `min_k = 8`, replace a short recent match with a
+  longer verbatim prompt match when the last committed output has a unique 12-token
+  prompt anchor and more shared left context (up to 64 tokens).
+- Ported `CopyPolicy` and `SuffixIndex::matched_left` on 2026-12-22 (default on;
+  `AMD_ENGINE_COPY_POLICY=0` disables; no 32K prompt cap). 5-seed A/B: neutral decode on
+  copy/qwen-toolcall/qwen-patch/qwen-memory at 512 output tokens (no extended matches,
+  identical texts) and on copy at 4096 output tokens (3 extended matches, +6 accepted
+  drafts, 414.3 vs 414.6 tok/s).
+- Skipped server `auto_solo` / `full_two` Recent machinery: our adaptive EMA/DFlash2
+  router and 12-column window already cover depth selection.
+
 ### Pre-upload VRAM check and RX 7900 XT sparse eligibility (`25f1136e`, 2026-12-19)
 
 - Adds a pre-upload VRAM budget check for decoder/KV/prefill allocations and shared

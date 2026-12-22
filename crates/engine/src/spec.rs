@@ -28,6 +28,7 @@ pub static LIVE_PREFILL_START: AtomicU64 = AtomicU64::new(0);
 
 mod chunks;
 use chunks::{Chunks, chunk_min};
+mod copy;
 mod generate;
 mod header;
 mod images;

@@ -37,8 +37,7 @@ pub fn generate_in(
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(0.0);
-    // Default to self-calibrating EV stopping whenever DFlash2 is active and no explicit
-    // fixed threshold was requested (`AMD_ENGINE_DFLASH2_CONF_MODE=none` disables gating).
+    // Default to self-calibrating EV stopping for DFlash2 unless `AMD_ENGINE_DFLASH2_CONF_MODE` is set.
     let df_conf_mode = match std::env::var("AMD_ENGINE_DFLASH2_CONF_MODE") {
         Ok(v) => v.to_ascii_lowercase(),
         Err(_) if df_min_conf > 0.0 => "cum".to_string(),
@@ -149,8 +148,7 @@ pub fn generate_in(
             });
         }
         // Prefill chunks first (TODO 7.1), of any size (7.7). A chunk with MTP cells needs the hidden
-        // row of the position before it: after a window (a resumed sequence) one quiet step comes first.
-        // K-291: when pinning a system+tools prefix, stop the chunk cleanly at `pin_prefix`.
+        // row of the position before it (after a window one quiet step comes first); K-291 stops at `pin_prefix`.
         let to_pin = if pin_prefix > 0 && pos < pin_prefix {
             pin_prefix - pos
         } else {
@@ -169,10 +167,9 @@ pub fn generate_in(
         let fits = cfg.prefill && dec.prefill_fits(pos as u32, chunk as u32);
         let (_, want_chunk) = plan.chunk(pos, chunk, fits, ch.min(pos, chunk));
         if want_chunk && (!need_mtp_prefill || dec.prefill_ready(pos as u32)) {
-            // PR #17: join the chunks that follow into one expert batch (up to pf_batch() cells);
-            // the checkpoints that fall between them are reserved ahead and filled while the
-            // batch runs. A cut chunk (a header or the pinned prefix ends it) or an image range
-            // stops the joining.
+            // PR #17: join the chunks that follow into one expert batch (up to pf_batch() cells); the
+            // checkpoints between them are reserved ahead and filled during the batch. A cut chunk
+            // (header or pinned prefix) or an image range stops the joining.
             macro_rules! join {
                 ($pos:expr, $chunk:expr, $last:expr) => {{
                     let pf = crate::decode::pf_max() as usize;
@@ -335,6 +332,7 @@ pub fn generate_in(
     let mut region = cfg.suffix.map_or(suffix::Region::Answer, |p| {
         p.track(suffix::Region::Answer, prompt)
     });
+    let mut copy_policy = copy::CopyPolicy::new();
     let mut suffix_cooldown = 0u8;
     let mut bridge_cooldown = 0u8;
     let mut df_ema: f32 = 3.0;
@@ -464,16 +462,19 @@ pub fn generate_in(
         }
         // TODO C3 / K-289: a long enough earlier match proposes the drafts instead of the MTP block
         let proposal = cfg.suffix.and_then(|pol| {
-            region = pol.track(region, &seq[index.len()..]);
-            index.feed(&seq[index.len()..]);
-            let kmin = pol.min_k[region as usize]?;
-            if suffix_cooldown != 0 {
-                return None;
-            }
             let cap = (MAX_COLS - 1).min(left - 1).min(room - 1);
-            index
-                .propose_until(cap, kmin)
-                .filter(|p| pol.accept_proposal(region, p, cap, suffix_cooldown))
+            copy::propose(
+                &pol,
+                &mut copy_policy,
+                &mut region,
+                &seq,
+                np,
+                &mut index,
+                cap,
+                suffix_cooldown,
+                cfg.eog,
+                cfg.tamper.is_some(),
+            )
         });
         let round_use_df = turn_use_df
             && proposal.is_none()
@@ -597,8 +598,7 @@ pub fn generate_in(
             verify_depth = verify_depth.min(bad);
             mtp_verified = mtp_verified.min(bad);
         }
-        // DraftBridge (arXiv:2612.23924): extend MTP or DFlash2 drafts with a read-only suffix-index
-        // continuation into the remaining columns of the verify window (up to MAX_COLS - 1).
+        // DraftBridge (arXiv:2612.23924): extend MTP/DFlash2 drafts with a suffix continuation into the window.
         if source == DraftSource::Mtp || source == DraftSource::Dflash2 {
             let win_cap = (MAX_COLS - 1).min(left - 1).min(room - 1);
             if let (Some(pol), Some(bp)) = (cfg.suffix, cfg.suffix.and_then(|p| p.bridge)) {

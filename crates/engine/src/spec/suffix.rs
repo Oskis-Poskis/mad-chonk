@@ -1,6 +1,5 @@
 //! Request-local suffix index (TODO C2): proposes the continuation of the longest earlier occurrence of
 //! the sequence's last 3–8 tokens, for the trunk to verify like MTP drafts.
-//!
 //! Fed with prompt tokens and committed tokens only — never with drafts that were not accepted (there is
 //! no API for them). One hash map per gram length from the hash of the gram to the position of its last
 //! token, most recent occurrence wins. Bounded by the sequence: at most one entry per position and gram
@@ -8,6 +7,7 @@
 //! The grams ending at the last position are indexed lazily, so the sequence never matches itself.
 
 use std::collections::HashMap;
+mod match_left;
 
 /// Shortest and longest gram looked up.
 pub const KMIN: usize = 3;
