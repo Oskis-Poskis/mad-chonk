@@ -34,7 +34,7 @@
 
 *Median of 5 seeds · 512 output tokens · cold prompt · Prefill/Decode in tok/s · TTFT = time to first token*
 
-**mad-chonk-nano** · no MTP · temp 1.0 / top_p 0.95 / top_k 20 (measurement protocol; launch defaults are top_p 1.0 / top_k 0 / min_p 0.005)
+**mad-chonk-nano** · no MTP · measured with temp 1.0 / top_p 0.95 / top_k 20 (shared benchmark protocol) · launch defaults: temp 1.0 / top_p 1.0 / top_k 0 (off) / min_p 0.005
 
 | Workload | Context | Input | Prefill | TTFT | Decode |
 | --- | ---: | ---: | ---: | ---: | ---: |
