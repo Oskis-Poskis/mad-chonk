@@ -13,7 +13,7 @@ pub struct Options {
     pub batch: Arc<AtomicU32>,
     /// Multiple of 4096 in 16384..=524288; 262144 by default.
     pub ctx: u32,
-    /// Q8_0 K/V cells instead of the default F16.
+    /// Q8_0 K/V cells (the serving format at 262144) instead of F16.
     pub kv_q8: bool,
     /// MTP drafts per round (0 = no speculation) and the margin gate of the second draft.
     pub depth: spec::Depth,
@@ -48,14 +48,14 @@ pub struct Options {
 }
 
 impl Options {
-    /// The serving configuration: 262144 cells in F16, gated adaptive MTP3 with margins
+    /// The serving configuration: 262144 cells in Q8_0, gated adaptive MTP3 with margins
     /// 0.5 / 1 / 2, shortlist 40,960.
     pub fn serving() -> Options {
         Options {
             chunk: Default::default(),
             batch: Default::default(),
             ctx: 262144,
-            kv_q8: false,
+            kv_q8: true,
             depth: spec::Depth::SERVING_MTP3,
             suffix: None,
             shortlist: 40960,

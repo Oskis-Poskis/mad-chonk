@@ -5,6 +5,18 @@ and llama.cpp Vulkan PRs. Scope: `mad-chonk-qwen4` (Qwen4-35B-A3B); Nano IQ fast
 work is tracked in `docs/nano-future-work.md`. Validate every item against the matching precision gate before
 shipping.
 
+## Q8 KV default and Crimson prefill parity (2026-12-22)
+
+- Crimson's ~6,463/6,637 tok/s Code guide (19,505 tokens, 256K) runs UD-IQ4_XS with
+  Q8 K/V and `--kv-hot 61440`. Our Q8 cache selects the paired WMMA prefill attention
+  path (`pf_attn_pair`), while F16 uses the scalar `attn_sparse` path.
+- 5-seed `long` prefill medians on RX 7900 XTX, `--ctx 262144 --prefill f16`:
+  Swift IQ3_XXS F16 KV 6,003; Swift IQ3_XXS Q8 KV 6,690; UD-IQ4_XS Q8 KV full
+  6,501 and Q8 KV + `KV_HOT=61440` 6,562. IQ4_XS is slightly slower than Swift on
+  our engine, so the quant is not the speed difference.
+- Switched the `mad-chonk-qwen4` production default back to `--kv q8`; refreshed the
+  README 5-seed 128K/256K tables and the stock llama.cpp HIP Q8_0 KV baseline.
+
 ## Upstream commits worth revisiting
 
 ### 512K/1M decode: reuse prefill memory for routed experts (`c3aa9d1b2`, 2026-12-20)

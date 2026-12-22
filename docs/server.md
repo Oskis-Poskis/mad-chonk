@@ -91,7 +91,7 @@ format, default `q8`; the f16 indexer key cache is unaffected), `--min-p N`, and
 | `--list-devices` | List the Vulkan devices the loader offers, and exit. |
 | `--mmproj FILE`, `--image-min-tokens N`, `--image-max-tokens N`, `--vision-reserve MIB` | Vision projector and image token budget. |
 | `--reasoning-budget N`, `--no-tools-note` | Thinking budget and tool-note defaults. |
-| `--kv q8\|f16` | K/V cache format (default `f16`; `q8` uses less VRAM). |
+| `--kv q8\|f16` | K/V cache format (default `q8`; `f16` uses more VRAM). |
 | `--spec N`, `--margins A,B[,C]`, `--call-margins A,B,C`, `--spec-adaptive` | MTP speculative decoding controls (default adaptive gated MTP3: `--spec 3 --margins 0.5,1,2 --spec-adaptive`). |
 | `--suffix SPEC`, `--draft-bridge` | Prompt-copy suffix matching and MTP-to-suffix draft bridging. |
 | `--dflash2 FILE`, `--dflash2-min-conf F` | DFlash2 parallel drafter and its selector confidence floor. |

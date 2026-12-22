@@ -23,12 +23,12 @@
 | --- | ---: | --- | ---: | ---: | ---: |
 | **mad-chonk-nano** | 131072 | Prefill | 1,189 | **3,461** | 2.91× |
 | | | Decode | 54.6 | **179.2** | 3.28× |
-| **mad-chonk-qwen4** | 262144 | Prefill | 2,862 | **5,980** | 2.09× |
-| | | Decode | 153.2 | **364.3** | 2.38× |
+| **mad-chonk-qwen4** | 262144 | Prefill | 2,838 | **6,512** | 2.29× |
+| | | Decode | 145.3 | **363.9** | 2.50× |
 
 - **llama.cpp:** stock master `a1798ca`, HIP, same GGUF, context, KV precision and per-request sampling as each mad-chonk pair.
 - **Nano flags:** `-c 131072 -ngl 999 -fa on -ctk q8_0 -ctv q8_0 -ncmoe 10` (no MTP).
-- **Qwen4 flags:** `-c 262144 -ngl 999 -fa on -ctk f16 -ctv f16 --spec-type draft-mtp --spec-draft-n-max 3 -ctkd f16 -ctvd f16` — MTP3 with F16 draft KV, no adaptive depth cap; mad-chonk uses adaptive gated MTP3 (on by default).
+- **Qwen4 flags:** `-c 262144 -ngl 999 -fa on -ctk q8_0 -ctv q8_0 --spec-type draft-mtp --spec-draft-n-max 3 -ctkd q8_0 -ctvd q8_0` — MTP3 with Q8_0 draft KV, no adaptive depth cap; mad-chonk uses adaptive gated MTP3 (on by default).
 
 Measurement: 5-seed medians, 512 output tokens, cold prompt, on an overclocked RX 7900 XTX; absolute rates vary a few percent with desktop load and clocks.
 
@@ -52,11 +52,11 @@ Measurement: 5-seed medians, 512 output tokens, cold prompt, on an overclocked R
 
 | Workload | 128K Input | 128K Prefill | 128K TTFT | 128K Decode | 256K Input | 256K Prefill | 256K TTFT | 256K Decode |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Reasoning | 407 | 4,130 | 0.11 s | 344.4 | 407 | 4,224 | 0.10 s | 349.0 |
-| Copy | 1,307 | 5,658 | 0.24 s | 361.2 | 1,307 | 5,751 | 0.24 s | 360.6 |
-| Script | 100 | 2,056 | 0.06 s | 363.8 | 100 | 2,040 | 0.06 s | 373.6 |
-| Explain code | 19,505 | 5,906 | 3.31 s | 366.4 | 19,505 | 5,980 | 3.27 s | 364.3 |
-| Source code | 127,998 | 5,715 | 22.40 s | 316.7 | 249,978 | 5,447 | 45.91 s | 318.6 |
+| Reasoning | 407 | 4,250 | 0.10 s | 330.9 | 407 | 4,086 | 0.11 s | 328.0 |
+| Copy | 1,307 | 5,798 | 0.23 s | 350.7 | 1,307 | 5,799 | 0.23 s | 350.6 |
+| Script | 100 | 2,059 | 0.06 s | 392.2 | 100 | 2,036 | 0.06 s | 389.7 |
+| Explain code | 19,505 | 6,581 | 2.97 s | 372.9 | 19,505 | 6,512 | 3.00 s | 363.9 |
+| Source code | 127,998 | 6,218 | 20.59 s | 308.1 | 249,978 | 5,900 | 42.38 s | 338.2 |
 
 - **Reasoning** — logic puzzle with step-by-step verification.
 - **Copy** — Python module returned with added type hints.
@@ -75,10 +75,10 @@ Both targets are single-model engines: a Rust host, hand-written GLSL Vulkan com
 | | **mad-chonk-nano** | **mad-chonk-qwen4** |
 | --- | --- | --- |
 | Model | Mistral 5 Nano (NemoChonk 95B-A7B) · `UD-IQ2_XXS` | Qwen4-35B-A3B Swift Heretic · `IQ3_XXS` |
-| Defaults | `--ctx 131072 --kv q8 --host-expert-layers 10` | `--ctx 262144 --kv f16 --spec 3` |
+| Defaults | `--ctx 131072 --kv q8 --host-expert-layers 10` | `--ctx 262144 --kv q8 --spec 3` |
 | Sampling | temp 1.0 · top_p 1.0 · top_k 0 · min_p 0.005 | thinking: temp 1.0 · top_p 0.95 · top_k 20; no-thinking: temp 0.7 · top_p 0.8 · top_k 20 · presence 1.5 · min_p 0 |
 | Experts | up to 10 trunk layers in system RAM: 2.8 GiB @128K, 3.6 GiB @256K | all 40 trunk layers on GPU |
-| VRAM used | 23.7 GiB @128K, 23.7 GiB @256K | 18.6 GiB @128K, 21.5 GiB @256K |
+| VRAM used | 23.7 GiB @128K, 23.7 GiB @256K | 17.2 GiB @128K, 18.8 GiB @256K |
 | Host RAM | 2.8/3.6 GiB experts `mmap`'d; ~0.2 GiB anonymous + ≤4 GiB prefix snapshots | weights `mmap`'d (page cache); ~0.1 GiB anonymous |
 | MTP | not enabled (`--mtp` accepted, not wired) | adaptive gated 3-draft MTP |
 
@@ -131,7 +131,7 @@ Mistral 5 Nano (NemoChonk 95B-A7B) via `mad-chonk-nano`.
 Qwen4-35B-A3B via `mad-chonk-qwen4`; inspect models with the `mad-chonk` CLI.
 
 - Tested model: Swift Heretic GSQ-RCO `IQ3_XXS` (the benchmarked model). Other Qwen4-35B-A3B GGUFs are supported, including the `UD-IQ4_XS` layout; `UD-IQ4_XS` is the default filename lookup when `--model` is omitted. The second shard is read beside the first.
-- Defaults: `--ctx 262144`, `--kv f16`, adaptive gated 3-draft MTP, model alias `amd-engine`; `--ctx` accepts multiples of 4096 from 16384 to 524288.
+- Defaults: `--ctx 262144`, `--kv q8`, adaptive gated 3-draft MTP, model alias `amd-engine`; `--ctx` accepts multiples of 4096 from 16384 to 524288.
 - Endpoints: `/v1/chat/completions`, `/v1/models`, `/tokenize`, `/detokenize`, `/apply-template`, `/slots`, `/metrics`, `/health`, `/v1/messages`, and `/v1/messages/count_tokens` (Anthropic API).
 - The model reasons before answering; `reasoning_content` counts toward `max_tokens`. `"chat_template_kwargs": {"enable_thinking": false}` skips reasoning (no-thinking sampling: temp 0.7 / top_p 0.8 / top_k 20 / presence 1.5 / min_p 0). See [`docs/server.md`](docs/server.md) for the full API.
 
