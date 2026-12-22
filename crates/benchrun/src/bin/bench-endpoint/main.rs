@@ -4,8 +4,8 @@
 //!
 //!   cargo run -p benchrun --release --bin bench-endpoint -- [--url http://127.0.0.1:8090]
 //!       [--model amd-engine] [--prompts copy,long,reason] [--seeds 5] [--n 512] [--temp 1.0]
-//!       [--no-warmup] [--label TEXT] [--out bench/results/endpoint-STAMP.jsonl]
-//!       [--expect-prompt-tokens 1307,19505,407] [--warm]
+//!       [--top-p 0.95] [--top-k 20] [--min-p 0] [--no-warmup] [--label TEXT]
+//!       [--out bench/results/endpoint-STAMP.jsonl] [--expect-prompt-tokens 1307,19505,407] [--warm]
 //!       [--two-turn [--n1 8192] [--tool-result FILE] [--followup TEXT]]
 //!
 //! `--two-turn` (TODO B7): per seed a cold turn 1 with `--n1` tokens of room, then turn 2 on the warm
@@ -30,7 +30,7 @@ const USAGE: &str = "\
 bench-endpoint: the benchmark requests of bench/PROTOCOL.md against an OpenAI endpoint
 
   bench-endpoint [--url http://127.0.0.1:8090] [--model amd-engine] [--prompts copy,long,reason]
-      [--seeds 5] [--n 512] [--temp 1.0] [--no-warmup] [--warm] [--label TEXT]
+      [--seeds 5] [--n 512] [--temp 1.0] [--top-p 0.95] [--top-k 20] [--min-p 0] [--no-warmup] [--warm] [--label TEXT]
       [--out bench/results/endpoint-STAMP.jsonl] [--expect-prompt-tokens 1307,19505,407]
       [--two-turn [--n1 8192] [--tool-result FILE] [--followup TEXT]]
 
@@ -135,13 +135,16 @@ fn main() {
     if a.iter().any(|x| x == "--help" || x == "-h") {
         return print!("{USAGE}");
     }
-    const VALUES: [&str; 12] = [
+    const VALUES: [&str; 15] = [
         "--url",
         "--model",
         "--prompts",
         "--seeds",
         "--n",
         "--temp",
+        "--top-p",
+        "--top-k",
+        "--min-p",
         "--label",
         "--out",
         "--expect-prompt-tokens",
@@ -204,6 +207,15 @@ fn main() {
     let temp: f64 = arg("--temp", "1.0")
         .parse()
         .unwrap_or_else(|_| die("--temp: a number".into()));
+    let top_p: f64 = arg("--top-p", "0.95")
+        .parse()
+        .unwrap_or_else(|_| die("bad --top-p".into()));
+    let top_k: u32 = arg("--top-k", "20")
+        .parse()
+        .unwrap_or_else(|_| die("bad --top-k".into()));
+    let min_p: f64 = arg("--min-p", "0")
+        .parse()
+        .unwrap_or_else(|_| die("bad --min-p".into()));
     let warmup = !a.iter().any(|x| x == "--no-warmup");
     let reuse = a.iter().any(|x| x == "--warm");
     let two = a.iter().any(|x| x == "--two-turn").then(|| two_turn::Opts {
@@ -246,8 +258,9 @@ fn main() {
             ("model", json!(model)),
             ("max_tokens", json!(n)),
             ("temperature", json!(temp)),
-            ("top_p", json!(0.95)),
-            ("top_k", json!(20)),
+            ("top_p", json!(top_p)),
+            ("top_k", json!(top_k)),
+            ("min_p", json!(min_p)),
             ("seed", json!(seed)),
             ("cache_prompt", json!(cache)),
         ] {
@@ -292,7 +305,7 @@ fn main() {
         })).collect::<Vec<_>>(),
         "seeds": (1..=seeds).collect::<Vec<_>>(),
         "n": n,
-        "sampling": {"temperature": temp, "top_p": 0.95, "top_k": 20, "cache_prompt": two.is_some() || reuse},
+        "sampling": {"temperature": temp, "top_p": top_p, "top_k": top_k, "min_p": min_p, "cache_prompt": two.is_some() || reuse},
         "two_turn": two.as_ref().map(|o| json!({
             "n1": o.n1,
             "tool_result_bytes": o.tool_result.len(),
