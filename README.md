@@ -38,33 +38,23 @@ Measurement: 5-seed medians, 512 output tokens, cold prompt, on an overclocked R
 
 **mad-chonk-nano** · no MTP · launch defaults: temp 1.0 / top_p 1.0 / top_k 0 (off) / min_p 0.005
 
-| Workload | Context | Input | Prefill | TTFT | Decode |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Reasoning | 128K | 385 | 1,594 | 0.23 s | 182.0 |
-| Copy | 128K | 1,221 | 2,849 | 0.42 s | 186.2 |
-| Script | 128K | 91 | 690 | 0.11 s | 187.2 |
-| Explain code | 128K | 18,397 | 3,461 | 5.31 s | 179.2 |
-| Source code | 128K | 119,810 | 3,272 | 36.61 s | 168.8 |
-| Reasoning | 256K | 385 | 1,488 | 0.25 s | 179.8 |
-| Copy | 256K | 1,221 | 2,691 | 0.45 s | 179.5 |
-| Script | 256K | 91 | 638 | 0.12 s | 180.8 |
-| Explain code | 256K | 18,397 | 3,398 | 5.41 s | 173.4 |
-| Source code | 256K | 235,355 | 2,998 | 78.51 s | 159.7 |
+| Workload | 128K Input | 128K Prefill | 128K TTFT | 128K Decode | 256K Input | 256K Prefill | 256K TTFT | 256K Decode |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Reasoning | 385 | 1,594 | 0.23 s | 182.0 | 385 | 1,488 | 0.25 s | 179.8 |
+| Copy | 1,221 | 2,849 | 0.42 s | 186.2 | 1,221 | 2,691 | 0.45 s | 179.5 |
+| Script | 91 | 690 | 0.11 s | 187.2 | 91 | 638 | 0.12 s | 180.8 |
+| Explain code | 18,397 | 3,461 | 5.31 s | 179.2 | 18,397 | 3,398 | 5.41 s | 173.4 |
+| Source code | 119,810 | 3,272 | 36.61 s | 168.8 | 235,355 | 2,998 | 78.51 s | 159.7 |
 
 **mad-chonk-qwen4** · adaptive MTP3 · temp 1.0 / top_p 0.95 / top_k 20 (launch defaults)
 
-| Workload | Context | Input | Prefill | TTFT | Decode |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Reasoning | 128K | 407 | 3,884 | 0.11 s | 357.1 |
-| Copy | 128K | 1,307 | 5,205 | 0.26 s | 373.4 |
-| Script | 128K | 100 | 1,938 | 0.06 s | 368.4 |
-| Explain code | 128K | 19,505 | 5,365 | 3.64 s | 376.1 |
-| Source code | 128K | 127,998 | 5,096 | 25.13 s | 320.0 |
-| Reasoning | 256K | 407 | 3,918 | 0.11 s | 363.8 |
-| Copy | 256K | 1,307 | 5,253 | 0.26 s | 381.3 |
-| Script | 256K | 100 | 1,968 | 0.06 s | 368.0 |
-| Explain code | 256K | 19,505 | 5,447 | 3.59 s | 381.1 |
-| Source code | 256K | 249,978 | 4,989 | 50.11 s | 327.3 |
+| Workload | 128K Input | 128K Prefill | 128K TTFT | 128K Decode | 256K Input | 256K Prefill | 256K TTFT | 256K Decode |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Reasoning | 407 | 3,884 | 0.11 s | 357.1 | 407 | 3,918 | 0.11 s | 363.8 |
+| Copy | 1,307 | 5,205 | 0.26 s | 373.4 | 1,307 | 5,253 | 0.26 s | 381.3 |
+| Script | 100 | 1,938 | 0.06 s | 368.4 | 100 | 1,968 | 0.06 s | 368.0 |
+| Explain code | 19,505 | 5,365 | 3.64 s | 376.1 | 19,505 | 5,447 | 3.59 s | 381.1 |
+| Source code | 127,998 | 5,096 | 25.13 s | 320.0 | 249,978 | 4,989 | 50.11 s | 327.3 |
 
 - **Reasoning** — logic puzzle with step-by-step verification.
 - **Copy** — Python module returned with added type hints.
