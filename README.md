@@ -36,6 +36,8 @@ Measurement: 5-seed medians, 512 output tokens, cold prompt, on an overclocked R
 
 *Median of 5 seeds · 512 output tokens · cold prompt · Prefill/Decode in tok/s · TTFT = time to first token*
 
+*Short prompts are latency-bound: Script's small prefill includes fixed per-request/chunk overhead, so its effective tok/s is much lower than the larger workloads.*
+
 **mad-chonk-nano** · no MTP · launch defaults: temp 1.0 / top_p 1.0 / top_k 0 (off) / min_p 0.005
 
 | Workload | 128K Input | 128K Prefill | 128K TTFT | 128K Decode | 256K Input | 256K Prefill | 256K TTFT | 256K Decode |
@@ -55,8 +57,6 @@ Measurement: 5-seed medians, 512 output tokens, cold prompt, on an overclocked R
 | Script | 100 | 1,938 | 0.06 s | 368.4 | 100 | 1,968 | 0.06 s | 368.0 |
 | Explain code | 19,505 | 5,365 | 3.64 s | 376.1 | 19,505 | 5,447 | 3.59 s | 381.1 |
 | Source code | 127,998 | 5,096 | 25.13 s | 320.0 | 249,978 | 4,989 | 50.11 s | 327.3 |
-
-**Short prompts are latency-bound:** Script's small prefill includes fixed per-request/chunk overhead, so its effective tok/s is much lower than the larger workloads.
 
 - **Reasoning** — logic puzzle with step-by-step verification.
 - **Copy** — Python module returned with added type hints.
