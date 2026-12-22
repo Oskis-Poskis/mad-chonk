@@ -26,7 +26,10 @@
 | **mad-chonk-qwen4** | 262144 | adaptive MTP3 | Prefill | 2,862 | **5,447** | 1.90× |
 | | | | Decode | 153.2 | **381.1** | 2.49× |
 
-llama.cpp = stock master `a1798ca`, HIP. Flags: Nano `-ngl 999 -fa on -ctk q8_0 -ctv q8_0 -ncmoe 10`; Qwen4 `-ngl 999 -fa on -ctk f16 -ctv f16 --spec-type draft-mtp --spec-draft-n-max 3 -ctkd f16 -ctvd f16`. llama.cpp runs stock MTP3 (`--spec-draft-n-max 3`) with no adaptive depth cap; mad-chonk runs its default adaptive gated MTP3. Both engines use the same GGUF and KV precision in each pair. Absolute rates vary a few percent with desktop load and clocks.
+- **llama.cpp:** stock master `a1798ca`, HIP, same GGUF and KV precision as mad-chonk.
+- **Nano flags:** `-ngl 999 -fa on -ctk q8_0 -ctv q8_0 -ncmoe 10` (no MTP).
+- **Qwen4 flags:** `-ngl 999 -fa on -ctk f16 -ctv f16 --spec-type draft-mtp --spec-draft-n-max 3 -ctkd f16 -ctvd f16` (stock MTP3, no adaptive depth cap; mad-chonk uses its default adaptive gated MTP3).
+- Absolute rates vary a few percent with desktop load and clocks.
 
 ### Workload benchmarks
 
