@@ -270,9 +270,10 @@ fn footprint_one() {
 }
 
 /// Tiered K/V cache (TODO T2): above 131072 the K/V planes on the card are rings sized so that a cache
-/// takes no more than today's at 131072 with Q8_0 cells; the history lies in host memory, one buffer
-/// per cache under the 2 GiB allocation limit. What still grows on the card with the context is the
-/// pooled keys (inside the cache's size), the score scratch and the prefill scratch.
+/// takes no more than today's at 131072 with Q8_0 cells, except the 524288 Q8 window whose 3/8 ring
+/// fits under a 262144 Q8 cache; the history lies in host memory, one buffer per cache under the 2 GiB
+/// allocation limit. What still grows on the card with the context is the pooled keys (inside the
+/// cache's size), the score scratch and the prefill scratch.
 #[test]
 fn tier_sizes() {
     use engine::attn::{HOT_MIN, kv_hot};
@@ -286,7 +287,7 @@ fn tier_sizes() {
         "KV_SLOTS changes the plan"
     );
     // the slot cache of 4,096 blocks per cache (TODO T3) comes out of the ring: 17.3–18.0 MiB
-    for (ctx, hot) in [(262144u32, 106496u32), (524288, 90112), (1048576, 59392)] {
+    for (ctx, hot) in [(262144u32, 106496u32), (1048576, 59392)] {
         assert_eq!(kv_hot(ctx, true), hot, "ring at {ctx}");
         assert!(hot >= HOT_MIN && hot % 1024 == 0);
         let slots = engine::attn::kv_slots(ctx, hot);
@@ -311,4 +312,24 @@ fn tier_sizes() {
             (total as f64 - base as f64) / MIB as f64
         );
     }
+    // 524288 Q8 keeps 3/8 of the context on the card; it fits under 262144 Q8 cache bytes.
+    let (ctx, hot) = (524288u32, 196608u32);
+    assert_eq!(kv_hot(ctx, true), hot);
+    let slots = engine::attn::kv_slots(ctx, hot);
+    assert_eq!(slots, 4096);
+    let card = AttnCache::bytes_hot(ctx, true, hot) + AttnCache::slot_bytes(ctx, true, slots);
+    assert!(
+        card <= AttnCache::bytes(262144, true),
+        "cache at {ctx}: {card}"
+    );
+    let mut rows = plan(ctx, true);
+    rows[0].1 = 11 * card;
+    let total: u64 = rows.iter().map(|r| r.1).sum();
+    println!(
+        "ctx {ctx}: ring {hot} cells, card {:.1} MiB per cache, host {:.2} GiB for 11 caches; per-sequence card \
+         memory {:.1} MiB",
+        card as f64 / MIB as f64,
+        11.0 * AttnCache::host_bytes(ctx, true) as f64 / (1u64 << 30) as f64,
+        total as f64 / MIB as f64
+    );
 }

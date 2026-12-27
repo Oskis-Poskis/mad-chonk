@@ -102,7 +102,9 @@ impl AttnCache {
 
 impl AttnKernels {
     /// Records `attn_promote` for `cols` columns over the selection `sel` / `nsel` of `cache` (a
-    /// tiered cache with slots, deep form). The caller places the barrier before `attn_sparse`.
+    /// tiered cache with slots, deep form). A wide window is split into dispatches of at most
+    /// `SLOTS_MIN / TOP_BLOCKS` = 4 columns with a barrier between them, so no dispatch gives a
+    /// slot out twice. The caller places the barrier before `attn_sparse`.
     pub(crate) fn record_promote(
         &self,
         r: &mut Recorder<'_>,
@@ -112,25 +114,33 @@ impl AttnKernels {
         cache: &AttnCache,
         cols: u32,
     ) {
-        assert!(cache.slots >= SLOTS_MIN && cols <= 4);
+        assert!(cache.slots >= SLOTS_MIN && cols > 0);
         let k = &self.ring.as_ref().expect("ring forms")[2][cache.q8 as usize];
-        r.dispatch(
-            k,
-            [TOP_BLOCKS / 2, cols, 1],
-            &PromoteArgs {
-                step,
-                sel,
-                nsel,
-                map: cache.s_map(),
-                owner: cache.s_owner(),
-                hand: cache.s_hand(),
-                sk: cache.s_k(),
-                sv: cache.s_v(),
-                kh: cache.hk(),
-                vh: cache.hv(),
-                sel_stride: TOP_BLOCKS + 4,
-                pad: 0,
-            },
-        );
+        let per = SLOTS_MIN / TOP_BLOCKS;
+        let stride = u64::from(TOP_BLOCKS + 4) * 4;
+        for first in (0..cols).step_by(per as usize) {
+            if first > 0 {
+                r.barrier();
+            }
+            let off = u64::from(first) * stride;
+            r.dispatch(
+                k,
+                [TOP_BLOCKS / 2, (cols - first).min(per), 1],
+                &PromoteArgs {
+                    step,
+                    sel: sel + off,
+                    nsel: nsel + off,
+                    map: cache.s_map(),
+                    owner: cache.s_owner(),
+                    hand: cache.s_hand(),
+                    sk: cache.s_k(),
+                    sv: cache.s_v(),
+                    kh: cache.hk(),
+                    vh: cache.hv(),
+                    sel_stride: TOP_BLOCKS + 4,
+                    pad: 0,
+                },
+            );
+        }
     }
 }

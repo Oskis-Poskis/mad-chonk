@@ -17,6 +17,17 @@ shipping.
 - Switched the `mad-chonk-qwen4` production default back to `--kv q8`; refreshed the
   README 5-seed 128K/256K tables and the stock llama.cpp HIP Q8_0 KV baseline.
 
+## 512K context work (2026-12-23)
+
+- Extended contexts (`--ctx 524288`) reject a declared `max_tokens` beyond the room left instead of
+  clamping it; ordinary contexts keep best-effort clamping.
+- Tiered Q8 KV at `--ctx 524288` keeps 3/8 of the context in the ring (196,608 cells instead of
+  90,112). Paired single-seed `long250k` probes (249,978 tokens, n=64, UD-IQ4_XS) went from
+  5,856 to 6,215 tok/s prefill (+6.1%) and 277.4 to 279.6 tok/s decode; device usage was
+  23,579 MiB with 939 MiB free, and Swift IQ3_XXS still fits the full KV untiered.
+- Deferred to next session: compact prefill `c9f0408`, expert replica `c3aa9d1` (all expert layers
+  fit on the card at 512K, so there are no host-spilled experts to replicate), and 1M windows.
+
 ## Upstream commits worth revisiting
 
 ### 512K/1M decode: reuse prefill memory for routed experts (`c3aa9d1b2`, 2026-12-20)
@@ -30,8 +41,10 @@ shipping.
 - Same-build XTX result (Qwen4 UD-IQ4_XS, Q8 KV, spec 2, 512 output):
   500K 143.7 → 186.3 tok/s (+29.3%), 1M 120.7 → 164.5 tok/s (+27.7%); 10/10 pairs had
   matching token IDs and speculative decisions.
-- Depends on the unported 512K/1M windows in `2efa83ca`; our server currently caps `--ctx`
-  at 262144 and our tree has no `decode/replica.rs` or `matvec/replica.rs`. Qwen4-only.
+- Depends on the unported 512K/1M windows in `2efa83ca`; our server already accepts `--ctx 524288`
+  and tiers KV automatically for IQ4_XS, but has no `decode/replica.rs` or `matvec/replica.rs`.
+  All 40 expert layers fit on the card at 512K (Swift untiered, IQ4_XS tiered), so there are no
+  host-spilled experts to replicate. Qwen4-only.
 
 ### 512K/1M windows and XTX prefill batching rework (`2efa83ca`, 2026-12-19)
 

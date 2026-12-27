@@ -10,7 +10,8 @@
 //!
 //! The client this is checked against is Qwen Code (0.29.5, OpenAI-compatible provider). What it
 //! needs beyond the plain protocol: `chat_template_kwargs.enable_thinking` / `reasoning.effort`;
-//! `max_tokens` beyond the room left is clamped, not refused (it never asks for fewer than 4,000);
+//! `max_tokens` beyond the room left is clamped in ordinary contexts and rejected in extended
+//! contexts (> 262144);
 //! `tool_choice: "required"` for its non-streaming JSON side queries; a streaming answer starts within
 //! seconds and is kept alive while the request waits in the queue (its request timeout is 120 s and
 //! every timeout is retried); the first content deltas are merged, because its stream reader takes a
@@ -43,6 +44,7 @@ mod images;
 pub use images::VisionApi;
 mod prepare;
 pub use prepare::*;
+mod limits;
 mod prompt_tokens;
 use prompt_tokens::PromptTokens;
 mod anthropic;

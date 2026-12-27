@@ -335,7 +335,7 @@ pub(super) fn chat_params(app: &App, req: &Value, p: &Prepared) -> Result<ChatPa
                 return Err(ApiError::bad(format!("\"{key}\" must be at least 1")));
             }
             if n > 0.0 {
-                max_tokens = room.min(n as usize);
+                max_tokens = super::limits::fit_output(app.ctx, np, room, n)?;
             }
             break;
         }

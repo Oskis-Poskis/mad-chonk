@@ -1703,6 +1703,38 @@ async fn worker_loss_drains_pending_requests() {
     assert_eq!(app.metrics.failures.load(Ordering::Relaxed), 9);
 }
 
+/// Extended contexts reject an output limit that does not fit; ordinary contexts clamp it.
+#[tokio::test]
+async fn extended_context_rejects_output_overflow() {
+    let Some(r) = rig(524288, "One two.") else {
+        return;
+    };
+    let (s, ok) = chat(
+        &r,
+        json!({"messages": user("hi"), "max_tokens": 128, "chat_template_kwargs":{"enable_thinking":false}}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{ok}");
+    let (s, over) = chat(&r, json!({"messages": user("hi"), "max_tokens": 600000})).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{over}");
+    assert_eq!(over["error"]["type"], "exceed_context_size_error");
+    assert!(
+        over["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("requested 600000")
+    );
+    assert_eq!(r.script.lock().unwrap().max_tokens.len(), 1);
+
+    let Some(r) = rig(262144, "One two.") else {
+        return;
+    };
+    let (s, _) = chat(&r, json!({"messages": user("hi"), "max_tokens": 600000})).await;
+    assert_eq!(s, StatusCode::OK);
+    let clamped = r.script.lock().unwrap().max_tokens[0];
+    assert!(clamped > 262000 && clamped < 262144, "clamped {clamped}");
+}
+
 /// Filling one conversation must never spend another one's context allowance.
 #[tokio::test]
 async fn last_context_position_and_independent_child() {
