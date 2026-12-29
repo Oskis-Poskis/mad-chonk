@@ -79,6 +79,15 @@ pub struct Shapes {
     pub mvd_q4_k_3072: bool,
     /// `AMD_ENGINE_MVD_IQ4_XS` (`1` | `2048` | `4096`, default off): rows-walking LDS-LUT wide-load IQ4_XS kernel.
     pub mvd_iq4_xs: (bool, bool),
+    /// `AMD_ENGINE_MVD_IQ4_XS_3072=0` (default on): rows-walking IQ4_XS for K = 3072 (Nano dense).
+    pub mvd_iq4_xs_3072: bool,
+    /// Rows per workgroup of `mvd_iq4_xs_96` (`MVD_IQ4_RPG_3072`, default 16).
+    pub mvd_iq4_rpg_3072: u32,
+    /// `AMD_ENGINE_MVD_IQ_FAST_3072=0` (default on): rows-walking fast-LUT dense kernels for
+    /// K = 3072 IQ3_S/IQ3_XXS/IQ2_S/IQ2_XS/IQ2_XXS (Nano dense weights).
+    pub mvd_iq_fast_3072: bool,
+    /// Rows per workgroup of the K = 3072 fast-LUT dense kernels (`MVD_IQ_RPG_3072`, default 16).
+    pub mvd_iq_rpg_3072: u32,
     /// `AMD_ENGINE_MVD_Q5_K_4096=1` (default off): extend mvd_q5_k to K=4096 (ssm_out).
     pub mvd_q5_k_4096: bool,
     /// `AMD_ENGINE_MVD_Q5_K_3072=0` (default on): rows-walking Q5_K for K=3072 (Nano GDN q/v,
@@ -224,6 +233,10 @@ impl Shapes {
         mvd_q4_k: (false, false),
         mvd_q4_k_3072: true,
         mvd_iq4_xs: (false, false),
+        mvd_iq4_xs_3072: true,
+        mvd_iq4_rpg_3072: 16,
+        mvd_iq_fast_3072: true,
+        mvd_iq_rpg_3072: 16,
         mvd_q5_k_4096: false,
         mvd_q5_k_3072: true,
         mvd_q8_512: false,
@@ -312,6 +325,11 @@ impl Shapes {
                     Ok("4096") => (false, true),
                     _ => (false, false),
                 },
+                mvd_iq4_xs_3072: std::env::var("AMD_ENGINE_MVD_IQ4_XS_3072").as_deref() != Ok("0"),
+                mvd_iq4_rpg_3072: env_u32("MVD_IQ4_RPG_3072").unwrap_or(d.mvd_iq4_rpg_3072),
+                mvd_iq_fast_3072: std::env::var("AMD_ENGINE_MVD_IQ_FAST_3072").as_deref()
+                    != Ok("0"),
+                mvd_iq_rpg_3072: env_u32("MVD_IQ_RPG_3072").unwrap_or(d.mvd_iq_rpg_3072),
                 mvd_q5_k_4096: std::env::var("AMD_ENGINE_MVD_Q5_K_4096").as_deref() == Ok("1"),
                 mvd_q5_k_3072: std::env::var("AMD_ENGINE_MVD_Q5_K_3072").as_deref() != Ok("0"),
                 mvd_q8_512: std::env::var("AMD_ENGINE_MVD_Q8_512").as_deref() == Ok("1"),
@@ -489,6 +507,30 @@ impl Shapes {
                 self.mvr_iq_rpg[2],
                 6,
             )),
+            (GgmlType::IQ3_XXS, 4096) if rows >= 64 && !self.dedup && self.mvr_iq_nano => Some((
+                "mvr_iq3_xxs_4096_fast",
+                kernels::MVR_IQ3_XXS_4096_FAST,
+                self.mvr_iq_rpg[3].min(64),
+                11,
+            )),
+            (GgmlType::IQ3_S, 4096) if rows >= 64 && !self.dedup && self.mvr_iq_nano => Some((
+                "mvr_iq3_s_4096_fast",
+                kernels::MVR_IQ3_S_4096_FAST,
+                self.mvr_iq_rpg[3].min(64),
+                12,
+            )),
+            (GgmlType::IQ3_S, 768) if rows >= 64 && !self.dedup && self.mvr_iq_nano => Some((
+                "mvr_iq3_s_768_fast",
+                kernels::MVR_IQ3_S_768_FAST,
+                self.mvr_iq_rpg[2],
+                13,
+            )),
+            (GgmlType::IQ2_S, 768) if rows >= 64 && !self.dedup && self.mvr_iq_nano => Some((
+                "mvr_iq2_s_768_fast",
+                kernels::MVR_IQ2_S_768_FAST,
+                self.mvr_iq_rpg[2],
+                14,
+            )),
             (GgmlType::IQ2_XXS, 4096) if rows >= 64 && !self.dedup && self.mvr_iq_nano => Some((
                 "mvr_iq2_xxs_4096_fast",
                 kernels::MVR_IQ2_XXS_4096_FAST,
@@ -583,6 +625,8 @@ pub struct DenseRows {
     pub wg: u32,
     /// Wave size of its pipeline.
     pub wave: u32,
+    /// Maximum input columns supported by the kernel.
+    pub max_cols: u32,
 }
 
 /// [`Shapes::dense_rows_kernel`] of the process's shapes ([`Shapes::from_env`]).

@@ -4,8 +4,9 @@ Status: paused with no accepted kernel changes this round. Working tree is clean
 `c22bbaa`; the shipped kernel baseline is `23bf764` (4-row K=768 kernel + RPG/X_DIV
 specialization) plus the IQ1_S compact shared LUT in `5242599`.
 
-> 2026-12-21 update: long-context work landed on top of this baseline and Nano's default
-> `--ctx` is now `131072`. The 2026-12-20 decode-kernel notes below are otherwise historical.
+> 2026-12-21 update: long-context work landed on top of this baseline. Nano's default `--ctx` is
+> now `524288` (with `--host-expert-layers 13`; vision remains opt-in via `--mmproj`). The
+> 2026-12-20 decode-kernel notes below are otherwise historical.
 
 ## Long-context 128K (2026-12-21)
 

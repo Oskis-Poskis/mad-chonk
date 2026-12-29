@@ -12,6 +12,7 @@
 //! does on top: the input of every BF16 matmul rounded to BF16 and GELU through its fp16 table; it exists
 //! to prove the graph against the oracle dumps with a tight tolerance.
 
+pub mod pixtral;
 use crate::ops::{self, Act};
 use gguf::Model;
 use model::View;

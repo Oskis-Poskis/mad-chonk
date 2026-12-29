@@ -1,13 +1,16 @@
 //! From the chat request JSON to the rendered prompt, token ids and sampling parameters (Nano).
 
 use crate::app::{ApiError, App};
+use crate::images;
 use serde_json::{Value, json};
-use server::worker::Sampling;
+use server::worker::{ImageInput, Sampling};
 use template::Effort;
 
 pub struct Prepared {
     pub prompt: String,
     pub ids: Vec<u32>,
+    /// The request's images; their row cells are in `ids`.
+    pub images: Vec<ImageInput>,
     /// The request offers tools (`[TOOL_CALLS]` markers are parsed).
     pub tools: bool,
     /// Token length of the stable system+tools prefix (`0` when not computed): a checkpoint
@@ -155,22 +158,19 @@ fn prepare_with(app: &App, req: &Value, tokenize: bool) -> Result<Prepared, ApiE
         Value::Array(msgs.to_vec())
     };
     let normalized = template::normalize_messages(&history);
-    let prompt = app
-        .tpl
-        .render_with(
-            &normalized,
-            tools.as_ref(),
-            effort,
-            add_gen,
-            schema.as_ref(),
-        )
-        .map_err(|e| ApiError::bad(format!("chat template: {e}")))?;
+    let rendered = images::render(
+        app,
+        &normalized,
+        tools.as_ref(),
+        effort,
+        add_gen,
+        schema.as_ref(),
+        tokenize,
+    )?;
+    let prompt = rendered.prompt;
     // the rendered prompt already starts with the BOS token text (`<s>`): no extra BOS
-    let ids = if tokenize {
-        app.tok.encode_ex(&prompt, true, false)
-    } else {
-        Vec::new()
-    };
+    let ids = rendered.ids;
+    let images = rendered.images;
     let prefix_len = if tokenize {
         stable_prefix_len(
             app,
@@ -187,6 +187,7 @@ fn prepare_with(app: &App, req: &Value, tokenize: bool) -> Result<Prepared, ApiE
     Ok(Prepared {
         prompt,
         ids,
+        images,
         tools: tools_on,
         prefix_len,
     })

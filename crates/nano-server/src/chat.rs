@@ -84,6 +84,23 @@ impl Sink for ChatSink {
                 if !d.is_empty() {
                     let _ = self.tx.send(Msg::Delta(d));
                 }
+                let image = if stats.image_n > 0 {
+                    format!(
+                        ", images {}/{} encoded in {:.2} s",
+                        stats.image_encoded, stats.image_n, stats.image_s
+                    )
+                } else {
+                    String::new()
+                };
+                eprintln!(
+                    "nano request: prompt {} ({} cached, {} new), generated {}, ttft {:.2} s{}",
+                    stats.prompt_n + stats.cache_n,
+                    stats.cache_n,
+                    stats.prompt_n,
+                    stats.predicted_n,
+                    stats.first_s,
+                    image
+                );
                 let _ = self.tx.send(Msg::Done {
                     stats,
                     stopped: self.text.stopped(),
@@ -134,16 +151,17 @@ async fn chat_inner(app: Arc<App>, body: Bytes) -> Result<Response, ApiError> {
     let guard = CancelOnDrop(cancel.clone());
     app.metrics.requests.fetch_add(1, Ordering::Relaxed);
     app.metrics.pending.fetch_add(1, Ordering::Relaxed);
+    let prefix_checkpoint = prep.prefix_len;
     let job = Job {
         req: GenRequest {
             cache_prompt: false,
             prompt: prep.ids,
-            images: Vec::new(),
+            images: prep.images,
             max_tokens: par.max_tokens,
             sampling: par.sampling,
             seed: par.seed,
             pin_prefix: 0,
-            prefix_checkpoint: prep.prefix_len,
+            prefix_checkpoint,
             think_budget: None,
             loop_passes: None,
         },

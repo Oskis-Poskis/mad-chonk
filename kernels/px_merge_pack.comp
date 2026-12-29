@@ -1,0 +1,38 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Pixtral vision tower: 2 x 2 raster patch unfold into the merger's f16 activation tiles.
+//   x is f32 [patch][2048] in raster order (pw patches per row, nx = pw / 2 merged tokens per row).
+//   merged token n (my * nx + mx), K = 8192: column ch * 4 + ky * 2 + kx = x[((2 my + ky) * pw + 2 mx + kx)][ch].
+// Thread = one (merged token, 16-column group), in destination order. Padded tokens are zero.
+#include "common.glsl"
+#include "f16split.glsl"
+layout(local_size_x = 256) in;
+layout(buffer_reference, scalar, buffer_reference_align = 16) writeonly buffer D128 { uvec4 v[]; };
+layout(push_constant, scalar) uniform P {
+    F32Buf x;
+    D128 dst;
+    uint nt;
+    uint nt_pad;
+    uint pw;
+    uint nx;
+} p;
+const uint W = 2048u, KG = 512u;
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    uint g = (idx >> 6) % KG, n = ((idx >> 6) / KG) * 64u + (idx & 63u);
+    if (n >= p.nt_pad) return;
+    float v[16];
+    [[unroll]] for (uint i = 0u; i < 16u; i++) {
+        v[i] = 0.0;
+        if (n < p.nt) {
+            uint my = n / p.nx, mx = n % p.nx;
+            uint s = i & 3u, ky = s >> 1, kx = s & 1u;
+            uint ch = 4u * g + (i >> 2);
+            uint pidx = (2u * my + ky) * p.pw + 2u * mx + kx;
+            v[i] = p.x.v[pidx * W + ch];
+        }
+    }
+    uint e = ((n >> 6) * KG + g) * 64u + (n & 63u);
+    p.dst.v[2u * e] = uvec4(h2(vec2(v[0], v[1])), h2(vec2(v[2], v[3])), h2(vec2(v[4], v[5])), h2(vec2(v[6], v[7])));
+    p.dst.v[2u * e + 1u] = uvec4(h2(vec2(v[8], v[9])), h2(vec2(v[10], v[11])), h2(vec2(v[12], v[13])), h2(vec2(v[14], v[15])));
+}

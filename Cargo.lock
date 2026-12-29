@@ -758,12 +758,14 @@ dependencies = [
  "engine",
  "futures-util",
  "gpu",
+ "image",
  "model",
  "serde_json",
  "server",
  "template",
  "tokenizer",
  "tokio",
+ "vision",
 ]
 
 [[package]]

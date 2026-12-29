@@ -2,15 +2,17 @@
 //! at a time on one `NanoDecoder` (reset, chunked prefill, decode steps), unloads after `idle` or
 //! when the job channel closes.
 
+use crate::media::{self, Tower, VisionOptions};
 use crate::prefix::PrefixCaches;
-use engine::nano::{NanoDecoder, NanoKv, load_weights_kv};
+use crate::support::{failure, recv_wait, save_prompt_boundary, with_hist};
+use engine::nano::{E, NanoDecoder, NanoKv, load_weights_kv};
 use engine::sample::{MAX_HIST, Mt19937, SampleParams};
 use gpu::Gpu;
 use model::nano::NanoWeights;
 use server::worker::{Failure, GenRequest, GenStats, Job, Sink};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 use tokenizer::Tokenizer;
 
@@ -30,23 +32,10 @@ pub struct Options {
     pub preload: bool,
     /// Unload after this long without a request.
     pub idle: Option<Duration>,
-}
-
-fn failure(e: gpu::Error) -> Failure {
-    match e {
-        gpu::Error::OutOfBudget { .. } => Failure::Unavailable(format!("cannot load: {e}")),
-        e => Failure::Internal(e.to_string()),
-    }
-}
-
-fn recv_wait(rx: &Receiver<Job>, idle: Option<Duration>) -> Option<Job> {
-    match idle {
-        Some(d) => match rx.recv_timeout(d) {
-            Ok(j) => Some(j),
-            Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => None,
-        },
-        None => rx.recv().ok(),
-    }
+    /// Opt-in Pixtral vision tower (`--mmproj`).
+    pub mmproj: Option<VisionOptions>,
+    /// Extra device bytes appended to the prefill arena for the decode hot-expert pool.
+    pub hot_extra: u64,
 }
 
 /// Serves `rx` until the senders are gone. `eog` = the end-of-generation tokens; `loaded` mirrors
@@ -127,7 +116,24 @@ fn serve(
         gpu::gib(report.host_bytes),
         report.upload_s
     );
-    let mut dec = NanoDecoder::new_kv(&g, &dw, &w.cfg, opt.ctx, false, opt.kv).map_err(failure)?;
+    let hot_extra = if report.host_bytes > 0 {
+        opt.hot_extra
+    } else {
+        0
+    };
+    let mut dec = NanoDecoder::new_kv_extra(&g, &dw, &w.cfg, opt.ctx, false, opt.kv, hot_extra)
+        .map_err(failure)?;
+    let mut tower = match &opt.mmproj {
+        Some(v) => match Tower::load(&g, v) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                dec.destroy();
+                dw.free(&g);
+                return Err(e);
+            }
+        },
+        None => None,
+    };
     loaded.store(true, Ordering::Relaxed);
     let mut load_s = t_load.elapsed().as_secs_f64();
     let mut result = Ok(());
@@ -154,9 +160,11 @@ fn serve(
         }
         sink.started(req.prompt.len());
         let r = generate(
+            &g,
             w,
             tok,
             &mut dec,
+            tower.as_mut(),
             eog,
             &req,
             &cancel,
@@ -178,42 +186,21 @@ fn serve(
         }
     }
     loaded.store(false, Ordering::Relaxed);
+    if let Some(t) = tower.take() {
+        t.destroy(&g);
+    }
     dec.destroy();
     dw.free(&g);
     result
 }
 
-fn save_prompt_boundary(
-    dec: &NanoDecoder<'_>,
-    prefix: &mut PrefixCaches,
-    ctx: &[u32],
-    pos: u32,
-) -> Result<(), Failure> {
-    let snap = dec.snapshot(pos).map_err(failure)?;
-    prefix.insert(ctx[..pos as usize].to_vec(), snap);
-    Ok(())
-}
-
-fn with_hist(mut p: SampleParams, rnd: f64, seq: &[u32]) -> SampleParams {
-    p.rnd = rnd;
-    let want = if p.penalties_on() {
-        p.n_hist as usize
-    } else {
-        0
-    };
-    let n = want.min(seq.len());
-    for (h, &t) in p.hist.iter_mut().zip(&seq[seq.len() - n..]) {
-        *h = t;
-    }
-    p.n_hist = n as u32;
-    p
-}
-
 #[allow(clippy::too_many_arguments)]
 fn generate(
+    g: &Gpu,
     w: &NanoWeights,
     _tok: &Tokenizer,
     dec: &mut NanoDecoder<'_>,
+    tower: Option<&mut Tower>,
     eog: &[u32],
     req: &GenRequest,
     cancel: &AtomicBool,
@@ -222,6 +209,23 @@ fn generate(
     load_s: f64,
 ) -> Result<GenStats, Failure> {
     let t_req = Instant::now();
+    let has_images = !req.images.is_empty();
+    let (image_rows, image_encoded, image_s) = if has_images {
+        let Some(t) = tower else {
+            return Err(Failure::Unavailable(
+                "the engine runs without a vision tower".into(),
+            ));
+        };
+        let work = dec.prefill_scratch().map_err(failure)?;
+        let (rows, encoded, s) = t.encode(g, &req.images, work)?;
+        if encoded > 0 {
+            dec.invalidate_hot();
+        }
+        media::validate(&req.prompt, &req.images, &rows)?;
+        (rows, encoded, s)
+    } else {
+        (Vec::new(), 0, 0.0)
+    };
     let seed = req.seed.unwrap_or_else(|| {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -251,7 +255,7 @@ fn generate(
     let pre = t_n - 1;
     let mut cache_n = 0usize;
     let mut restored = false;
-    if let Some(i) = prefix.best(prompt, pre) {
+    if let Some(i) = prefix.best(prompt, pre, &req.images) {
         let (tokens, snap) = prefix.entry(i);
         cache_n = tokens.len();
         dec.restore(snap).map_err(failure)?;
@@ -279,19 +283,17 @@ fn generate(
         } else {
             (pre - done).min(chunk)
         };
-        let embs: Vec<f32> = prompt[done..done + n]
-            .iter()
-            .flat_map(|&t| emb_of(t))
-            .collect();
+        let mut embs = Vec::with_capacity(n * E as usize);
+        media::embed(w, prompt, &req.images, &image_rows, done, n, &mut embs);
         dec.prefill(&embs, pos).map_err(failure)?;
         done += n;
         pos += n as u32;
         LIVE_PREFILL_POS.store(done as u64, Ordering::Relaxed);
-        if cp > 0 && cp < pre && done == cp && !prefix.has(&prompt[..cp]) {
+        if cp > 0 && cp < pre && done == cp && !prefix.has(&prompt[..cp], &req.images) {
             // Checkpoint the stable system+tools prefix: after compaction (or in another
             // session with the same prefix) only the summary and kept tail are prefilled.
             let snap = dec.snapshot(done as u32).map_err(failure)?;
-            prefix.insert(prompt[..cp].to_vec(), snap);
+            prefix.insert(prompt[..cp].to_vec(), &req.images, snap);
         }
     }
     LIVE_PREFILL_POS.store(t_n as u64, Ordering::Relaxed);
@@ -306,7 +308,13 @@ fn generate(
             break;
         }
         let t_step = Instant::now();
-        let emb = emb_of(tok_cur);
+        let emb = if generated == 0 {
+            let mut v = Vec::with_capacity(E as usize);
+            media::embed(w, prompt, &req.images, &image_rows, t_n - 1, 1, &mut v);
+            v
+        } else {
+            emb_of(tok_cur)
+        };
         let sp = with_hist(pbase, rng.uniform(), &ctx);
         let (out, _) = dec.step(tok_cur, pos, &emb, &sp).map_err(failure)?;
         let dt = t_step.elapsed().as_secs_f64();
@@ -325,7 +333,7 @@ fn generate(
         let hit_eog = eog.contains(&next_tok);
         if !hit_eog && !sink.tokens(&[next_tok]) {
             if generated == 1 && !cancel.load(Ordering::Relaxed) {
-                save_prompt_boundary(dec, prefix, &ctx, pos)?;
+                save_prompt_boundary(dec, prefix, &ctx, pos, &req.images)?;
             }
             break;
         }
@@ -334,7 +342,7 @@ fn generate(
             // answer (without replayed reasoning), so the conversation up to this prompt is the
             // reusable prefix. The end-of-generation state is not kept: it grows with the output
             // and is almost never an exact prefix of the next rendered prompt.
-            save_prompt_boundary(dec, prefix, &ctx, pos)?;
+            save_prompt_boundary(dec, prefix, &ctx, pos, &req.images)?;
         }
         if hit_eog {
             eog_hit = true;
@@ -353,6 +361,9 @@ fn generate(
         load_s,
         first_s,
         total_s,
+        image_n: req.images.len(),
+        image_encoded,
+        image_s,
         ..Default::default()
     })
 }

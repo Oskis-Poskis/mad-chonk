@@ -2,6 +2,7 @@
 //! `/tokenize`, `/detokenize`, `/apply-template`, `/slots`, `/metrics`).
 
 use crate::chat;
+use crate::images::VisionApi;
 use crate::prepare::render_prompt;
 use crate::worker::{LIVE_PREFILL_POS, LIVE_PREFILL_START};
 use axum::Router;
@@ -58,6 +59,8 @@ pub struct App {
     pub ctx: u32,
     pub eog: Vec<u32>,
     pub model_id: String,
+    /// Image input: set when the server runs with `--mmproj`.
+    pub vision: Option<VisionApi>,
     /// Sampling defaults (thinking is always on for Nano; `--temp` etc. override these).
     pub defaults: Sampling,
     pub jobs: Sender<Job>,
@@ -90,6 +93,7 @@ impl App {
             ctx,
             eog,
             model_id: MODEL_ID.into(),
+            vision: None,
             defaults: NANO_DEFAULTS,
             jobs,
             loaded,

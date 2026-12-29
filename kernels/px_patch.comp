@@ -1,0 +1,40 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Pixtral vision tower: raster patch embedding activations for GEMM.
+//   pixels f32 [y][x][rgb] -> f16 tiles as pack16, K = 588 padded to 592 = 37 * 16.
+//   K order [channel][ky][kx] (kx fastest), patch order raster (py * pw + px).
+// Thread = one (patch, k-group of 16), in destination order. Padded patches are zero.
+#include "common.glsl"
+#include "f16split.glsl"
+layout(local_size_x = 256) in;
+layout(buffer_reference, scalar, buffer_reference_align = 16) writeonly buffer D128 { uvec4 v[]; };
+layout(push_constant, scalar) uniform P {
+    F32Buf px;
+    D128 dst;
+    uint n;
+    uint n_pad;
+    uint pw;
+    uint w;
+} p;
+const uint KG = 37u, PATCH = 14u, AREA = 196u, K = 588u;
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    uint g = (idx >> 6) % KG, n = ((idx >> 6) / KG) * 64u + (idx & 63u);
+    if (n >= p.n_pad) return;
+    float v[16];
+    [[unroll]] for (uint i = 0u; i < 16u; i++) v[i] = 0.0;
+    if (n < p.n) {
+        uint py = n / p.pw, pxx = n % p.pw;
+        [[unroll]] for (uint i = 0u; i < 16u; i++) {
+            uint kk = 16u * g + i;
+            if (kk < K) {
+                uint ch = kk / AREA, rem = kk % AREA, ky = rem / PATCH, kx = rem % PATCH;
+                uint o = ((py * PATCH + ky) * p.w + pxx * PATCH + kx) * 3u + ch;
+                v[i] = p.px.v[o];
+            }
+        }
+    }
+    uint e = ((n >> 6) * KG + g) * 64u + (n & 63u);
+    p.dst.v[2u * e] = uvec4(h2(vec2(v[0], v[1])), h2(vec2(v[2], v[3])), h2(vec2(v[4], v[5])), h2(vec2(v[6], v[7])));
+    p.dst.v[2u * e + 1u] = uvec4(h2(vec2(v[8], v[9])), h2(vec2(v[10], v[11])), h2(vec2(v[12], v[13])), h2(vec2(v[14], v[15])));
+}

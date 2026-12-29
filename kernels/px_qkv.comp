@@ -1,0 +1,49 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Pixtral vision tower: separate q, k, v GEMM outputs -> interleaved-frequency 2-D RoPE and the
+// f16 attention-operand layout [which][head][patch tile of 16][g < 8][patch][16].
+//   Q, K dims 0..63 rotate by y with theta = y * 10000^(-2/64)^j;
+//   dims 64..127 rotate by x with theta = x * 10000^(-2/128) * 10000^(-2/64)^j;
+//   adjacent pairs (2j, 2j+1) in each half. V is unchanged. No bias.
+// Workgroup = one patch, 256 threads loop over 3 * 16 * 8 = 384 (which, head, g) tasks.
+#include "common.glsl"
+#include "f16split.glsl"
+layout(local_size_x = 256) in;
+layout(buffer_reference, scalar, buffer_reference_align = 16) writeonly buffer D128 { uvec4 v[]; };
+layout(push_constant, scalar) uniform P {
+    F32Buf c;
+    F32Buf rope;
+    D128 dst;
+    uint n;
+    uint n_pad;
+} p;
+const uint W = 2048u, HEADS = 16u, HD = 128u, HALF = 64u, G = 8u;
+void main() {
+    uint n = gl_WorkGroupID.x, L = gl_LocalInvocationIndex;
+    for (uint task = L; task < 3u * HEADS * G; task += 256u) {
+        uint which = task / (HEADS * G), rem = task % (HEADS * G), head = rem / G, g = rem % G;
+        float v[16];
+        [[unroll]] for (uint i = 0u; i < 16u; i++) {
+            uint d = 16u * g + i;
+            v[i] = 0.0;
+            if (n < p.n) {
+                uint o = n * 3u * W + which * W + head * HD + d;
+                float self = p.c.v[o];
+                if (which == 2u) {
+                    v[i] = self;
+                } else {
+                    uint pair = d ^ 1u;
+                    uint hf = (d < HALF) ? 0u : 1u;
+                    uint local = d - hf * HALF;
+                    uint ci = n * (HD / 2u) + hf * (HALF / 2u) + (local >> 1);
+                    float cs = p.rope.v[2u * ci], sn = p.rope.v[2u * ci + 1u];
+                    float other = p.c.v[n * 3u * W + which * W + head * HD + pair];
+                    v[i] = (d & 1u) == 0u ? self * cs - other * sn : other * sn + self * cs;
+                }
+            }
+        }
+        uint e = (which * HEADS + head) * p.n_pad * G + ((n >> 4) * G + g) * 16u + (n & 15u);
+        p.dst.v[2u * e] = uvec4(h2(vec2(v[0], v[1])), h2(vec2(v[2], v[3])), h2(vec2(v[4], v[5])), h2(vec2(v[6], v[7])));
+        p.dst.v[2u * e + 1u] = uvec4(h2(vec2(v[8], v[9])), h2(vec2(v[10], v[11])), h2(vec2(v[12], v[13])), h2(vec2(v[14], v[15])));
+    }
+}

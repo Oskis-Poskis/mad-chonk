@@ -1,0 +1,81 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Rows-walking IQ4_XS mat-vec for K = 3072 (96 lanes per row: three waves of 32, two row streams per
+// 192-thread workgroup). Each lane owns one 32-weight sub-block of a row and keeps its 32 activations
+// in registers while walking down the rows; KV[16] stays in LDS. Uses wide 8-byte header and 16-byte
+// quant loads per sub-block, reducing the skeleton's per-weight table loads.
+#include "common.glsl"
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#include "wbuf.glsl"
+#define ITER_MAX 32u
+layout(constant_id = 0) const uint NCOL = 1u;
+layout(local_size_x = 192) in;
+layout(buffer_reference, scalar, buffer_reference_align = 8) readonly buffer U32V2A8 { uvec2 v[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 8) readonly buffer U32V4A8 { uvec4 v[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer XV4 { vec4 v[]; };
+layout(push_constant, scalar) uniform P {
+    uint64_t w;
+    uint64_t x;
+    uint64_t y;
+    uint row_bytes;
+    uint units;
+    uint rows;
+    uint x_div;
+    uint64_t ids;
+    uint64_t w_stride;
+    uint x_stride;
+    uint y_stride;
+    uint x_col;
+    uint y_col;
+    uint64_t lut;
+    uint64_t addr_tab;
+} p;
+const float KV[16] = float[16](-127., -104., -83., -65., -49., -35., -22., -10., 1., 13., 25., 38., 53., 69., 89., 113.);
+shared float lut1[16];
+shared float pw[ITER_MAX * 6u];
+void main() {
+    if (NCOL != 1u) return;
+    uint t = gl_LocalInvocationIndex;
+    if (t < 16u) lut1[t] = KV[t];
+    uint sbk = t % 96u, stream = t / 96u, wave = t >> 5u;
+    vec4 xr[8];
+    [[unroll]] for (uint g = 0u; g < 8u; g++) xr[g] = XV4(p.x).v[8u * sbk + g];
+    barrier();
+    uint rpg = (p.rows + gl_NumWorkGroups.x - 1u) / gl_NumWorkGroups.x;
+    uint r0 = gl_WorkGroupID.x * rpg, rend = min(p.rows, r0 + rpg);
+    uint iters = (rpg + 1u) / 2u;
+    uint sb = sbk >> 3u, ib = sbk & 7u;
+    uint64_t wa = p.w + uint64_t(136u * sb);
+    uint qoff = 8u + 16u * ib;
+    uint sl_sh = 8u * (ib >> 1) + 4u * (ib & 1u);
+    uint sh_sh = 16u + 2u * ib;
+    for (uint i = 0u; i < iters; i++) {
+        uint row = r0 + stream + 2u * i;
+        float a = 0.0;
+        if (row < rend) {
+            uint64_t ra = wa + uint64_t(row) * uint64_t(p.row_bytes);
+            uvec2 hdr = U32V2A8(ra).v[0];
+            uvec4 qv = U32V4A8(ra + uint64_t(qoff)).v[0];
+            uint ls = ((hdr.y >> sl_sh) & 15u) | (((hdr.x >> sh_sh) & 3u) << 4);
+            float dl = unpackHalf2x16(hdr.x).x * float(int(ls) - 32);
+            uint qw[4] = uint[4](qv.x, qv.y, qv.z, qv.w);
+            precise float s = 0.0;
+            [[unroll]] for (uint g = 0u; g < 4u; g++) {
+                uint q = qw[g];
+                vec4 lo = vec4(lut1[q & 15u], lut1[(q >> 8) & 15u], lut1[(q >> 16) & 15u], lut1[(q >> 24) & 15u]);
+                vec4 hi = vec4(lut1[(q >> 4) & 15u], lut1[(q >> 12) & 15u], lut1[(q >> 20) & 15u], lut1[q >> 28]);
+                s += dot(lo, xr[g]) + dot(hi, xr[4u + g]);
+            }
+            a = dl * s;
+        }
+        for (uint o = 16u; o > 0u; o >>= 1u) a += subgroupShuffleXor(a, o);
+        if ((t & 31u) == 0u) pw[i * 6u + wave] = a;
+    }
+    barrier();
+    uint row = r0 + t;
+    if (t < rpg && row < rend) {
+        uint off = (t >> 1u) * 6u + 3u * (t & 1u);
+        F32Buf(p.y).v[row] = pw[off] + pw[off + 1u] + pw[off + 2u];
+    }
+}

@@ -161,6 +161,9 @@ pub fn preprocess(
     min_tokens: u32,
     max_tokens: u32,
 ) -> Pixels {
+    if cfg.is_pixtral() {
+        return crate::pixtral::preprocess(cfg, rgb, w, h, min_tokens, max_tokens);
+    }
     let (wo, ho) = target_size(w, h, cfg.align() as u32, min_tokens, max_tokens);
     preprocess_to(cfg, rgb, w, h, wo, ho)
 }
@@ -169,13 +172,18 @@ pub fn preprocess(
 pub fn preprocess_to(cfg: &Config, rgb: &[u8], w: u32, h: u32, wo: u32, ho: u32) -> Pixels {
     let align = cfg.align() as u32;
     assert_eq!((wo % align, ho % align), (0, 0), "target size");
-    let r = resize(rgb, w as usize, h as usize, wo as usize, ho as usize);
-    let mut data = vec![0f32; r.len()];
-    for (o, p) in data.chunks_exact_mut(3).zip(r.chunks_exact(3)) {
-        for c in 0..3 {
-            o[c] = (p[c] as f32 / 255.0 - cfg.mean[c]) / cfg.std[c];
+    let data = if cfg.is_pixtral() {
+        crate::pixtral::resize_normalize(cfg, rgb, w as usize, h as usize, wo as usize, ho as usize)
+    } else {
+        let r = resize(rgb, w as usize, h as usize, wo as usize, ho as usize);
+        let mut data = vec![0f32; r.len()];
+        for (o, p) in data.chunks_exact_mut(3).zip(r.chunks_exact(3)) {
+            for c in 0..3 {
+                o[c] = (p[c] as f32 / 255.0 - cfg.mean[c]) / cfg.std[c];
+            }
         }
-    }
+        data
+    };
     Pixels {
         grid: Grid {
             nx: wo / align,

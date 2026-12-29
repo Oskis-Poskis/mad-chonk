@@ -45,9 +45,16 @@ server exposes the OpenAI-style endpoints plus `/tokenize`, `/detokenize`, `/app
 - `continue_final_message` continues an assistant message (boolean, `"content"`, or
   `"reasoning_content"`).
 
-Image input is enabled with `--mmproj FILE`. Requests may send `image_url` parts with base64 data
-URIs; the vision tower reserves `--vision-reserve` MiB (default 256) and otherwise streams
-projector weights from host memory.
+Image input is enabled with `--mmproj FILE` on both servers; it is off by default, and requests
+with `image_url` parts are rejected while it is off. Requests send images as base64 data URIs
+(HTTP URLs are not fetched). `mad-chonk-qwen4` accepts `--image-min-tokens`, `--image-max-tokens`,
+and `--vision-reserve MIB` (default 256): the tower puts weight tiles on the card as far as the
+free heap beyond that reserve goes and streams the rest from host memory. `mad-chonk-nano` uses
+its Pixtral projector, which streams its weight tiles from host memory and reuses the decoder
+prefill arena for device scratch (falling back to a temporary allocation if the arena is too
+small); images contribute `[IMG]` and `[IMG_BREAK]` rows with `[IMG_END]` after each image.
+Prompt prefix snapshots include image content identity and image embeddings are cached by
+content, so follow-up turns reuse image state instead of re-prefilling or re-encoding.
 
 ### Model lifecycle and health
 
@@ -70,17 +77,18 @@ Options for both engines:
 | `--model FILE` | First model shard (for split models the second is read beside it). `mad-chonk-qwen4` defaults to `AMD_ENGINE_MODEL` or its model lookup paths; `mad-chonk-nano` defaults to `NANO_MODEL`. |
 | `--host ADDR`, `--port N` | Listen address and port (default `127.0.0.1:8090`). |
 | `--device INDEX\|NAME` | Select the Vulkan device. `mad-chonk-qwen4` also has `--list-devices`. |
-| `--ctx N` | Context size in tokens. `mad-chonk-qwen4` accepts multiples of 4096 from 16384 to 524288 (default 262144); `mad-chonk-nano` accepts multiples of 4096 up to 1048576 (default 131072). |
+| `--ctx N` | Context size in tokens. `mad-chonk-qwen4` accepts multiples of 4096 from 16384 to 524288 (default 262144); `mad-chonk-nano` accepts multiples of 4096 up to 1048576 (default 524288). |
 | `--preload` | Load the model at startup instead of the first chat request. |
 | `--idle-unload SECONDS` | Free the card after this long without a request. |
 | `--alias NAME` | Model name reported in responses (default `amd-engine` on mad-chonk-qwen4, `nano` on mad-chonk-nano). |
 | `--temp N`, `--top-p N`, `--top-k N`, `--presence-penalty N` | Defaults for requests that omit the field. |
 
 `mad-chonk-nano` also supports `--mtp FILE` (accepted; MTP drafting is not wired into the
-server yet), `--host-expert-layers N` (0 to 28, default 10), `--kv q8\|f16` (attention K/V cache
-format, default `q8`; the f16 indexer key cache is unaffected), `--min-p N`, and
-`--chat-template-file FILE`. Its sampling defaults follow the Mistral 5 Nano model card:
-`temperature` 1.0, `top_p` 1.0, `top_k` off, `min_p` 0.005, and no penalties. Lower `top_p`
+server yet), `--mmproj FILE` (opt-in Pixtral image input), `--host-expert-layers N` (0 to 28,
+default 13), `--kv q8\|f16` (attention K/V cache format, default `q8`; the f16 indexer key cache
+is unaffected), `--min-p N`, and `--chat-template-file FILE`. Its sampling defaults follow the
+Mistral 5 Nano model card: `temperature` 1.0, `top_p` 1.0, `top_k` off, `min_p` 0.005, and no
+penalties. Lower `top_p`
 (such as 0.95) increases the chance of endless generations.
 
 `mad-chonk-qwen4` also supports:

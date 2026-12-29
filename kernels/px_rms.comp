@@ -1,0 +1,67 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Pixtral vision tower: optional residual add, gamma-only RMSNorm over W = 2048, and f16 pack.
+//   c != 0: x += c (written back unless NORM_OUT)
+//   y = x / sqrt(mean(x^2) + eps) * gamma   (RMSNorm: mean of squares, no mean subtraction)
+//   NORM_OUT (flags & 1): x = y (for pre_ln and the merger norm), no pack writes
+//   else: dst = y as f16 tiles K = 2048; padded patches are zero tiles.
+// Workgroup = one patch, thread = one 16-column group (128 groups). Padded tokens are zeroed.
+#include "common.glsl"
+#include "f16split.glsl"
+layout(local_size_x = 128) in;
+layout(buffer_reference, scalar, buffer_reference_align = 16) writeonly buffer D128 { uvec4 v[]; };
+layout(push_constant, scalar) uniform P {
+    F32Buf x;
+    F32Buf c;
+    F32Buf gamma;
+    D128 dst;
+    uint n;
+    uint n_pad;
+    uint c_stride;
+    uint flags;
+    float eps;
+} p;
+const uint W = 2048u, KG = 128u;
+shared float red[4];
+float group_sum(float v) {
+    v = subgroupAdd(v);
+    if (subgroupElect()) red[gl_SubgroupID] = v;
+    barrier();
+    float s = red[0] + red[1] + red[2] + red[3];
+    barrier();
+    return s;
+}
+void main() {
+    uint n = gl_WorkGroupID.x, g = gl_LocalInvocationIndex;
+    if (n >= p.n_pad) return;
+    bool norm_out = (p.flags & 1u) != 0u;
+    if (n >= p.n) {
+        if (norm_out) return;
+        uint e = ((n >> 6) * KG + g) * 64u + (n & 63u);
+        p.dst.v[2u * e] = uvec4(0u);
+        p.dst.v[2u * e + 1u] = uvec4(0u);
+        return;
+    }
+    bool add = uint64_t(p.c) != 0ul;
+    float v[16];
+    float s = 0.0;
+    [[unroll]] for (uint i = 0u; i < 16u; i++) {
+        uint o = n * W + 16u * g + i;
+        v[i] = p.x.v[o];
+        if (add) {
+            v[i] += p.c.v[n * p.c_stride + 16u * g + i];
+            if (!norm_out) p.x.v[o] = v[i];
+        }
+        s += v[i] * v[i];
+    }
+    float inv = inversesqrt(group_sum(s) / float(W) + p.eps);
+    [[unroll]] for (uint i = 0u; i < 16u; i++)
+        v[i] = v[i] * inv * p.gamma.v[16u * g + i];
+    if (norm_out) {
+        [[unroll]] for (uint i = 0u; i < 16u; i++) p.x.v[n * W + 16u * g + i] = v[i];
+        return;
+    }
+    uint e = ((n >> 6) * KG + g) * 64u + (n & 63u);
+    p.dst.v[2u * e] = uvec4(h2(vec2(v[0], v[1])), h2(vec2(v[2], v[3])), h2(vec2(v[4], v[5])), h2(vec2(v[6], v[7])));
+    p.dst.v[2u * e + 1u] = uvec4(h2(vec2(v[8], v[9])), h2(vec2(v[10], v[11])), h2(vec2(v[12], v[13])), h2(vec2(v[14], v[15])));
+}

@@ -321,9 +321,9 @@ impl MatVec {
             },
             ..self.shapes
         };
-        if let Some(d) = sh.dense_rows_kernel(ty, k, rows).filter(|_| {
-            self.dense_rows && bt.cols <= 12 && bt.slots == 1 && bt.ids == 0 && bt.expert_cols == 1
-        }) {
+        let ok = self.dense_rows && bt.slots == 1 && bt.ids == 0 && bt.expert_cols == 1;
+        let d = sh.dense_rows_kernel(ty, k, rows);
+        if let Some(d) = d.filter(|d| ok && bt.cols <= d.max_cols) {
             // For NCOL==1 (draft/step), cap K=2048 dense RPG at 16 so draft stays fully occupancy-hidden
             // without losing the 84-CU exact multi-column RPG on verify windows (cols > 1).
             let rpg = if bt.cols == 1 && k == 2048 {

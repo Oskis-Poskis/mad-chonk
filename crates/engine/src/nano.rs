@@ -375,10 +375,11 @@ struct AttnCacheBuf {
 }
 
 const HOT_COPY_GROUPS_X: u32 = 32;
-const HOT_STEP_JOBS: u32 = 16;
+const HOT_STEP_JOBS: u32 = 64;
 const HOT_K: usize = 2;
-const HOT_MARGIN: u32 = 1;
-const HOT_STEP_BYTES: u64 = 16 << 20;
+const HOT_MARGIN: f32 = 1.0;
+const HOT_DECAY: f32 = 0.98;
+const HOT_STEP_BYTES: u64 = 64 << 20;
 
 struct HotTensor {
     src: u64,
@@ -390,7 +391,7 @@ struct HotTensor {
 struct HotLayer {
     layer: usize,
     tensors: Vec<HotTensor>,
-    counts: Vec<u32>,
+    counts: Vec<f32>,
     slot_of: Vec<i32>,
     slots: Vec<Option<u32>>,
     expert_bytes: u64,
@@ -432,7 +433,7 @@ impl HotCache {
 
     fn invalidate(&mut self) {
         for hl in &mut self.layers {
-            hl.counts.fill(0);
+            hl.counts.fill(0.0);
             hl.slot_of.fill(-1);
             hl.slots.fill(None);
         }
@@ -456,11 +457,14 @@ impl HotCache {
             .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
             .collect();
         for hl in &mut self.layers {
+            for c in &mut hl.counts {
+                *c *= HOT_DECAY;
+            }
             let o = hl.layer * NU as usize;
             for n in 0..NU as usize {
                 let e = ids[o + n] as usize;
                 if e < NE as usize {
-                    hl.counts[e] += 1;
+                    hl.counts[e] += 1.0;
                 }
             }
         }
@@ -472,9 +476,9 @@ impl HotCache {
             let idx = (start + step) % n_layers;
             let hl = &mut self.layers[idx];
             let mut cand: Vec<usize> = (0..NE as usize)
-                .filter(|&e| hl.slot_of[e] < 0 && hl.counts[e] > 0)
+                .filter(|&e| hl.slot_of[e] < 0 && hl.counts[e] > 0.0)
                 .collect();
-            cand.sort_by(|&a, &b| hl.counts[b].cmp(&hl.counts[a]).then(a.cmp(&b)));
+            cand.sort_by(|&a, &b| hl.counts[b].total_cmp(&hl.counts[a]).then(a.cmp(&b)));
             cand.truncate(HOT_K);
             let mut applied = 0usize;
             for e in cand {
@@ -490,7 +494,7 @@ impl HotCache {
                         .filter_map(|v| *v)
                         .min_by(|&a, &b| {
                             hl.counts[a as usize]
-                                .cmp(&hl.counts[b as usize])
+                                .total_cmp(&hl.counts[b as usize])
                                 .then(a.cmp(&b))
                         })
                         .unwrap();
@@ -564,6 +568,8 @@ pub struct NanoDecoder<'g> {
     cmd: Option<gpu::Commands<'g>>,
     timed: bool,
     pre: Option<Box<prefill::NanoPrefill<'g>>>,
+    /// Extra arena bytes reserved for the decode hot-expert pool.
+    hot_extra: u64,
     /// Grid x of the decode `attn_score` kernel for the recorded command (re-recorded as pos grows).
     step_score_groups: u32,
     /// Number of 64-token sparse-attention chunks for the recorded command (≤ [`N_ATTN_CHUNKS`]);
@@ -723,6 +729,20 @@ impl<'g> NanoDecoder<'g> {
         ctx: u32,
         timed: bool,
         kv: NanoKv,
+    ) -> Result<NanoDecoder<'g>> {
+        Self::new_kv_extra(gpu, w, cfg, ctx, timed, kv, 0)
+    }
+
+    /// [`NanoDecoder::new_kv`] with `hot_extra` bytes appended to the prefill arena for the decode
+    /// hot-expert pool (only used when routed experts live in host memory).
+    pub fn new_kv_extra(
+        gpu: &'g Gpu,
+        w: &DeviceWeights,
+        cfg: &model::nano::NanoConfig,
+        ctx: u32,
+        timed: bool,
+        kv: NanoKv,
+        hot_extra: u64,
     ) -> Result<NanoDecoder<'g>> {
         let weights = NanoWeightsW::from_weights(w, cfg);
         let k = NanoKernels::new(gpu)?;
@@ -900,9 +920,12 @@ impl<'g> NanoDecoder<'g> {
                     w.get(&name).is_some_and(|t| t.heap == Heap::Host)
                 })
         });
+        let hot_extra = if has_host { hot_extra } else { 0 };
         let pre = if has_host {
-            let chunk = prefill::fit_chunk(gpu, ctx)?;
-            Some(Box::new(prefill::NanoPrefill::new(gpu, ctx, chunk)?))
+            let chunk = prefill::fit_chunk_extra(gpu, ctx, hot_extra)?;
+            Some(Box::new(prefill::NanoPrefill::new_extra(
+                gpu, ctx, chunk, hot_extra,
+            )?))
         } else {
             None
         };
@@ -934,6 +957,7 @@ impl<'g> NanoDecoder<'g> {
             cmd: None,
             timed,
             pre,
+            hot_extra,
             step_score_groups: ctx.div_ceil(256).max(1) * 8,
             step_sparse_chunks: N_ATTN_CHUNKS,
             step_topk_long: false,
@@ -1042,7 +1066,7 @@ impl<'g> NanoDecoder<'g> {
             layers.push(HotLayer {
                 layer: ls.layer,
                 tensors,
-                counts: vec![0u32; NE as usize],
+                counts: vec![0.0f32; NE as usize],
                 slot_of: vec![-1i32; NE as usize],
                 slots: vec![None; cap],
                 expert_bytes,
@@ -1877,11 +1901,25 @@ impl<'g> NanoDecoder<'g> {
         self.ensure_prefill()
     }
 
+    /// The prefill arena buffer, also used as the decode hot-expert pool (and as vision scratch).
+    pub fn prefill_scratch(&mut self) -> Result<&Buffer> {
+        self.ensure_prefill()?;
+        Ok(self.pre.as_ref().unwrap().arena_buf())
+    }
+
+    /// Drop cached host experts after another GPU workload overwrote their arena slots.
+    pub fn invalidate_hot(&mut self) {
+        self.hot_invalidate();
+    }
+
     fn ensure_prefill(&mut self) -> Result<u32> {
         if self.pre.is_none() {
-            let chunk = prefill::fit_chunk(self.gpu, self.ctx)?;
-            self.pre = Some(Box::new(prefill::NanoPrefill::new(
-                self.gpu, self.ctx, chunk,
+            let chunk = prefill::fit_chunk_extra(self.gpu, self.ctx, self.hot_extra)?;
+            self.pre = Some(Box::new(prefill::NanoPrefill::new_extra(
+                self.gpu,
+                self.ctx,
+                chunk,
+                self.hot_extra,
             )?));
         }
         Ok(self.pre.as_ref().unwrap().chunk)

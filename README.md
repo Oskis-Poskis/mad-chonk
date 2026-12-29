@@ -75,14 +75,14 @@ Both targets are single-model engines: a Rust host, hand-written GLSL Vulkan com
 | | **mad-chonk-nano** | **mad-chonk-qwen4** |
 | --- | --- | --- |
 | Model | Mistral 5 Nano (NemoChonk 95B-A7B) · `UD-IQ2_XXS` | Qwen4-35B-A3B Swift Heretic · `IQ3_XXS` |
-| Defaults | `--ctx 131072 --kv q8 --host-expert-layers 10` | `--ctx 262144 --kv q8 --spec 3` |
+| Defaults | `--ctx 524288 --kv q8 --host-expert-layers 13` | `--ctx 262144 --kv q8 --spec 3` |
 | Sampling | temp 1.0 · top_p 1.0 · top_k 0 · min_p 0.005 | thinking: temp 1.0 · top_p 0.95 · top_k 20; no-thinking: temp 0.7 · top_p 0.8 · top_k 20 · presence 1.5 · min_p 0 |
-| Experts | up to 10 trunk layers in system RAM: 2.8 GiB @128K, 3.6 GiB @256K | all 40 trunk layers on GPU |
-| VRAM used | 23.7 GiB @128K, 23.7 GiB @256K | 17.2 GiB @128K, 18.8 GiB @256K |
-| Host RAM | 2.8/3.6 GiB experts `mmap`'d; ~0.2 GiB anonymous + ≤4 GiB prefix snapshots | weights `mmap`'d (page cache); ~0.1 GiB anonymous |
+| Experts | host expert tensors selected to fit VRAM (default cap 13 trunk layers) | all 40 trunk layers on GPU |
+| VRAM used | 23.6 GiB @512K with vision (IQ3_XXS validation) | 17.2 GiB @128K, 18.8 GiB @256K |
+| Host RAM | hosted experts `mmap`'d (14.5 GiB @512K with vision, 12.9 GiB @256K; IQ3_XXS validation); ~0.2 GiB anonymous + ≤4 GiB prefix snapshots | weights `mmap`'d (page cache); ~0.1 GiB anonymous |
 | MTP | not enabled (`--mtp` accepted, not wired) | adaptive gated 3-draft MTP |
 
-VRAM used is the card's `mem_info_vram_used` after load for the tested models above (desktop included, ~0.15 GiB). The engine's `loaded … GiB device` log line counts weight arenas only; KV cache, scratch, and the prefill/hot-cache pool are on top of that. Host experts and weights are read from the GGUF with `mmap`, so system RAM is page cache rather than anonymous heap; the process stays around 0.1–0.2 GiB anonymous (plus Nano's bounded prefix snapshots). `--ctx` accepts multiples of 4096: 16384–524288 for `mad-chonk-qwen4` and 4096–1048576 for `mad-chonk-nano`; `mad-chonk-nano` at 256K keeps 3.6 GiB of experts in host RAM instead of 2.8 GiB to make room for the Q8 KV cache. `mad-chonk-qwen4` enables the tuned RX 7900 XTX decode/prefill preset automatically (`AMD_ENGINE_XTX_PRESET=0` disables it). See [`docs/server.md`](docs/server.md) for the full CLI and API.
+VRAM used is the card's `mem_info_vram_used` after load (desktop included, ~0.15 GiB). The engine's `loaded … GiB device` log line counts weight arenas only; KV cache, scratch, and the prefill/hot-cache pool are on top of that. Host experts and weights are read from the GGUF with `mmap`, so system RAM is page cache rather than anonymous heap; the process stays around 0.1–0.2 GiB anonymous (plus Nano's bounded prefix snapshots). `--ctx` accepts multiples of 4096: 16384–524288 for `mad-chonk-qwen4` and 4096–1048576 for `mad-chonk-nano`; `mad-chonk-nano` defaults to 512K with Q8 KV and `--host-expert-layers 13`, and the loader keeps only the host expert tensors needed to fit the card. With `--mmproj`, the Pixtral tower streams its weight tiles from host memory and reuses the decoder prefill arena as device scratch; on the IQ3_XXS validation model at 512K with vision it loads 18.7 GiB of device weights and 14.5 GiB of host experts, with ~23.6 GiB VRAM in use after load. `mad-chonk-qwen4` enables the tuned RX 7900 XTX decode/prefill preset automatically (`AMD_ENGINE_XTX_PRESET=0` disables it). See [`docs/server.md`](docs/server.md) for the full CLI and API.
 
 ## Run
 
@@ -93,7 +93,7 @@ cargo build --release
 ```
 
 ```sh
-# mad-chonk-nano — Mistral 5 Nano (NemoChonk 95B-A7B), default ctx 131072
+# mad-chonk-nano — Mistral 5 Nano (NemoChonk 95B-A7B), default ctx 524288
 target/release/mad-chonk-nano \
   --model /path/to/NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf
 
@@ -123,8 +123,9 @@ curl http://127.0.0.1:8090/v1/chat/completions \
 Mistral 5 Nano (NemoChonk 95B-A7B) via `mad-chonk-nano`.
 
 - Tested model: [Unsloth NemoChonk GGUF](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF), `UD-IQ2_XXS` (the benchmarked model).
-- Defaults: `--ctx 131072`, `--kv q8`, `--host-expert-layers 10`, model alias `nano`, Mistral 5 Nano model-card sampling.
+- Defaults: `--ctx 524288`, `--kv q8`, `--host-expert-layers 13`, model alias `nano`, Mistral 5 Nano model-card sampling.
 - Endpoints: `/v1/chat/completions`, `/v1/models`, `/tokenize`, `/detokenize`, `/apply-template`, `/slots`, `/metrics`, `/health`.
+- Vision: opt-in Pixtral image input with `--mmproj FILE` (off by default; OpenAI `image_url` base64 data URIs). See [`docs/server.md`](docs/server.md).
 
 ## mad-chonk-qwen4
 

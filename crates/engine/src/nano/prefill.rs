@@ -78,25 +78,43 @@ pub(super) fn fixed_bytes(ctx: u32, chunk: u32, bar_shared: bool) -> u64 {
 }
 
 /// The largest chunk size (multiple of 64, at most [`PF_CHUNK`]) whose prefill allocations fit in
-/// the device heap right now, keeping [`gpu::DEVICE_KEEP`] free.
-pub(super) fn fit_chunk(gpu: &Gpu, ctx: u32) -> Result<u32> {
+/// the device heap right now, keeping [`gpu::DEVICE_KEEP`] free. `extra` bytes are appended to the
+/// arena for the decode hot-expert pool.
+pub(super) fn fit_chunk_extra(gpu: &Gpu, ctx: u32, extra: u64) -> Result<u32> {
     let bar_shared = gpu.heap_index(Heap::Bar)? == gpu.heap_index(Heap::Device)?;
+    let extra = extra.next_multiple_of(256);
     let mut chunk = PF_CHUNK;
     loop {
-        match gpu.check_budget(
-            Heap::Device,
-            fixed_bytes(ctx, chunk, bar_shared),
-            gpu::DEVICE_KEEP,
-        ) {
-            Ok(()) => return Ok(chunk),
-            Err(gpu::Error::OutOfBudget { .. }) if chunk > 64 => chunk -= 64,
-            Err(e) => return Err(e),
+        let base = layout::arena_bytes(chunk, ctx).next_multiple_of(256);
+        if base.checked_add(extra).is_some_and(|n| n <= gpu::ARENA_MAX) {
+            match gpu.check_budget(
+                Heap::Device,
+                fixed_bytes(ctx, chunk, bar_shared).saturating_add(extra),
+                gpu::DEVICE_KEEP,
+            ) {
+                Ok(()) => return Ok(chunk),
+                Err(gpu::Error::OutOfBudget { .. }) if chunk > 64 => chunk -= 64,
+                Err(e) => return Err(e),
+            }
+        } else if chunk > 64 {
+            chunk -= 64;
+        } else {
+            return Err(gpu::Error::OutOfBudget {
+                heap: Heap::Device,
+                need: base.saturating_add(extra),
+                free: gpu::ARENA_MAX,
+            });
         }
     }
 }
 
 impl<'g> NanoPrefill<'g> {
-    pub(super) fn new(gpu: &'g Gpu, ctx: u32, chunk: u32) -> Result<NanoPrefill<'g>> {
+    pub(super) fn new_extra(
+        gpu: &'g Gpu,
+        ctx: u32,
+        chunk: u32,
+        extra: u64,
+    ) -> Result<NanoPrefill<'g>> {
         assert!(
             (1..=PF_CHUNK).contains(&chunk) && chunk.is_multiple_of(64),
             "prefill chunk {chunk}"
@@ -115,7 +133,10 @@ impl<'g> NanoPrefill<'g> {
             max_pairs_for(chunk),
             max_items_for(chunk),
         );
-        let arena = gpu.arena(Heap::Device, total.next_multiple_of(256))?;
+        let size = total
+            .next_multiple_of(256)
+            .saturating_add(extra.next_multiple_of(256));
+        let arena = gpu.arena(Heap::Device, size)?;
         let b = offs.at(arena.buffer.addr);
         let emb = gpu.buffer(Heap::Bar, t * E as u64 * 4)?;
         let pos = gpu.buffer(Heap::Bar, t * 4)?;
